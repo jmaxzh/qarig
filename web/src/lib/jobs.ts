@@ -1,5 +1,6 @@
 import type { JobUsage, JobView, Outcome, Verdict, WaitingFor } from '../api/types';
 import { firstLine, formatClock, formatStarted } from './format';
+import { t } from './i18n';
 
 /**
  * What the status column shows (architecture §12): the outcome of a finished job, or
@@ -8,16 +9,11 @@ import { firstLine, formatClock, formatStarted } from './format';
  */
 export type DisplayStatus = 'asking' | 'queued' | 'running' | 'quiet' | 'done' | 'errored' | 'stopped' | 'lost';
 
-/** Outcomes for people; `Errored` jobs show theirs in the status tooltip. */
-export const OUTCOME_LABEL: Record<Outcome, string> = {
-  completed: 'Completed',
-  agent_error: 'Agent error',
-  infra_error: 'Infrastructure error',
-  quota_exhausted: 'Quota exhausted',
-  timeout: 'Timed out',
-  stopped: 'Stopped',
-  lost: 'Lost',
-};
+/**
+ * An outcome for people; `Errored` jobs show theirs in the status tooltip. Outcomes of
+ * later hub versions this board does not know are shown as they are.
+ */
+export const outcomeLabel = (outcome: Outcome): string => t.outcome[outcome] ?? outcome;
 
 export const isUnfinished = (job: JobView): boolean => job.state !== 'finished';
 
@@ -117,41 +113,44 @@ export interface Activity {
 }
 
 export function waitingText(wait: WaitingFor | null): string {
-  if (wait === null) return 'Waiting for a free node';
-  const on = wait.node === null ? '' : ` on ${wait.node}`;
+  const text = t.activity;
+  if (wait === null) return text.waitingNode;
   switch (wait.reason) {
-    case 'resource': {
-      const holder = wait.heldBy === null ? '' : ` · held by #${wait.heldBy}`;
-      return `Waiting for ${wait.resource ?? 'a resource'}${on}${holder}`;
-    }
+    case 'resource':
+      return text.waitingResource(wait.resource, wait.node, wait.heldBy);
     case 'capacity':
-      return `Waiting for a free slot${on}`;
-    case 'quota': {
-      const resets = wait.resetsAt === null ? '' : ` · resets ${formatStarted(wait.resetsAt, Date.now())}`;
-      return `Waiting for agent quota${on}${resets}`;
-    }
+      return text.waitingSlot(wait.node);
+    case 'quota':
+      return text.waitingQuota(wait.node, wait.resetsAt === null ? null : formatStarted(wait.resetsAt, Date.now()));
     case 'screen_locked':
-      return `The screen of ${wait.node ?? 'the machine'} is locked · starts once somebody unlocks it`;
+      return text.screenLocked(wait.node);
     case 'logged_out':
-      return `The agent is not logged in on ${wait.node ?? 'the machine'} · starts once somebody logs in there`;
+      return text.loggedOut(wait.node);
     case 'draining':
-      return `Waiting for ${wait.node ?? 'a node'} to be resumed · it is draining`;
+      return text.draining(wait.node);
     case 'node_offline':
-      return wait.node === null ? 'Waiting for a node to come online' : `Waiting for ${wait.node} to come online`;
+      return text.nodeOffline(wait.node);
     case 'rejected':
       // No trigger is promised: after repeated temporary rejections the hub waits up to
       // 10 minutes whatever the node reports, and `waitingFor` does not say until when
       // (api.md §3.2).
-      return `Rejected${wait.node === null ? '' : ` by ${wait.node}`} · will be offered again later`;
+      return text.rejected(wait.node);
     default:
-      return 'Waiting';
+      return text.waiting;
   }
 }
 
+/** What `texts` says for `key`; keys it does not have are shown as they are. */
+const lookup = (texts: Readonly<Record<string, string>>, key: string): string =>
+  Object.hasOwn(texts, key) ? (texts[key] ?? key) : key;
+
 /** Who asked for a stop, for people: the board's own requests are the viewer's. */
 export function stopRequester(requestedBy: string): string {
-  return requestedBy === 'board' ? 'you' : requestedBy;
+  return lookup(t.requester, requestedBy);
 }
+
+/** An event of a job's log for people, such as `turn_started`. */
+export const lifecycleText = (event: string): string => lookup(t.lifecycle, event);
 
 /** The single "now doing" line: what an unfinished job is doing, or what came out of a finished one. */
 export function currentActivity(job: JobView): Activity {
@@ -160,28 +159,30 @@ export function currentActivity(job: JobView): Activity {
     case 'queued':
       return { text: waitingText(job.waitingFor), tone: 'muted' };
     case 'assigned':
-      return { text: job.node === null ? 'Starting' : `Starting on ${job.node}`, tone: 'muted' };
+      return { text: t.activity.starting(job.node), tone: 'muted' };
     case 'stopping': {
-      const who = job.stop === null ? '' : ` · requested by ${stopRequester(job.stop.requestedBy)}`;
-      return { text: `Stopping${who}`, tone: 'muted' };
+      const who = job.stop === null ? null : stopRequester(job.stop.requestedBy);
+      return { text: t.activity.stopping(who), tone: 'muted' };
     }
     case 'running':
       if (job.question !== null) return { text: firstLine(job.question.untrustedText), tone: 'default' };
-      return u.nowDoing === null ? { text: 'Starting', tone: 'muted' } : { text: u.nowDoing, tone: 'default' };
+      if (u.nowDoing === null) return { text: t.activity.starting(null), tone: 'muted' };
+      // The latest step's text; for a lifecycle step, the name of its event.
+      return { text: lifecycleText(u.nowDoing), tone: 'default' };
     default:
       break;
   }
   const status = displayStatus(job);
   if (status === 'stopped') {
-    const who = job.stop === null ? 'the hub' : stopRequester(job.stop.requestedBy);
-    const when = job.finishedAt === null ? '' : ` at ${formatClock(job.finishedAt)}`;
-    return { text: `Stopped by ${who}${when}`, tone: 'muted' };
+    const who = job.stop === null ? null : stopRequester(job.stop.requestedBy);
+    const when = job.finishedAt === null ? null : formatClock(job.finishedAt);
+    return { text: t.activity.stopped(who, when), tone: 'muted' };
   }
   if (status === 'lost') {
     // The hub gives a reason when it is not the node being offline.
     if (u.error !== null) return { text: firstLine(u.error), tone: 'muted' };
-    const later = job.nodeOutcome === null ? '' : ` · node later reported ${OUTCOME_LABEL[job.nodeOutcome] ?? job.nodeOutcome}`;
-    return { text: `Lost contact with ${job.node ?? 'the node'}${later}`, tone: 'muted' };
+    const later = job.nodeOutcome === null ? null : outcomeLabel(job.nodeOutcome);
+    return { text: t.activity.lost(job.node, later), tone: 'muted' };
   }
   if (status === 'errored' && u.error !== null) return { text: firstLine(u.error), tone: 'danger' };
   if (u.verdictSummary !== null) return { text: firstLine(u.verdictSummary), tone: 'default' };
@@ -189,9 +190,9 @@ export function currentActivity(job: JobView): Activity {
     return { text: firstLine(u.finalMessage), tone: 'default' };
   }
   if (status === 'errored') {
-    return { text: job.outcome === null ? 'Errored' : OUTCOME_LABEL[job.outcome] ?? 'Errored', tone: 'danger' };
+    return { text: job.outcome === null ? t.activity.errored : (t.outcome[job.outcome] ?? t.activity.errored), tone: 'danger' };
   }
-  return { text: 'No conclusion reported', tone: 'muted' };
+  return { text: t.activity.noConclusion, tone: 'muted' };
 }
 
 /** What the job drawer says about a job's token counts. */
@@ -210,16 +211,16 @@ export function usageNote(usage: JobUsage): UsageNote | null {
   let source: string;
   switch (usage.source) {
     case 'per_request':
-      source = 'Per request';
+      source = t.usage.perRequest;
       break;
     case 'totals_only':
-      source = 'Totals only';
+      source = t.usage.totalsOnly;
       break;
     default:
       // `none`, and sources of later hub versions this board does not know.
       return null;
   }
-  if (usage.reconciled === true) return { text: `${source} · reconciled`, mismatch: false };
-  if (usage.reconciled === false) return { text: `${source} · does not reconcile`, mismatch: true };
-  return { text: `${source} · not reconciled`, mismatch: false };
+  if (usage.reconciled === true) return { text: `${source} · ${t.usage.reconciled}`, mismatch: false };
+  if (usage.reconciled === false) return { text: `${source} · ${t.usage.mismatch}`, mismatch: true };
+  return { text: `${source} · ${t.usage.notReconciled}`, mismatch: false };
 }

@@ -2,6 +2,7 @@ import type { MouseEvent } from 'react';
 import { Button, Popconfirm } from '@douyinfe/semi-ui-19';
 import { IconClose, IconStop } from '@douyinfe/semi-icons';
 import type { JobView } from '../api/types';
+import { t } from '../lib/i18n';
 import { jobAction } from '../lib/jobs';
 import styles from './JobActionButton.module.css';
 
@@ -14,21 +15,6 @@ interface JobActionButtonProps {
   withLabel?: boolean;
 }
 
-const COPY: Record<JobAction, { title: string; content: (id: number) => string; ok: string; label: string }> = {
-  stop: {
-    title: 'Stop this job?',
-    content: (id) => `#${id} is interrupted and its processes are ended. This cannot be undone.`,
-    ok: 'Stop job',
-    label: 'Stop',
-  },
-  cancel: {
-    title: 'Cancel this queued job?',
-    content: (id) => `#${id} finishes as stopped without running.`,
-    ok: 'Cancel job',
-    label: 'Cancel',
-  },
-};
-
 // Keep clicks on the button from also opening the job drawer via the table row.
 const stopPropagation = (event: MouseEvent) => event.stopPropagation();
 
@@ -36,7 +22,7 @@ const stopPropagation = (event: MouseEvent) => event.stopPropagation();
 export function JobActionButton({ job, onAction, withLabel = false }: JobActionButtonProps) {
   const action = jobAction(job);
   if (action === null) return null;
-  const copy = COPY[action];
+  const copy = t.action[action];
   return (
     <span className={styles.wrap} onClick={stopPropagation}>
       <Popconfirm
@@ -44,7 +30,7 @@ export function JobActionButton({ job, onAction, withLabel = false }: JobActionB
         content={copy.content(job.id)}
         okText={copy.ok}
         okType="danger"
-        cancelText="Keep"
+        cancelText={copy.keep}
         position="bottomRight"
         onConfirm={() => onAction(job, action)}
       >
@@ -54,7 +40,7 @@ export function JobActionButton({ job, onAction, withLabel = false }: JobActionB
           type={withLabel ? 'danger' : 'tertiary'}
           theme={withLabel ? 'light' : 'outline'}
           icon={action === 'stop' ? <IconStop /> : <IconClose />}
-          aria-label={`${copy.label} job #${job.id}`}
+          aria-label={copy.aria(job.id)}
           title={withLabel ? undefined : copy.label}
         >
           {withLabel ? copy.label : undefined}

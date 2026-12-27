@@ -1,5 +1,6 @@
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { t } from '../lib/i18n';
 import styles from './Markdown.module.css';
 
 /**
@@ -15,11 +16,11 @@ const components: Components = {
     </a>
   ),
   img: ({ src, alt }) => {
-    const text = alt === undefined || alt === '' ? 'image' : `image: ${alt}`;
-    if (typeof src !== 'string' || src === '') return <span className={styles.imageLink}>[{text}]</span>;
+    const text = t.log.image(alt === undefined || alt === '' ? null : alt);
+    if (typeof src !== 'string' || src === '') return <span className={styles.imageLink}>{text}</span>;
     return (
       <a className={styles.imageLink} href={src} target="_blank" rel="noopener noreferrer nofollow" title={src}>
-        [{text}]
+        {text}
       </a>
     );
   },

@@ -13,6 +13,7 @@ import { useMediaQuery } from './hooks/useMediaQuery';
 import { useThemeMode } from './hooks/useThemeMode';
 import { useUrlParams } from './hooks/useUrlParams';
 import { arrangeBoard, boardOrder, nextMatch, type CountKind, type TaskGroup } from './lib/board';
+import { t } from './lib/i18n';
 import { isUnfinished } from './lib/jobs';
 import styles from './App.module.css';
 
@@ -44,8 +45,8 @@ const rowSelector = (id: JobId) => `tr[data-row-key="${id}"]:not(.semi-table-row
 const taskSelector = (id: TaskId) => `[data-task-id="${CSS.escape(id)}"]`;
 
 function actionMessage(job: JobView, action: JobAction, changed: boolean): string {
-  if (action === 'cancel') return changed ? `Cancelled #${job.id}` : `#${job.id} had already finished`;
-  return changed ? `Stopping #${job.id}` : `#${job.id} had already finished`;
+  if (!changed) return t.app.alreadyFinished(job.id);
+  return action === 'cancel' ? t.app.cancelled(job.id) : t.app.stopping(job.id);
 }
 
 export default function App({ api }: { api: BoardApi }) {
@@ -99,7 +100,7 @@ export default function App({ api }: { api: BoardApi }) {
       const previous = lastJump.current?.kind === kind ? lastJump.current.job : null;
       const job = nextMatch(boardOrder(layout), kind, now, previous);
       if (job === null) {
-        Toast.info({ content: 'None of these jobs is listed on the board', duration: 2 });
+        Toast.info({ content: t.app.noneListed, duration: 2 });
         return;
       }
       lastJump.current = { kind, job: job.id };
@@ -117,7 +118,7 @@ export default function App({ api }: { api: BoardApi }) {
     let cancelled = false;
     void sessionTasks(params.session).then((ids) => {
       if (cancelled) return;
-      if (ids[0] === undefined) Toast.warning({ content: `No tasks for session ${params.session}`, duration: 3 });
+      if (ids[0] === undefined) Toast.warning({ content: t.app.noSessionTasks(params.session ?? ''), duration: 3 });
       else setTask(ids[0]);
     });
     return () => {
@@ -133,7 +134,7 @@ export default function App({ api }: { api: BoardApi }) {
     void ensureTask(id).then((found) => {
       if (cancelled) return;
       if (found) point({ job: null, task: id });
-      else Toast.warning({ content: `Task ${id} was not found`, duration: 3 });
+      else Toast.warning({ content: t.app.taskNotFound(id), duration: 3 });
     });
     return () => {
       cancelled = true;
@@ -146,7 +147,7 @@ export default function App({ api }: { api: BoardApi }) {
     let cancelled = false;
     void ensureJob(id).then((found) => {
       if (cancelled || found) return;
-      Toast.warning({ content: `Job #${id} was not found`, duration: 3 });
+      Toast.warning({ content: t.app.jobNotFound(id), duration: 3 });
       closeJob();
     });
     return () => {
@@ -170,8 +171,8 @@ export default function App({ api }: { api: BoardApi }) {
         .catch((error: unknown) => {
           const content =
             error instanceof ApiRequestError && error.code === 'conflict'
-              ? `#${job.id} has already started; stop it instead`
-              : `Could not ${action} #${job.id}: ${describe(error)}`;
+              ? t.app.alreadyStarted(job.id)
+              : t.app.actionFailed(action, job.id, describe(error));
           Toast.error({ content, duration: 4 });
         });
     },
@@ -222,27 +223,23 @@ export default function App({ api }: { api: BoardApi }) {
           className={styles.notice}
           type="warning"
           closeIcon={null}
-          description="Not signed in. Open a one-time login link: qarig up prints one, and qarig board prints a new one. The board then connects by itself."
+          description={t.app.notSignedIn}
         />
       )}
       <main className={styles.layout}>
         <section className={styles.tasks} aria-labelledby="tasks-heading">
           <header className={styles.tasksHeader}>
             <h2 id="tasks-heading" className={styles.heading}>
-              Tasks
+              {t.app.tasks}
             </h2>
             <span className={styles.summary}>
-              {layout.current.length} tasks · {listed.length} jobs · {active} active
+              {t.app.summary(layout.current.length, listed.length, active)}
             </span>
           </header>
           {layout.current.length > 0 ? (
             <JobsTable groups={layout.current} expanded={expandedCurrent} {...tableProps} />
           ) : (
-            <p className={styles.empty}>
-              {ready
-                ? 'No tasks in the last 3 days. Jobs appear here as soon as an orchestrator dispatches them.'
-                : 'Loading…'}
-            </p>
+            <p className={styles.empty}>{ready ? t.app.empty : t.app.loading}</p>
           )}
           <EarlierSection count={layout.earlier.length} state={board.earlier} onLoad={() => void board.loadEarlier()}>
             {layout.earlier.length > 0 && (

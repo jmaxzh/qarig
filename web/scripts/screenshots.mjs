@@ -27,17 +27,22 @@ const NARROW = { width: 400, height: 860 };
 const DRAWER_JOB = 1042;
 
 const shots = [
-  { name: 'wide-light', viewport: WIDE, query: { theme: 'light' } },
-  { name: 'wide-dark', viewport: WIDE, query: { theme: 'dark' } },
-  { name: 'drawer-light', viewport: WIDE, query: { theme: 'light', job: DRAWER_JOB } },
-  { name: 'drawer-dark', viewport: WIDE, query: { theme: 'dark', job: DRAWER_JOB } },
-  { name: 'narrow-light', viewport: NARROW, query: { theme: 'light' }, mobile: true },
-  { name: 'narrow-dark', viewport: NARROW, query: { theme: 'dark' }, mobile: true },
-  { name: 'checks-light', viewport: WIDE, query: { theme: 'light', job: 1051 } },
-  { name: 'checks-dark', viewport: WIDE, query: { theme: 'dark', job: 1051 } },
-  { name: 'checks-narrow', viewport: NARROW, query: { theme: 'light', job: 1051 }, mobile: true },
-  { name: 'question-light', viewport: WIDE, query: { theme: 'light', job: 1055 } },
-  { name: 'rounds-light', viewport: WIDE, query: { theme: 'light' }, rounds: true },
+  { name: 'wide-light', viewport: WIDE, query: { lang: 'en', theme: 'light' } },
+  { name: 'wide-dark', viewport: WIDE, query: { lang: 'en', theme: 'dark' } },
+  { name: 'drawer-light', viewport: WIDE, query: { lang: 'en', theme: 'light', job: DRAWER_JOB } },
+  { name: 'drawer-dark', viewport: WIDE, query: { lang: 'en', theme: 'dark', job: DRAWER_JOB } },
+  { name: 'narrow-light', viewport: NARROW, query: { lang: 'en', theme: 'light' }, mobile: true },
+  { name: 'narrow-dark', viewport: NARROW, query: { lang: 'en', theme: 'dark' }, mobile: true },
+  { name: 'checks-light', viewport: WIDE, query: { lang: 'en', theme: 'light', job: 1051 } },
+  { name: 'checks-dark', viewport: WIDE, query: { lang: 'en', theme: 'dark', job: 1051 } },
+  { name: 'checks-narrow', viewport: NARROW, query: { lang: 'en', theme: 'light', job: 1051 }, mobile: true },
+  { name: 'question-light', viewport: WIDE, query: { lang: 'en', theme: 'light', job: 1055 } },
+  { name: 'rounds-light', viewport: WIDE, query: { lang: 'en', theme: 'light' }, rounds: true },
+  { name: 'zh-wide', viewport: WIDE, query: { lang: 'zh', theme: 'light' } },
+  { name: 'zh-drawer', viewport: WIDE, query: { lang: 'zh', theme: 'light', job: DRAWER_JOB } },
+  { name: 'zh-checks', viewport: WIDE, query: { lang: 'zh', theme: 'light', job: 1051 } },
+  { name: 'zh-question', viewport: WIDE, query: { lang: 'zh', theme: 'light', job: 1055 } },
+  { name: 'zh-narrow', viewport: NARROW, query: { lang: 'zh', theme: 'light' }, mobile: true },
 ];
 
 const only = values.only ? new Set(values.only.split(',')) : null;
@@ -53,6 +58,7 @@ try {
       deviceScaleFactor: 1,
       isMobile: shot.mobile ?? false,
       hasTouch: shot.mobile ?? false,
+      locale: shot.query.lang === 'zh' ? 'zh-CN' : 'en-US',
       colorScheme: shot.query.theme === 'dark' ? 'dark' : 'light',
     });
     const page = await context.newPage();

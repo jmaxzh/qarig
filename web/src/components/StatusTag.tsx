@@ -1,7 +1,8 @@
 import { Tag, Tooltip } from '@douyinfe/semi-ui-19';
 import type { JobView } from '../api/types';
-import { displayStatus, OUTCOME_LABEL, quietForMs } from '../lib/jobs';
-import { formatSpan } from '../lib/format';
+import { displayStatus, outcomeLabel, quietForMs } from '../lib/jobs';
+import { formatSpan, formatSpanShort } from '../lib/format';
+import { t } from '../lib/i18n';
 import { STATUS_META } from './statusMeta';
 import styles from './StatusTag.module.css';
 
@@ -14,16 +15,16 @@ interface StatusTagProps {
 function hint(job: JobView, now: number, quietAfterS: number): string | null {
   switch (displayStatus(job)) {
     case 'quiet':
-      return `May be stuck: still running, but no new step for ${formatSpan(quietForMs(job, now, quietAfterS))}`;
+      return t.statusHint.quiet(formatSpan(quietForMs(job, now, quietAfterS)));
     case 'errored':
-      return job.outcome === null ? null : OUTCOME_LABEL[job.outcome] ?? job.outcome;
+      return job.outcome === null ? null : outcomeLabel(job.outcome);
     case 'lost':
       return job.nodeOutcome === null
-        ? 'Its node went offline; how the job ended is unknown'
-        : `Its node went offline; it later reported ${(OUTCOME_LABEL[job.nodeOutcome] ?? job.nodeOutcome).toLowerCase()}`;
+        ? t.statusHint.lost
+        : t.statusHint.lostReported(outcomeLabel(job.nodeOutcome));
     case 'running':
-      if (job.state === 'assigned') return 'Starting on its node';
-      if (job.state === 'stopping') return 'Stopping';
+      if (job.state === 'assigned') return t.statusHint.starting;
+      if (job.state === 'stopping') return t.statusHint.stopping;
       return null;
     default:
       return null;
@@ -34,7 +35,7 @@ function hint(job: JobView, now: number, quietAfterS: number): string | null {
 export function StatusTag({ job, now, quietAfterS }: StatusTagProps) {
   const status = displayStatus(job);
   const meta = STATUS_META[status];
-  const label = status === 'quiet' ? `Quiet ${formatSpan(quietForMs(job, now, quietAfterS))}` : meta.label;
+  const label = status === 'quiet' ? t.quietFor(formatSpanShort(quietForMs(job, now, quietAfterS))) : t.status[status];
   const tag = (
     <Tag className={styles.tag} color={meta.color} type="light" prefixIcon={meta.icon}>
       {label}

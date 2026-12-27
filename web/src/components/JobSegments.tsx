@@ -1,5 +1,6 @@
 import { Tooltip } from '@douyinfe/semi-ui-19';
 import type { JobView, TaskCounts } from '../api/types';
+import { t } from '../lib/i18n';
 import { segmentMeta } from './statusMeta';
 import styles from './JobSegments.module.css';
 
@@ -9,7 +10,7 @@ import styles from './JobSegments.module.css';
  * of the task's jobs. Semi's Progress has no segmented variant, hence this component.
  */
 export function JobSegments({ jobs, counts }: { jobs: readonly JobView[]; counts: TaskCounts }) {
-  const label = `${counts.finished} of ${counts.total} jobs finished`;
+  const label = t.taskHeader.finished(counts.finished, counts.total);
   return (
     <span className={styles.wrap}>
       <span className={styles.bar} role="img" aria-label={label}>

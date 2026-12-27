@@ -229,7 +229,9 @@ async function checkBoard(browser, loginUrl, jobs, results) {
   const { violations, notes, visited } = results;
   let view = 'start';
 
-  const context = await browser.newContext({ viewport: WIDE, deviceScaleFactor: 1, colorScheme: 'light' });
+  // The check finds elements by their English texts. The locale decides the board's language
+  // on every page, also where the login link redirects to one without `?lang=en`.
+  const context = await browser.newContext({ viewport: WIDE, deviceScaleFactor: 1, colorScheme: 'light', locale: 'en-US' });
   await context.exposeBinding('__cspViolation', (_source, event) => {
     const sample = event.sample ? `"${event.sample}"` : '';
     const text = [event.directive, 'blocked', event.blocked || 'inline', sample, event.source].filter(Boolean).join(' ');

@@ -13,6 +13,8 @@ import {
 } from '@douyinfe/semi-icons';
 import type { StepPayload, StepView } from '../api/types';
 import { formatClockSeconds, formatDuration, formatTokens, lineCount } from '../lib/format';
+import { t } from '../lib/i18n';
+import { lifecycleText } from '../lib/jobs';
 import type { LogItem } from '../lib/steps';
 import { Markdown } from './Markdown';
 import styles from './StepLog.module.css';
@@ -39,7 +41,7 @@ function ToolOutput({ output, live }: { output: string; live: boolean }) {
       >
         <pre className={styles.pre}>
           {output}
-          {live && <span className={styles.cursor} aria-label="output continues" />}
+          {live && <span className={styles.cursor} aria-label={t.log.outputContinues} />}
         </pre>
       </Collapsible>
       {collapsible && (
@@ -51,7 +53,7 @@ function ToolOutput({ output, live }: { output: string; live: boolean }) {
           onClick={() => setOpen((value) => !value)}
           aria-expanded={open}
         >
-          {open ? 'Collapse output' : `Show all ${lines} lines`}
+          {open ? t.log.collapse : t.log.showAll(lines)}
         </Button>
       )}
     </div>
@@ -62,7 +64,7 @@ function ToolBadge({ status, exitCode }: { status: Payload<'tool_call'>['status'
   if (exitCode !== null) {
     return (
       <Tag size="small" color={exitCode === 0 ? 'green' : 'red'} type="light">
-        exit {exitCode}
+        {t.log.exit(exitCode)}
       </Tag>
     );
   }
@@ -71,19 +73,19 @@ function ToolBadge({ status, exitCode }: { status: Payload<'tool_call'>['status'
     case 'in_progress':
       return (
         <Tag size="small" color="blue" type="light">
-          running
+          {t.log.running}
         </Tag>
       );
     case 'completed':
       return (
         <Tag size="small" color="green" type="light">
-          done
+          {t.log.done}
         </Tag>
       );
     case 'failed':
       return (
         <Tag size="small" color="red" type="light">
-          failed
+          {t.log.failed}
         </Tag>
       );
     default:
@@ -91,15 +93,13 @@ function ToolBadge({ status, exitCode }: { status: Payload<'tool_call'>['status'
   }
 }
 
-const CHANGE_VERB = { added: 'Added', modified: 'Modified', deleted: 'Deleted', renamed: 'Renamed' } as const;
-
 function ToolBody({ item, isLast }: { item: Extract<LogItem, { kind: 'tool' }>; isLast: boolean }) {
   const call = item.call?.untrusted.kind === 'tool_call' ? item.call.untrusted : null;
   const result = item.result?.untrusted.kind === 'tool_result' ? item.result.untrusted : null;
   const status = result?.status ?? call?.status ?? 'completed';
   const live = isLast && (status === 'in_progress' || status === 'pending');
   const command = call === null || call.toolKind === 'command';
-  const title = call?.title ?? 'Tool result';
+  const title = call?.title ?? t.log.toolResult;
   return (
     <div className={styles.command}>
       <div className={styles.commandHead}>
@@ -157,7 +157,7 @@ function ThinkingText({ text }: { text: string }) {
       </div>
       {(overflows || expanded) && (
         <button type="button" className={styles.toggle} onClick={() => setExpanded((value) => !value)}>
-          {expanded ? 'less' : 'more'}
+          {expanded ? t.log.less : t.log.more}
         </button>
       )}
     </div>
@@ -168,7 +168,7 @@ function StepBody({ step }: { step: StepView }): ReactNode {
   const payload = step.untrusted;
   switch (payload.kind) {
     case 'lifecycle':
-      return <span className={styles.muted}>{payload.text ?? payload.event}</span>;
+      return <span className={styles.muted}>{payload.text ?? lifecycleText(payload.event)}</span>;
     case 'thinking':
       return <ThinkingText text={payload.text} />;
     case 'message':
@@ -180,7 +180,7 @@ function StepBody({ step }: { step: StepView }): ReactNode {
     case 'file_change':
       return (
         <span className={styles.fileChange}>
-          <span className={styles.muted}>{CHANGE_VERB[payload.change] ?? payload.change}</span>
+          <span className={styles.muted}>{t.log.change[payload.change] ?? payload.change}</span>
           {payload.previousPath !== null && <code className={styles.path}>{payload.previousPath} →</code>}
           <code className={styles.path}>{payload.path}</code>
           {payload.additions !== null && <span className={styles.additions}>+{payload.additions}</span>}
@@ -198,11 +198,10 @@ function StepBody({ step }: { step: StepView }): ReactNode {
         </ul>
       );
     case 'usage': {
-      const t = payload.tokens;
+      const { inputUncached, cacheRead, output } = payload.tokens;
       return (
         <span className={styles.muted}>
-          Usage so far: {formatTokens(t.inputUncached + t.cacheRead)} input ({formatTokens(t.cacheRead)} cached) ·{' '}
-          {formatTokens(t.output)} output
+          {t.log.usage(formatTokens(inputUncached + cacheRead), formatTokens(cacheRead), formatTokens(output))}
         </span>
       );
     }
@@ -276,7 +275,7 @@ export function StepLog({ items }: { items: readonly LogItem[] }) {
               <StepBody step={item.step} />
             )}
             {(item.kind === 'step' ? item.step.truncated : (item.result?.truncated ?? item.call?.truncated)) && (
-              <span className={styles.muted}> (cut)</span>
+              <span className={styles.muted}> {t.log.cut}</span>
             )}
           </Timeline.Item>
         );
