@@ -66,11 +66,11 @@ fn json_ok(dirs: &Dirs, args: &[&str]) -> TestResult<Value> {
     Ok(serde_json::from_slice(&output.stdout)?)
 }
 
-/// A free port on 127.0.0.1 (released again, so `up` can bind it).
-fn free_port() -> TestResult<u16> {
-    Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
-        .local_addr()?
-        .port())
+/// Two free ports, bound at once: one after the other could give the same port twice.
+fn free_ports() -> TestResult<[u16; 2]> {
+    let free = || TcpListener::bind((Ipv4Addr::LOCALHOST, 0));
+    let (first, second) = (free()?, free()?);
+    Ok([first.local_addr()?.port(), second.local_addr()?.port()])
 }
 
 /// Polls `check` every 100 ms for at most `timeout`.
@@ -169,11 +169,8 @@ fn write_scenario(dirs: &Dirs, scenario: &str) -> TestResult {
 fn configure(dirs: &Dirs, fake_codex: &Path) -> TestResult {
     let hub_file = dirs.home().join("qarig.toml");
     let text = std::fs::read_to_string(&hub_file)?;
-    let ports = format!(
-        "[hub]\napi_port = {}\nnode_port = {}\n",
-        free_port()?,
-        free_port()?
-    );
+    let [api, node] = free_ports()?;
+    let ports = format!("[hub]\napi_port = {api}\nnode_port = {node}\n");
     std::fs::write(&hub_file, text.replacen("[hub]\n", &ports, 1))?;
     let node_file = dirs.home().join("node").join("node.toml");
     let mut text = std::fs::read_to_string(&node_file)?;

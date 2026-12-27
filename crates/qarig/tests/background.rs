@@ -28,22 +28,21 @@ impl Setup {
             token: NodeToken::generate(),
             child: None,
         };
-        let port = || TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr();
+        // All bound at once: one after the other could give the same port twice.
+        let free = || TcpListener::bind((Ipv4Addr::LOCALHOST, 0));
+        let taken = [free()?, free()?, free()?];
+        let port = |n: usize| taken[n].local_addr().map(|addr| addr.port());
         std::fs::create_dir_all(setup.home().join("node"))?;
         // Ports nothing else uses; no hub answers the node.
         std::fs::write(
             setup.home().join("qarig.toml"),
-            format!(
-                "[hub]\napi_port = {}\nnode_port = {}\n",
-                port()?.port(),
-                port()?.port()
-            ),
+            format!("[hub]\napi_port = {}\nnode_port = {}\n", port(0)?, port(1)?),
         )?;
         std::fs::write(
             setup.home().join("node").join("node.toml"),
             format!(
                 "[node]\nhub_url = \"ws://127.0.0.1:{}/v1/node\"\n",
-                port()?.port()
+                port(2)?
             ),
         )?;
         std::fs::write(
