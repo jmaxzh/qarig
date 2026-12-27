@@ -27,6 +27,9 @@ gets neither files nor another version into that directory. After a fix the old 
 - **Another version means all steps again.** `continue` with `ref` or `local` checks it out and runs every step: what they built is out of
   date, and git does not see it, since build output is ignored. With the same version it goes on at the first step that has not passed
   or is another one than before.
+- **What the steps made is only good while nobody else sets the directory up.** Right before a job or a setup starts, the hub looks at what
+  ran there since. In a worktree, where another job may have checked out another version, it asks for the version; in a directory of the
+  machine's owner the steps run again. A command somebody ran there does not stop a job, but makes a failed setup start from its first step.
 - **Which step it is at comes before the step** (a `plan` step), so after a crash it is known where it stopped. Nothing runs again by itself.
 - **A setup has a time limit**, two hours unless said otherwise: a command that prints nothing does not count as quiet. It is separate from the job's.
 - **Whoever dispatches decides** whether steps go first. The tool descriptions say when they should not.
@@ -38,6 +41,7 @@ gets neither files nor another version into that directory. After a fix the old 
   few permissions too: whoever may dispatch could run the same with `qarig run`.
 - Every step is a process of its own. A server it starts, or a variable it sets, is gone in the next one.
 - A job with a setup counts twice towards the limits of unfinished jobs.
+- A job stays on the machine its setup ran on, also when another one is free first. Machines whose devices are free are taken first.
 - If the job waits longer than the node keeps worktrees, its directory may be gone; it then ends with that reason.
 
 ## Alternatives considered

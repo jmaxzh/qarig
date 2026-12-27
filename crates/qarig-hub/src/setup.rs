@@ -7,13 +7,14 @@
 
 use qarig_protocol::api::{SetupRequest, SetupView};
 use qarig_protocol::domain::{
-    JobState, MAX_SETUP_STEPS, Outcome, RuntimeId, SetupPlan, SetupStep, Verdict,
+    JobState, MAX_SETUP_STEPS, Outcome, RuntimeId, SetupPlan, SetupStep, Verdict, WorkspaceSpec,
 };
 use qarig_protocol::ids::JobId;
 use qarig_protocol::steps::{PlanEntryStatus, StepPayload};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::core::{Effects, Fail};
+use crate::sched::path_within;
 use crate::store::{self, Ending, JobCore};
 use crate::util::{enum_str, i64_of, parse_enum, ts, u32_of, u64_of};
 
@@ -28,7 +29,7 @@ fn plan(job: &JobCore) -> Option<SetupPlan> {
 /// The jobs that wait for the setup `job`.
 pub(crate) fn waiting_on(conn: &Connection, job: u64) -> Result<Vec<u64>, Fail> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id FROM jobs WHERE setup_job = ?1 AND state <> 'finished' ORDER BY id",
+        "SELECT id FROM jobs WHERE setup_job = ?1 AND state = 'queued' ORDER BY id",
     )?;
     let rows = stmt.query_map([i64_of(job)], |r| r.get::<_, i64>(0))?;
     Ok(rows.map(|id| id.map(u64_of)).collect::<Result<_, _>>()?)
@@ -146,6 +147,124 @@ pub(crate) fn earlier(conn: &Connection, job: &JobCore) -> Result<Option<Earlier
     }))
 }
 
+/// What became of a directory since an attempt ended in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Since {
+    /// It is as the attempt left it.
+    AsLeft,
+    /// Somebody ran a command there. They know what they did, but what has passed before may
+    /// not hold any more.
+    Used,
+    /// Another job has it now: its setup ran there, or its agent worked there.
+    Taken(u64),
+}
+
+/// What became of the directory of `attempt` of `job` since. Agents count only if `agents`: a
+/// directory of the machine's owner is shared, and an agent leaves what was built as it is.
+pub(crate) fn since(
+    conn: &Connection,
+    job: u64,
+    attempt: u32,
+    agents: bool,
+) -> Result<Since, Fail> {
+    let place: Option<(String, i64, Option<String>)> = conn
+        .query_row(
+            "SELECT node, lease_epoch, working_directory FROM attempts WHERE job = ?1 AND attempt = ?2",
+            params![i64_of(job), attempt],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((node, epoch, Some(dir))) = place else {
+        return Ok(Since::AsLeft);
+    };
+    let mut stmt = conn.prepare_cached(
+        "SELECT j.id, a.working_directory, j.runtime = 'command',
+                EXISTS (SELECT 1 FROM jobs f WHERE f.setup_job = j.id), (SELECT max(f.id) FROM jobs f WHERE f.setup_job = j.id)
+           FROM attempts a JOIN jobs j ON j.id = a.job
+          WHERE a.node = ?1 AND a.lease_epoch > ?2 AND a.node_started_at_ms IS NOT NULL
+            AND a.working_directory IS NOT NULL
+          ORDER BY a.lease_epoch",
+    )?;
+    let rows = stmt.query_map(params![node, epoch], |r| {
+        Ok((
+            u64_of(r.get(0)?),
+            r.get::<_, String>(1)?,
+            r.get::<_, bool>(2)?,
+            r.get::<_, bool>(3)?,
+            r.get::<_, Option<i64>>(4)?.map(u64_of),
+        ))
+    })?;
+    let mut found = Since::AsLeft;
+    for row in rows {
+        let (id, used, command, setup, setup_for) = row?;
+        // Without regard to case: at worst steps run once more than they had to.
+        if !path_within(&used, &dir, true) && !path_within(&dir, &used, true) {
+            continue;
+        }
+        if setup {
+            found = Since::Taken(setup_for.unwrap_or(id));
+        } else if command {
+            if found == Since::AsLeft {
+                found = Since::Used;
+            }
+        } else if agents {
+            found = Since::Taken(id);
+        }
+    }
+    Ok(found)
+}
+
+/// Whether agents that worked in a job's directory since count, for [`since`].
+pub(crate) fn own_directory(job: &JobCore) -> bool {
+    matches!(job.workspace(), Some(WorkspaceSpec::GitWorktree { .. }))
+}
+
+/// Looks, right before `job` is given to a node, at the directory it is to start in: a job at the
+/// one its setup made ready, a setup at the one it goes on in. Returns why it cannot start there,
+/// if it cannot. A setup that would have left out steps runs them all when somebody was there.
+pub(crate) fn check_place(conn: &Connection, job: &JobCore) -> Result<Option<String>, Fail> {
+    let agents = own_directory(job);
+    if let Some(setup) = job.setup {
+        let attempts = store::job(conn, setup)?.map_or(0, |setup| setup.attempts);
+        return Ok(match since(conn, setup, attempts, agents)? {
+            Since::Taken(other) => Some(format!(
+                "job {other} has worked in the directory since the setup of this one (job {setup}) \
+                 ran there: continue this job{}",
+                if agents {
+                    " with the version to test"
+                } else {
+                    ", and its steps run again"
+                }
+            )),
+            _ => None,
+        });
+    }
+    let (Some(mut plan), Some(from)) = (plan(job), &job.continues) else {
+        return Ok(None);
+    };
+    if from.git_ref.is_some() || crate::files::local(conn, job.id)?.is_some() {
+        // It checks out its version and runs every step.
+        return Ok(None);
+    }
+    match since(conn, from.job, from.attempt, agents)? {
+        Since::AsLeft => Ok(None),
+        Since::Taken(other) if agents => Ok(Some(format!(
+            "job {other} has worked in the directory since job {} did: say which version to test",
+            from.job
+        ))),
+        Since::Used | Since::Taken(_) => {
+            if plan.done > 0 {
+                plan.done = 0;
+                conn.execute(
+                    "UPDATE jobs SET prompt = ?2 WHERE id = ?1",
+                    params![i64_of(job.id), serde_json::to_string(&plan)?],
+                )?;
+            }
+            Ok(None)
+        }
+    }
+}
+
 /// Where a setup is, as its node said last.
 struct Progress {
     done: usize,
@@ -250,6 +369,13 @@ pub(crate) fn ended(
     ending: &Ending,
     now: i64,
 ) -> Result<(), Fail> {
+    // One that somebody stopped in the moment its last step passed is stopped all the same.
+    let stopped: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM stop_requests WHERE job = ?1 AND reason_code = 'requested')",
+        [i64_of(job)],
+        |r| r.get(0),
+    )?;
+    let outcome = if stopped { Outcome::Stopped } else { outcome };
     for waiting in waiting_on(conn, job)? {
         let (outcome, ending) = match (outcome, ending.verdict) {
             (Outcome::Completed, Some(Verdict::Passed)) => {

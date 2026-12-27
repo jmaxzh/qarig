@@ -13,7 +13,7 @@ use qarig_protocol::api::{
 };
 use qarig_protocol::config::mcp_url_allowed;
 use qarig_protocol::domain::{
-    Effort, JobState, Permissions, Platform, Requirements, ResolvedAgentDef, RuntimeId,
+    Effort, JobState, Outcome, Permissions, Platform, Requirements, ResolvedAgentDef, RuntimeId,
     WorkspaceSpec,
 };
 use qarig_protocol::ids::{JobId, Label, NodeName, ResourceName};
@@ -1025,8 +1025,35 @@ pub(crate) fn assign(core: &Core) -> Result<(), Fail> {
                 }
             }
             rank(&mut candidates, &needs.runtime);
+            if needs.setup_only {
+                // The job stays where its setup ran: first a machine whose devices are free.
+                let mut agent = needs.clone();
+                agent.setup_only = false;
+                candidates.sort_by_key(|(caps, state)| {
+                    availability(caps, state, &agent, &rejections, now).is_err()
+                });
+            }
             let Some(chosen) = candidates.first().map(|(c, _)| c.name.clone()) else {
                 waiting.insert(job.id, waiting_for(&blocks, needs.node.as_ref()));
+                continue;
+            };
+            // In this pass the end of its setup may have ended it.
+            let now_queued = |job: &JobCore| -> Result<Option<JobCore>, Fail> {
+                Ok(store::job(tx, job.id)?.filter(|job| job.state == JobState::Queued))
+            };
+            let Some(job) = now_queued(&job)? else {
+                continue;
+            };
+            if let Some(why) = crate::setup::check_place(tx, &job)? {
+                let ending = store::Ending {
+                    error: Some(why),
+                    ..store::Ending::default()
+                };
+                store::finish_job(tx, fx, job.id, Outcome::InfraError, &ending, now)?;
+                continue;
+            }
+            // Which steps a setup leaves out may just have changed.
+            let Some(job) = now_queued(&job)? else {
                 continue;
             };
             assign_to(core, tx, fx, &job, &chosen, now)?;

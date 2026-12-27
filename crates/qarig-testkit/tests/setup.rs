@@ -197,6 +197,20 @@ async fn a_failed_step_ends_the_job_and_is_where_it_goes_on() -> TestResult {
         "{body}"
     );
 
+    // Somebody was there in between: what had passed before may not hold any more.
+    let clean = json!({
+        "command": ["git", "--version"], "node": "local", "dispatcher": { "kind": "cli" },
+        "workspace": { "kind": "directory", "path": dir },
+    });
+    let (_, body) = api.post("/api/v1/commands", &clean).await?;
+    api.finished(id(&body["job"])).await?;
+    let (_, body) = go_on(&cluster, job, json!({})).await?;
+    let view = api.finished(id(&body["job"])).await?;
+    assert_eq!(view["verdict"], "blocked", "{view}");
+    let all = id(&view["setup"]["job"]);
+    assert_eq!(ran(&cluster, all).await?, ["install"], "from the first");
+    let (job, first) = (id(&view["id"]), all);
+
     std::fs::create_dir(dir.join("later"))?;
     cluster_git_init(&dir.join("later"))?;
     let (status, body) = go_on(&cluster, job, json!({})).await?;
@@ -209,7 +223,10 @@ async fn a_failed_step_ends_the_job_and_is_where_it_goes_on() -> TestResult {
     assert_eq!(ran(&cluster, second).await?, ["build", "seed"]);
     // The agent never saw what the first job asked for.
     let prompt = prompts(&cluster).into_iter().next().unwrap_or_default();
-    assert!(prompt.starts_with("Test it.\n\nFixed, go on."), "{prompt}");
+    assert!(
+        prompt.starts_with("Test it.\n\nFixed, go on.\n\nFixed, go on."),
+        "{prompt}"
+    );
     assert_eq!(view["checks"]["total"], 1, "{view}");
     cluster.shutdown().await
 }
@@ -272,6 +289,54 @@ async fn the_steps_hold_no_device_and_a_locked_screen_is_said_early() -> TestRes
     let view = api.finished(job).await?;
     assert_eq!(view["outcome"], "completed", "{view}");
     assert_eq!(view["node"], "local");
+    cluster.shutdown().await
+}
+
+/// What the steps made is the job's as long as nobody else sets the directory up. Looking around
+/// there with a command changes nothing.
+#[tokio::test]
+async fn steps_run_again_when_another_job_set_the_directory_up() -> TestResult {
+    let locked = Arc::new(AtomicBool::new(true));
+    let (cluster, dir) = cluster(&locked).await?;
+    let api = cluster.api()?;
+    eventually(WAIT, || async {
+        let nodes = api.get("/api/v1/nodes").await.ok()?;
+        let screen = nodes[0]["resources"]
+            .as_array()?
+            .iter()
+            .find(|r| r["name"] == "screen")?;
+        (screen["locked"] == true).then_some(())
+    })
+    .await?;
+    let steps = |name: &str| json!({ "steps": [step(name, &["git", "init", "--quiet", name])] });
+    let more =
+        |name: &str| json!({ "requires": { "resources": ["screen"] }, "setup": steps(name) });
+    let made_ready = |view: &Value| view["setup"]["verdict"] == "passed";
+    let first = api.dispatch(TEST_AGENT, "One.", &dir, more("one")).await?;
+    api.job_until(first, made_ready).await?;
+    let look = json!({
+        "command": ["git", "--version"], "node": "local", "dispatcher": { "kind": "cli" },
+        "workspace": { "kind": "directory", "path": dir },
+    });
+    let (_, body) = api.post("/api/v1/commands", &look).await?;
+    api.finished(id(&body["job"])).await?;
+    let second = api.dispatch(TEST_AGENT, "Two.", &dir, more("two")).await?;
+    api.job_until(second, made_ready).await?;
+
+    locked.store(false, Ordering::SeqCst);
+    let view = api.finished(second).await?;
+    assert_eq!(view["outcome"], "completed", "{view}");
+    let view = api.finished(first).await?;
+    assert_eq!(view["outcome"], "infra_error", "{view}");
+    let error = view["untrusted"]["error"].as_str().unwrap_or_default();
+    assert!(error.contains(&format!("job {second} ")), "{error}");
+    assert_eq!(prompts(&cluster).len(), 1);
+
+    let (status, body) = go_on(&cluster, first, json!({})).await?;
+    assert_eq!(status, 201, "{body}");
+    let view = api.finished(id(&body["job"])).await?;
+    assert_eq!(view["outcome"], "completed", "{view}");
+    assert_eq!(ran(&cluster, id(&view["setup"]["job"])).await?, ["one"]);
     cluster.shutdown().await
 }
 

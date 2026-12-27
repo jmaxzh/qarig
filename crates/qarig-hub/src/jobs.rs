@@ -28,7 +28,7 @@ use crate::core::{Core, Effects, Fail};
 use crate::files;
 use crate::reports;
 use crate::sched::{self, Needs, NodeCaps};
-use crate::setup;
+use crate::setup::{self, Since};
 use crate::store::{self, Continues, Ending};
 use crate::util::{cut, enum_str, i64_of, now_ms, u64_of};
 use crate::views;
@@ -719,20 +719,26 @@ pub(crate) fn continue_job(
             None => conflict("a command has nothing to go on from: run it again"),
         });
     }
+    // A setup of its own; that of a job before it only says what the directory was made ready for.
+    let own_setup = earlier.setup.is_some();
     // Where to go on: in the directory its agent ran in, or in the one its setup had begun.
     let place = match (&attempt, &its_setup) {
         (Some(attempt), _) => Some((job, attempt.attempt, attempt.node.clone())),
-        (None, Some(setup)) => setup
+        (None, Some(setup)) if own_setup => setup
             .ran
             .clone()
             .map(|(attempt, node)| (setup.job, attempt, node)),
-        (None, None) => None,
+        (None, _) => None,
     };
     let Some((place_job, place_attempt, node)) = place else {
-        return Err(conflict(match (&its_setup, earlier.attempts) {
-            (Some(_), _) => "neither the job's agent nor its setup ever started: dispatch it again",
-            (None, 0) => "the job never ran: dispatch it again",
-            (None, _) => "the job's agent never started: dispatch it again",
+        let why = match (&its_setup, earlier.attempts) {
+            (Some(_), _) => "neither the job's agent nor its setup ever started",
+            (None, 0) => "the job never ran",
+            (None, _) => "the job's agent never started",
+        };
+        return Err(conflict(&match &earlier.continues {
+            Some(from) => format!("{why}: continue job {} instead", from.job),
+            None => format!("{why}: dispatch it again"),
         }));
     };
     let started = attempt.is_some();
@@ -818,6 +824,16 @@ pub(crate) fn continue_job(
     let snapshot = agents::with_model(snapshot, model.as_deref(), request.effort.as_ref())
         .map_err(Fail::Other)?;
     let report = core.read(|conn| reports::job_report(conn, job, now_ms()))?;
+    // How the job ended whose agent a new session follows. The prompt of one that never started
+    // says so already if that was to be a new session as well.
+    let told_of = |job: u64| {
+        core.read(|conn| {
+            let report = reports::job_report(conn, job, now_ms())?;
+            let view = views::job(core, conn, job)?;
+            let last = view.and_then(|view| view.untrusted.final_message);
+            Ok(earlier_work(&report, last.as_deref()))
+        })
+    };
     let left = |check: &&CheckView| {
         let status = check.review.as_ref().map(|r| r.status).or(check.status);
         !request.only_unfinished || status != Some(CheckStatus::Passed)
@@ -846,16 +862,13 @@ pub(crate) fn continue_job(
     }
     let prompt = if !started {
         // Nobody has read it yet.
-        format!("{}\n\n{}", earlier.prompt, request.prompt)
+        let mut prompt = format!("{}\n\n{}", earlier.prompt, request.prompt);
+        if new_session && let Some((job, _)) = source {
+            prompt = format!("{prompt}\n\n{}", told_of(job)?);
+        }
+        prompt
     } else if new_session {
-        let last_message = core
-            .read(|conn| views::job(core, conn, job))?
-            .and_then(|view| view.untrusted.final_message);
-        format!(
-            "{}\n\n{}",
-            request.prompt,
-            earlier_work(&report, last_message.as_deref())
-        )
+        format!("{}\n\n{}", request.prompt, told_of(job)?)
     } else {
         request.prompt.clone()
     };
@@ -870,6 +883,24 @@ pub(crate) fn continue_job(
     // Another version makes what the steps built out of date, so all of them run again. Otherwise
     // the first that has not passed is next.
     let other_version = request.git_ref.is_some() || request.local.is_some();
+    let became = match its_setup
+        .as_ref()
+        .and_then(|s| Some((s.job, s.ran.as_ref()?.0)))
+    {
+        // Agents that went on from this one have worked there with good reason.
+        Some((setup, attempt)) => {
+            let agents = !started && setup::own_directory(&earlier);
+            core.read(|conn| setup::since(conn, setup, attempt, agents))?
+        }
+        None => Since::AsLeft,
+    };
+    let worktree = setup::own_directory(&earlier);
+    if let (Since::Taken(other), false, true) = (became, other_version, worktree) {
+        return Err(conflict(&format!(
+            "job {other} has worked in the directory since, maybe with another version: say with \
+             `ref` or `local` which one to test, or continue job {other}"
+        )));
+    }
     let (asked, timeout_s) = match &request.setup {
         Some(asked) => (
             core.read(|conn| setup::asked(conn, asked))?,
@@ -879,6 +910,8 @@ pub(crate) fn continue_job(
     };
     let steps = match (asked, &its_setup) {
         (Some(steps), _) => Some(steps),
+        // A directory without versions in which another setup ran.
+        (None, Some(setup)) if matches!(became, Since::Taken(_)) => Some(setup.steps.clone()),
         (None, Some(setup)) if other_version || !setup.passed => Some(setup.steps.clone()),
         (None, None) if request.setup.is_some() => {
             return Err(Fail::invalid(
@@ -913,7 +946,7 @@ pub(crate) fn continue_job(
         (Some(steps), its_setup) => {
             let done = its_setup
                 .as_ref()
-                .filter(|setup| !other_version && !setup.passed)
+                .filter(|setup| !other_version && !setup.passed && became == Since::AsLeft)
                 .map_or(0, |setup| setup.still_done(&steps));
             Some(Before::New(Box::new(NewSetup {
                 steps,

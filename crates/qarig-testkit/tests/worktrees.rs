@@ -742,6 +742,27 @@ async fn steps_run_again_when_another_version_is_checked_out() -> TestResult {
     assert_eq!(view["commit"], json!(fixed));
     assert_eq!(view["continues"]["job"], back["id"], "{view}");
     assert_eq!(forks(&fixture.cluster.fake_codex_log()), before + 1);
+
+    // The worktree is that job's now: going on from an earlier one needs a version.
+    let (status, body) = fixture.go_on(&first, json!({})).await?;
+    assert_eq!(status, 409, "{body}");
+    let said = body["message"].as_str().unwrap_or_default();
+    assert!(said.contains(&format!("job {} ", view["id"])), "{said}");
+    // A new session after an agent that never started hears of the last one that did.
+    let more = json!({ "newSession": true, "setup": { "of": first["id"] }, "ref": "fix" });
+    let (status, body) = fixture.go_on(&blocked, more).await?;
+    assert_eq!(status, 201, "{body}");
+    fixture
+        .finished(body["job"].as_u64().unwrap_or_default())
+        .await?;
+    let log = fixture.cluster.fake_codex_log();
+    let prompt = log
+        .iter()
+        .filter(|e| e["recv"]["method"] == "turn/start")
+        .filter_map(|e| e["recv"]["params"]["input"][0]["text"].as_str())
+        .rfind(|text| text.contains("The cookie is kept now."))
+        .unwrap_or_default();
+    assert!(prompt.contains("> fixed"), "{prompt}");
     node.stop(Duration::from_secs(30))?;
     fixture.cluster.shutdown().await
 }

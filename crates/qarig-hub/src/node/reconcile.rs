@@ -82,6 +82,9 @@ pub(crate) fn reconcile(
             running.iter().map(|r| (r.lease_epoch.get(), r)).collect();
         let hub_live = store::live_attempts(tx, node)?;
         let mut matched = HashSet::new();
+        // The job after a setup may run already, which a hub restored from a backup learns only
+        // below; until then the setup's end would end it too. A setup holds no device.
+        let mut setups = Vec::new();
         for h in &hub_live {
             match reported
                 .get(&h.lease_epoch)
@@ -89,6 +92,10 @@ pub(crate) fn reconcile(
             {
                 None => {
                     let restored = restored.is_some_and(|cutoff| h.job <= cutoff);
+                    if !crate::setup::waiting_on(tx, h.job)?.is_empty() {
+                        setups.push((h, restored));
+                        continue;
+                    }
                     not_reported(
                         tx,
                         fx,
@@ -138,6 +145,18 @@ pub(crate) fn reconcile(
                 );
                 revoked.push(epoch);
             }
+        }
+        for (setup, restored) in setups {
+            not_reported(
+                tx,
+                fx,
+                node,
+                setup,
+                new_connection,
+                restored,
+                core.config.hub.question_wait_s,
+                now,
+            )?;
         }
         if new_connection {
             // Commands are not queued: ask again for the files that have not arrived

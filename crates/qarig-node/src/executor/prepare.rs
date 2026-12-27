@@ -522,28 +522,6 @@ impl Executor {
         Ok(None)
     }
 
-    /// A job that started in `dir` after the attempt `from`.
-    fn used_since(
-        &self,
-        from: &ContinueFrom,
-        dir: &std::path::Path,
-    ) -> Result<Option<JobId>, crate::db::DbError> {
-        let later: Vec<(i64, String)> = self.ctx.store.with_conn(|conn| {
-            conn.prepare(
-                "SELECT job, working_dir FROM launches
-                  WHERE lease_epoch > ?1 AND accepted_at_ms IS NOT NULL AND working_dir IS NOT NULL",
-            )?
-            .query_map([epoch_i64(from.lease_epoch)], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?
-            .collect()
-        })?;
-        Ok(later
-            .into_iter()
-            .find(|(_, used)| qarig_platform::paths::overlaps(std::path::Path::new(used), dir))
-            .map(|(job, _)| JobId::new(u64::try_from(job).unwrap_or_default())))
-    }
-
     /// The worktree of the earlier job, with the commit asked for checked out if `switch`,
     /// otherwise as it is.
     async fn earlier_worktree(
@@ -601,13 +579,6 @@ impl Executor {
         if let Some(job) = self.left_running(&dir).map_err(unreadable)? {
             return Err(later(format!(
                 "processes of job {job} may still run in the worktree"
-            )));
-        }
-        if !switch && let Some(job) = self.used_since(from, &dir).map_err(unreadable)? {
-            return Err(lasting(format!(
-                "job {job} has worked in the directory since setup {} made it ready: continue this \
-                 job, so that its steps run again",
-                from.job
             )));
         }
         note_dir(&dir);

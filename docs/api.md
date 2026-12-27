@@ -213,6 +213,7 @@ for all of them together. The node must allow commands.
   setup that was stopped stops the job, any other end is `infra_error`. Stopping the job stops its setup.
 - `continue`: with `ref` or `local` all steps run again, otherwise from the first that has not passed, or not at all when all have. `setup` in
   the request replaces them. An agent that never started gets the first prompt as well.
+  `conflict` when another job has since set the same worktree up: say with `ref` or `local` which version to test.
 
 ### 3.2 Jobs and outcomes
 
