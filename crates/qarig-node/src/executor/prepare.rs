@@ -109,25 +109,7 @@ impl Executor {
                 format!("runtime `{runtime_id}` is not available on this node"),
             )
         })?;
-        let info = runtime.detect().await;
-        if !info.installed {
-            return Err(Rejection::new(
-                RejectReason::RuntimeUnavailable,
-                format!(
-                    "runtime `{runtime_id}` is not installed{}",
-                    info.warnings
-                        .first()
-                        .map(|w| format!(": {w}"))
-                        .unwrap_or_default()
-                ),
-            ));
-        }
-        if info.login == LoginState::LoggedOut {
-            return Err(Rejection::new(
-                RejectReason::RuntimeNotLoggedIn,
-                format!("runtime `{runtime_id}` is not logged in"),
-            ));
-        }
+        runtime.ready().await.map_err(|e| runtime_rejection(&e))?;
         let skills = &command.agent.definition.skills;
         if !skills.is_empty() && !runtime.capabilities().skills {
             // The hub offers such jobs only to nodes that report skills for the runtime.

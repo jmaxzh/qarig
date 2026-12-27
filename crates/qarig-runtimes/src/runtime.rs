@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::RuntimeError;
 use crate::approval::{AgentRequest, Decision};
 use crate::fingerprint::FingerprintInput;
-use crate::info::{QuotaSnapshot, RuntimeInfo};
+use crate::info::{LoginState, QuotaSnapshot, RuntimeInfo};
 use crate::io::{SessionExit, SessionIo};
 use crate::job::{JobDir, JobSpec};
 use crate::plan::LaunchPlan;
@@ -58,6 +58,24 @@ pub trait Runtime: Send + Sync {
     /// Finds the CLI the user actually runs and reports its version, login state and
     /// billing mode. Never fails: problems are reported in the result.
     async fn detect(&self) -> RuntimeInfo;
+
+    /// Whether a job can be prepared: the CLI is there and, unless [`Runtime::prepare`]
+    /// finds that out itself, logged in. The node asks before every job, so a runtime whose
+    /// [`Runtime::detect`] is slow answers from what it knows (Codex). The default detects.
+    async fn ready(&self) -> Result<(), RuntimeError> {
+        let info = self.detect().await;
+        let runtime = self.id();
+        if !info.installed {
+            return Err(match info.warnings.into_iter().next() {
+                Some(detail) => RuntimeError::Unavailable { runtime, detail },
+                None => RuntimeError::NotInstalled { runtime },
+            });
+        }
+        if info.login == LoginState::LoggedOut {
+            return Err(RuntimeError::NotLoggedIn { runtime });
+        }
+        Ok(())
+    }
 
     /// Reads the agent account's quota, if the runtime can (Codex:
     /// `account/rateLimits/read`).

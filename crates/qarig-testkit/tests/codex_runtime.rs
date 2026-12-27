@@ -23,8 +23,8 @@ use qarig_runtimes::{
     SessionEvent, TurnEnd, TurnStatus,
 };
 use qarig_testkit::{
-    FAKE_CODEX_LOG_FILE_NAME, FAKE_CODEX_VERSION, TestResult, eventually, fake_codex,
-    fake_codex_options, grandchild_process, write_fake_codex_scenario,
+    FAKE_CODEX_LOG_FILE_NAME, FAKE_CODEX_SCENARIO_FILE_NAME, FAKE_CODEX_VERSION, TestResult,
+    eventually, fake_codex, fake_codex_options, grandchild_process, write_fake_codex_scenario,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -929,6 +929,48 @@ async fn drain(receiver: &mut Receiver<SessionEvent>) -> Vec<SessionEvent> {
     rest
 }
 
+/// Each start of Codex takes a second or more on a busy machine: one before the job tells
+/// everything, who is logged in included.
+#[tokio::test]
+async fn one_codex_is_asked_everything_before_a_job() -> TestResult {
+    let attempt = Attempt::new("success", definition())?;
+    let log = attempt.codex_home().join(FAKE_CODEX_LOG_FILE_NAME);
+    let starts = || {
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        text.lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|entry| entry["argv"].is_array())
+            .count()
+    };
+    assert_eq!(attempt.runtime.detect().await.login, LoginState::LoggedIn);
+    let before = starts();
+    attempt.runtime.ready().await?;
+    assert_eq!(starts(), before);
+    attempt
+        .runtime
+        .prepare(&attempt.spec, &attempt.job_dir)
+        .await?;
+    assert_eq!(starts(), before + 1);
+
+    // Logged out since then.
+    std::fs::write(
+        attempt.codex_home().join(FAKE_CODEX_SCENARIO_FILE_NAME),
+        json!({ "scenario": "success", "loggedOut": true }).to_string(),
+    )?;
+    attempt.runtime.ready().await?;
+    let error = attempt
+        .runtime
+        .prepare(&attempt.spec, &attempt.job_dir)
+        .await
+        .err()
+        .ok_or("prepare succeeded with nobody logged in")?;
+    assert_eq!(
+        error.reject_reason(),
+        Some(qarig_protocol::node::RejectReason::RuntimeNotLoggedIn)
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn prepare_refuses_what_cannot_run() -> TestResult {
     let attempt = Attempt::new("success", definition())?;
@@ -944,6 +986,25 @@ async fn prepare_refuses_what_cannot_run() -> TestResult {
         .ok_or("prepare succeeded without Codex")?;
     assert!(matches!(error, RuntimeError::NotInstalled { .. }));
     assert!(error.reject_reason().is_some());
+
+    // Damaged since it was found: another machine may run the job.
+    let damaged = attempt.dir.path().join("damaged-codex.exe");
+    std::fs::write(&damaged, "not a program")?;
+    let damaged = CodexRuntime::new(
+        CodexOptions::new()
+            .with_executable(damaged)
+            .with_interactive_session(true),
+    );
+    damaged.ready().await?;
+    let error = damaged
+        .prepare(&attempt.spec, &attempt.job_dir)
+        .await
+        .err()
+        .ok_or("prepare succeeded with a Codex that does not run")?;
+    assert!(
+        matches!(error, RuntimeError::NotInstalled { .. }),
+        "{error}"
+    );
 
     let mut with_skill = definition();
     with_skill.skills = vec![qarig_protocol::domain::SkillRef {
