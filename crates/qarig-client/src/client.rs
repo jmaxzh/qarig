@@ -18,6 +18,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use url::Url;
 
+use crate::events::Events;
 use crate::failure::Failure;
 
 /// How long an ordinary request may take.
@@ -98,6 +99,29 @@ impl ApiClient {
             .bearer_auth(&self.token)
             .timeout(REQUEST_TIMEOUT);
         self.send(request).await
+    }
+
+    /// Opens the board's events, once the hub proved itself.
+    pub async fn events(&self) -> Result<Events, Failure> {
+        self.health().await?;
+        let response = self
+            .http
+            .get(self.url(&["api", "v1", "events"], &[]))
+            .bearer_auth(&self.token)
+            .send();
+        let response = tokio::time::timeout(REQUEST_TIMEOUT, response)
+            .await
+            .map_err(|_| Failure::unreachable("no answer in time from the qarig API"))?
+            .map_err(|e| self.transport_error(&e))?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(Events::new(response));
+        }
+        let body = response
+            .bytes()
+            .await
+            .map_err(|e| self.transport_error(&e))?;
+        Err(error_from_response(status.as_u16(), &body))
     }
 
     /// `GET` of a file with the token, once the hub proved itself.
@@ -319,8 +343,9 @@ pub fn query_pairs<T: Serialize>(query: &T) -> Result<Vec<(String, String)>, Fai
 }
 
 /// A fake HTTP server standing in for whatever listens on the API port, for tests.
-#[cfg(test)]
-pub(crate) mod fake {
+#[cfg(any(test, feature = "fake"))]
+#[allow(clippy::panic, reason = "for tests")]
+pub mod fake {
     use std::sync::{Arc, Mutex};
 
     use qarig_protocol::api::{HubChallenge, hub_proof};
@@ -329,19 +354,18 @@ pub(crate) mod fake {
     use url::Url;
 
     /// A token of the right form.
-    pub(crate) const TOKEN: &str =
-        "5f0e2d4c6b8a19375f0e2d4c6b8a19375f0e2d4c6b8a19375f0e2d4c6b8a1937";
+    pub const TOKEN: &str = "5f0e2d4c6b8a19375f0e2d4c6b8a19375f0e2d4c6b8a19375f0e2d4c6b8a1937";
 
     /// The server's address and every request it received (request line and headers,
     /// lowercased, then the body).
-    pub(crate) struct FakeApi {
+    pub struct FakeApi {
         pub url: Url,
         pub received: Arc<Mutex<Vec<String>>>,
     }
 
     impl FakeApi {
         /// The requests received so far.
-        pub(crate) fn requests(&self) -> Vec<String> {
+        pub fn requests(&self) -> Vec<String> {
             self.received.lock().map(|r| r.clone()).unwrap_or_default()
         }
     }
@@ -349,7 +373,7 @@ pub(crate) mod fake {
     /// Starts a server that reads one request per connection and answers with
     /// `respond(request, how many requests came before it)`: `None` drops the connection
     /// without an answer.
-    pub(crate) async fn start(
+    pub async fn start(
         respond: impl Fn(&str, usize) -> Option<String> + Send + Sync + 'static,
     ) -> FakeApi {
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -380,7 +404,7 @@ pub(crate) mod fake {
     }
 
     /// An HTTP response with a JSON body; the connection closes after it.
-    pub(crate) fn json(status: u16, body: &str) -> String {
+    pub fn json(status: u16, body: &str) -> String {
         format!(
             "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
@@ -388,7 +412,7 @@ pub(crate) mod fake {
     }
 
     /// The health answer a hub holding `token` gives to the challenge in `request`.
-    pub(crate) fn health_with_proof(request: &str, token: &str) -> String {
+    pub fn health_with_proof(request: &str, token: &str) -> String {
         let challenge: HubChallenge = request
             .split("challenge=")
             .nth(1)
@@ -403,7 +427,7 @@ pub(crate) mod fake {
     }
 
     /// Whether a recorded request carried an `Authorization` header.
-    pub(crate) fn has_authorization(request: &str) -> bool {
+    pub fn has_authorization(request: &str) -> bool {
         request.lines().any(|l| l.starts_with("authorization:"))
     }
 

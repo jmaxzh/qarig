@@ -11,10 +11,7 @@
 #![forbid(unsafe_code)]
 
 mod cli;
-mod client;
 mod commands;
-mod failure;
-mod home;
 mod identity;
 mod mcp;
 mod output;
@@ -28,6 +25,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use clap::Parser;
+use qarig_client::{client, failure, home};
 use qarig_platform::DailyLog;
 use qarig_platform::service::{BackgroundProgram, LOG_DIR_NAME};
 use tracing_subscriber::EnvFilter;

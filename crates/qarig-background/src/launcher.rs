@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 use qarig_platform::service::{BackgroundProgram, LAUNCHER_LOCK_FILE_NAME, ServiceSpec};
 use qarig_platform::{DailyLog, DataDirLock, HOME_ENV_VAR};
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
 use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, GetCurrentProcess};
 
@@ -52,7 +52,7 @@ pub fn run() -> ExitCode {
         }
     };
     // Kept open until this process ends.
-    let _job = match end_everything_with_this_process() {
+    let _job = match end_everything_with_this_process(spec.program()) {
         Ok(job) => job,
         Err(e) => {
             say(format!("not started: cannot create the job object: {e}"));
@@ -100,7 +100,9 @@ pub fn run() -> ExitCode {
 /// Puts this process into a new job object that ends all its processes when its last handle
 /// closes. The returned handle is the only one: children cannot inherit it, so it closes when
 /// this process ends, also when it is killed.
-fn end_everything_with_this_process() -> io::Result<OwnedHandle> {
+///
+/// Only the tray may start a process outside of it: the user's browser must not end with it.
+fn end_everything_with_this_process(program: BackgroundProgram) -> io::Result<OwnedHandle> {
     // SAFETY: null attributes give an unnamed job with a handle that is not inheritable.
     let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
     if job.is_null() {
@@ -110,6 +112,9 @@ fn end_everything_with_this_process() -> io::Result<OwnedHandle> {
     let job = unsafe { OwnedHandle::from_raw_handle(job) };
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if program == BackgroundProgram::Tray {
+        limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+    }
     // SAFETY: `limits` is a valid structure of the class named, with its size.
     let ok = unsafe {
         SetInformationJobObject(

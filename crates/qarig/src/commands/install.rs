@@ -4,6 +4,7 @@
 //! What changes outside the data directory goes through [`Service`], so the tests run all of
 //! this against one of their own.
 
+mod tray;
 pub mod upgrade;
 
 use std::io::Read as _;
@@ -16,7 +17,7 @@ use qarig_node::inspect;
 use qarig_node::layout::{DB_FILE_NAME as NODE_DB_FILE_NAME, NODE_DIR_NAME};
 use qarig_platform::service::{
     BackgroundProgram, LAUNCHER_FILE_NAME, LAUNCHER_LOCK_FILE_NAME, PROGRAM_FILE_NAME, Service,
-    ServiceSpec, system_service,
+    ServiceSpec, TRAY_FILE_NAME, system_service,
 };
 use qarig_platform::{DataDirLock, PlatformError, create_private_dir, write_private_file};
 use qarig_protocol::api::ErrorDetail;
@@ -121,6 +122,7 @@ impl Installer<'_> {
         match self.program() {
             BackgroundProgram::Hub => vec![PathBuf::from(HUB_DB_FILE_NAME), node],
             BackgroundProgram::Node => vec![node],
+            BackgroundProgram::Tray => Vec::new(),
         }
     }
 
@@ -555,6 +557,13 @@ fn own_files(spec: &ServiceSpec) -> anyhow::Result<Vec<NewFile>> {
             from: launcher,
             name: LAUNCHER_FILE_NAME.to_owned(),
         });
+        let tray = dir.join(TRAY_FILE_NAME);
+        if spec.program() == BackgroundProgram::Hub && tray.is_file() {
+            files.push(NewFile {
+                from: tray,
+                name: TRAY_FILE_NAME.to_owned(),
+            });
+        }
     }
     Ok(files)
 }
@@ -564,9 +573,7 @@ pub fn service_of(
     home: &Home,
     program: BackgroundProgram,
 ) -> Result<(ServiceSpec, Box<dyn Service>), PlatformError> {
-    // Without a separator at its end, so that one directory has one registration.
-    let dir: PathBuf = home.dir.components().collect();
-    let spec = ServiceSpec::new(program, dir);
+    let spec = home.service_spec(program);
     Ok((spec.clone(), system_service(spec)?))
 }
 
@@ -581,7 +588,7 @@ fn supported(
                 "qarig does not install itself on this platform; run `qarig {}`, for \
                  example from a systemd user service",
                 match program {
-                    BackgroundProgram::Hub => "up",
+                    BackgroundProgram::Hub | BackgroundProgram::Tray => "up",
                     BackgroundProgram::Node => "node run",
                 }
             ),
@@ -616,7 +623,7 @@ pub async fn install(
 ) -> Result<u8, Failure> {
     let (spec, service) = supported(home, program)?;
     let other = match program {
-        BackgroundProgram::Hub => BackgroundProgram::Node,
+        BackgroundProgram::Hub | BackgroundProgram::Tray => BackgroundProgram::Node,
         BackgroundProgram::Node => BackgroundProgram::Hub,
     };
     let (_, other_service) = supported(home, other)?;
@@ -626,7 +633,7 @@ pub async fn install(
                 "the hub is installed on this data directory, and it runs this machine's node \
                  itself; there is no node to install"
             }
-            BackgroundProgram::Node => {
+            BackgroundProgram::Node | BackgroundProgram::Tray => {
                 "a node is installed on this data directory, and the hub runs a node itself; run \
                  `qarig node uninstall` first"
             }
@@ -658,10 +665,12 @@ pub async fn install(
     let done = installer
         .install(&files, token.as_ref(), args.force)
         .await?;
+    let tray = program == BackgroundProgram::Hub && tray::install(home).await;
     let name = program.name();
     if out.json {
         out.print_json(&json!({
             "program": name,
+            "tray": tray,
             "version": done.status.version,
             "upgraded": done.upgraded,
             "pid": done.status.pid,
@@ -684,13 +693,16 @@ pub async fn install(
         spec.log_dir().display()
     );
     match program {
+        BackgroundProgram::Hub if tray => println!(
+            "Its icon is next to the clock (perhaps under the arrow there); a click opens the board."
+        ),
         BackgroundProgram::Hub => println!("`qarig board` prints a login link for the board."),
         BackgroundProgram::Node if node_config.is_none() => println!(
             "It runs no jobs yet: `qarig init` writes a starting {}; run `qarig node \
              install` again after changing it.",
             home.node_config_path().display()
         ),
-        BackgroundProgram::Node => {}
+        BackgroundProgram::Node | BackgroundProgram::Tray => {}
     }
     Ok(0)
 }
@@ -710,6 +722,9 @@ pub async fn uninstall(
         times: Times::default(),
     };
     let (changed, left) = installer.uninstall(force).await?;
+    if program == BackgroundProgram::Hub {
+        tray::uninstall(home).await;
+    }
     if !left.is_empty() {
         let jobs: Vec<String> = left.iter().map(|job| format!("#{job}")).collect();
         tracing::warn!("processes of {} may still run", jobs.join(", "));

@@ -212,7 +212,19 @@ async fn the_board_login_link_is_single_use_and_the_cookie_cannot_dispatch() -> 
     assert_eq!(status, 200, "{fresh}");
     let fresh = fresh["url"].as_str().unwrap_or_default().to_owned();
     assert!(fresh.starts_with(&format!("http://127.0.0.1:{port}/board/login?code=")));
-    assert_eq!(client.get(&fresh).send().await?.status(), 303);
+    // Only a job's number and a language it knows go into the address it leads to.
+    let login = client
+        .get(format!("{fresh}&job=12&lang=zh&next=//elsewhere.test"))
+        .send()
+        .await?;
+    assert_eq!(login.status(), 303);
+    assert_eq!(login.headers()["location"], "/?job=12&lang=zh");
+    let other = hub.hub.board_login_url()?;
+    let login = client
+        .get(format!("{other}&job=//elsewhere.test&lang=x%0d%0ay"))
+        .send()
+        .await?;
+    assert_eq!(login.headers()["location"], "/");
 
     let bogus = client
         .get(hub.api.url("/api/v1/jobs"))

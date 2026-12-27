@@ -27,6 +27,8 @@ crates use `name.workspace = true`.
 | `qarig-runtimes` | The `Runtime` and `AgentSession` traits and their types (launch plans, job directories, raw archive, approvals, redaction), the runtime registry, and the runtimes themselves: `codex` (M1a), Claude Code (M1b), ACP (planned). |
 | `qarig-protocol` | Shared types: node protocol frames and events, HTTP API and MCP types, configuration files, domain types. Generates `docs/schemas/` and `web/src/generated/`. Depends on nothing in the workspace. |
 | `qarig-platform` | Platform differences: the data directory, user-only files, the data directory lock, interactive session checks, process trees. Depends on nothing in the workspace. |
+| `qarig-client` | What `qarig` and `qarig-tray` share: the data directory with its configuration files (`Home`) and the client of the hub's API, which checks that it is the hub that answers. |
+| `qarig-tray` | Windows only so far: the icon in the notification area of the hub's machine, its menu and notifications, and the board in a window ([ADR 0034](adr/0034-tray.md)). What it shows is decided in `state.rs` and said in `text.rs`, which are tested on every platform. |
 | `qarig-background` | Windows only: the small program without a window that the scheduled task starts; it runs qarig in a job object and starts it again (§4.4). Builds everywhere, does nothing elsewhere. |
 | `qarig-testkit` | Test-only (`publish = false`): helpers that start a hub and a node in-process, the `fake-codex`, `fake-claude`, `fake-ssh` and `fake-program` test doubles, the `test-node` and `test-hub` binaries (the node and the hub programs in processes of their own), the end-to-end tests. May depend on every crate; only the `qarig` crate's integration tests use it, as a dev-dependency. |
 
@@ -122,13 +124,14 @@ subdirectory, on the hub's machine and elsewhere.
 │  ├─ node-keys              user-only: derived node keys K (protocol §3)
 │  └─ account-hmac-key       user-only (data-model.md §1)
 ├─ blobs/                    content-addressed blobs and partial uploads (inner layout: the hub's)
-├─ bin/                      the installed qarig, on Windows also qarig-background.exe (§4.4)
-├─ logs/                     log files of programs in the background: <hub|node|launcher>-<date>.log, seven of each
+├─ bin/                      the installed qarig, on Windows also qarig-background.exe and qarig-tray.exe (§4.4)
+├─ logs/                     log files of programs in the background: <hub|node|tray|launcher>-<date>.log, seven of each
 ├─ upgrade.json, upgrade-*/  an upgrade that is not decided yet; databases backed up by the latest one
 ├─ tunnels.json              the `ssh` processes of the tunnels, while they run
 ├─ install.lock              only one `install` or `uninstall` at a time
 ├─ downloads/                evidence `qarig mcp` fetched for its caller, for a week
 ├─ skills/<name>/            skill directories named by agents' `skills`; packed into bundles (below)
+├─ tray/                     the tray: settings.json, its icon, the window's browser data, its locks
 └─ node/                     the node (qarig_node::layout)
    ├─ node.toml              node configuration: policy, resources, limits
    ├─ node.db                identity, outbox, launch records (data-model.md §6)
@@ -256,15 +259,18 @@ in `qarig/src/commands/install.rs` and `install/upgrade.rs`, `qarig/src/program.
 data directories do not replace each other:
 
 - Windows: a scheduled task (`schtasks /Create /XML`; a data directory whose path contains `%...%` is refused, since the
-  Task Scheduler would replace it) that runs `bin\qarig-background.exe "<data dir>" <node|hub>` when
+  Task Scheduler would replace it) that runs `bin\qarig-background.exe "<data dir>" <node|hub|tray>` when
   the user logs on. That command line is a contract between versions. The launcher puts itself into a job object that
-  ends all its processes when it closes, starts `qarig.exe` next to it with `QARIG_HOME` set and no console
+  ends all its processes when it closes, starts `qarig.exe` (for `tray`: `qarig-tray.exe`) next to it with `QARIG_HOME` set and no console
   window, and starts it again after 2 seconds, doubling to 5 minutes, unless it ended with exit code 0.
 - macOS: `~/Library/LaunchAgents/io.github.jmaxzh.qarig.<node|hub>-<hash>.plist`, loaded into `gui/<uid>`. launchd
   starts qarig with `QARIG_HOME` and the `PATH` that `install` ran with (plus `~/.local/bin`, `/opt/homebrew/bin`
   and `/usr/local/bin` when they exist), and starts it again unless it ended with exit code 0. Run `install` again after
   changing `PATH`.
 - Linux: nothing; the commands say so.
+
+**The tray** is copied and registered with the hub when `qarig-tray.exe` is next to `qarig.exe`. An upgrade ends the old one and starts
+the new one; a problem with it is a warning and never fails the installation.
 
 **`--background`** (hidden; what the registration starts) makes `up` and `node run` log to `logs/` instead of stderr and
 watch for a request to stop. The hub does not log the board's login link; use `qarig board`.
@@ -458,7 +464,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --no-fail-fast
 ```
 
-CI's binaries job builds `qarig` for Windows x64 (with `qarig-background.exe`, without the Visual C++ runtime as a
+CI's binaries job builds `qarig` for Windows x64 (with `qarig-background.exe` and `qarig-tray.exe`, without the Visual C++ runtime as a
 dependency) and macOS arm64 on every pull request and on `main`, board included, and keeps them as artifacts for 7 days
 (`gh run download <run> -n qarig-macos-arm64`), so nothing is compiled on the nodes. They are not signed and not a
 release. Artifacts lose the executable bit: `chmod +x qarig`.
@@ -513,6 +519,9 @@ QARIG_HOME=$PWD/.qarig cargo run -p qarig -- up       # PowerShell: $env:QARIG_H
 `up` prints a one-time board login link; open it in a browser. The hub serves the board from `web/dist`, embedded at
 build time, so run `pnpm build` in `web/` first; a Rust build without `web/dist` (CI's Rust job) still works and
 serves a page saying that the board was not built.
+
+The board is in Chinese when any of the browser's preferred languages is Chinese, otherwise in English; `?lang=zh|en` forces one.
+Its texts are in `web/src/lib/i18n/`.
 
 To work on the board itself:
 

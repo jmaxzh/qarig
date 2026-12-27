@@ -635,6 +635,10 @@ qarig            CLI, MCP server, wiring
 ├─ qarig-protocol      node protocol, API and domain types, JSON Schemas
 └─ qarig-platform      autostart, process trees, paths (depends on nothing)
 
+qarig-client     data directory and API client, shared by qarig and qarig-tray
+
+qarig-tray       Windows only so far: icon, notifications and the board's window on the hub's machine
+
 qarig-background Windows only: starts qarig in the background, without a console window
 
 qarig-testkit    test-only (publish = false): hub and node in-process or in processes of their own,

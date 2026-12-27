@@ -58,10 +58,38 @@ pub(crate) fn new_login_code(core: &Core) -> String {
 pub(crate) struct LoginQuery {
     #[serde(default)]
     code: Option<String>,
+    /// The job to show.
+    #[serde(default)]
+    job: Option<String>,
+    /// The language to show it in, `zh` or `en`.
+    #[serde(default)]
+    lang: Option<String>,
 }
 
-/// `GET /board/login?code=`: exchanges a one-time code for a session cookie and
-/// redirects to `/`.
+impl LoginQuery {
+    /// Where the board opens. Built from a number and one of two words: a link must not lead
+    /// anywhere else.
+    fn destination(&self) -> String {
+        let job = self.job.as_deref().and_then(|job| job.parse::<u64>().ok());
+        let lang = self.lang.as_deref();
+        let lang = lang.filter(|lang| matches!(*lang, "zh" | "en"));
+        let query: Vec<String> = [
+            job.map(|job| format!("job={job}")),
+            lang.map(|lang| format!("lang={lang}")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if query.is_empty() {
+            "/".to_owned()
+        } else {
+            format!("/?{}", query.join("&"))
+        }
+    }
+}
+
+/// `GET /board/login?code=`: exchanges a one-time code for a session cookie and redirects to
+/// the board, to `job` in it if given.
 pub(crate) async fn login(
     State(core): State<Arc<Core>>,
     Query(query): Query<LoginQuery>,
@@ -87,7 +115,11 @@ pub(crate) async fn login(
         sessions.insert(session.clone(), now + SESSION_TTL_MS);
     }
     let cookie = format!("{BOARD_COOKIE_NAME}={session}; HttpOnly; SameSite=Strict; Path=/");
-    let mut response = (StatusCode::SEE_OTHER, [(header::LOCATION, "/")]).into_response();
+    let mut response = (
+        StatusCode::SEE_OTHER,
+        [(header::LOCATION, query.destination())],
+    )
+        .into_response();
     if let Ok(value) = HeaderValue::from_str(&cookie) {
         response.headers_mut().insert(header::SET_COOKIE, value);
     }
