@@ -68,8 +68,8 @@ use qarig_protocol::{Sha256Digest, Timestamp};
 use qarig_runtimes::io::{VerdictOutcome, limit_event_text, limit_raw_usage};
 use qarig_runtimes::{
     AgentSession, ApprovalPolicy, BillingMode, EventSink, Fork, JobDir, JobSpec, LaunchPlan,
-    LoginState, RawArchive, RawHeader, Runtime, RuntimeError, SessionDetails, SessionEvent,
-    SessionIo, SessionRef, Steered, TranscriptUsage, TurnStatus,
+    RawArchive, RawHeader, Runtime, RuntimeError, SessionDetails, SessionEvent, SessionIo,
+    SessionRef, Steered, TranscriptUsage, TurnStatus,
 };
 use rusqlite::params;
 use serde_json::{Map, Value};

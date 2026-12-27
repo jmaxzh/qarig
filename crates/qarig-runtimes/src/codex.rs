@@ -181,13 +181,23 @@ impl CodexRuntime {
         if let Some(path) = cached.filter(|p| p.is_file()) {
             return Ok(path);
         }
-        let discovery = discover::discover(None).await;
-        let path = discovery.chosen.map(|found| found.path);
-        self.discovered
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone_from(&path);
-        path.ok_or(RuntimeError::NotInstalled { runtime: self.id() })
+        let found = self.find().await.chosen;
+        found
+            .map(|found| found.path)
+            .ok_or(RuntimeError::NotInstalled { runtime: self.id() })
+    }
+
+    /// Looks for Codex, and remembers where it is for [`Self::program`].
+    async fn find(&self) -> discover::Discovery {
+        let discovery = discover::discover(self.options.executable.as_deref()).await;
+        if self.options.executable.is_none() {
+            *self
+                .discovered
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) =
+                discovery.chosen.as_ref().map(|found| found.path.clone());
+        }
+        discovery
     }
 
     /// The user's configuration as this job's Codex will see it: `config/read` from the
@@ -195,6 +205,10 @@ impl CodexRuntime {
     /// the trusted project's `.codex/` directories between the working directory and the
     /// project root) merged. A Codex without `config/read` falls back to the two files
     /// qarig can name itself; the isolation check after start stays the backstop.
+    ///
+    /// The same Codex is asked who is logged in: starting another one for that would take
+    /// longer than everything else before the job. Without an answer the job starts, and
+    /// Codex says itself what is wrong.
     async fn user_config(
         &self,
         program: &Path,
@@ -206,21 +220,31 @@ impl CodexRuntime {
             json!({ "cwd": cwd, "includeLayers": false }),
             session::PROBE_TIMEOUT,
         )];
+        requests.push((ACCOUNT_READ, account_params(), session::EXTRA_TIMEOUT));
         // Asked for every job, so that the newest model is the newest when the job starts.
         let choose = job.definition().model.is_none();
         if choose {
             requests.push((MODEL_LIST, model_list_params(), session::EXTRA_TIMEOUT));
         }
-        let mut answers = session::app_server_calls(
+        let answers = session::app_server_calls(
             program,
             self.options.codex_home.as_deref(),
             Self::probe_args(),
             requests,
         )
-        .await
-        .unwrap_or_default()
-        .into_iter();
+        .await;
+        // Slow, or broken since it was found? A broken one is no reason to fail the job:
+        // another machine may run it.
+        if answers.is_err() && self.find().await.chosen.is_none() {
+            return Err(RuntimeError::NotInstalled { runtime: self.id() });
+        }
+        let mut answers = answers.unwrap_or_default().into_iter();
         let config = answers.next();
+        if let Some(Ok(account)) = answers.next()
+            && account_state(&account).0 == LoginState::LoggedOut
+        {
+            return Err(RuntimeError::NotLoggedIn { runtime: self.id() });
+        }
         let models = self.note_models(answers.next());
         let mut user = self.config_of(config, job)?;
         if choose && !user.own_provider {
@@ -301,6 +325,13 @@ fn sandbox_refusal(interactive: Option<bool>, permissions: Permissions) -> Optio
              out; start the node in the desktop session"
         ),
     })
+}
+
+/// The request that tells who is logged in.
+const ACCOUNT_READ: &str = "account/read";
+
+fn account_params() -> Value {
+    json!({ "refreshToken": false })
 }
 
 /// The request that lists the models an account can use.
@@ -400,18 +431,12 @@ impl Runtime for CodexRuntime {
     }
 
     async fn detect(&self) -> RuntimeInfo {
-        let discovery = discover::discover(self.options.executable.as_deref()).await;
+        let discovery = self.find().await;
         let mut info = RuntimeInfo::not_installed(self.id());
         info.warnings = discovery.warnings;
         let Some(found) = discovery.chosen else {
             return info;
         };
-        if self.options.executable.is_none() {
-            *self
-                .discovered
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(found.path.clone());
-        }
         info.installed = true;
         info.version = Some(found.version);
         if self.interactive_session() == Some(false) {
@@ -423,11 +448,7 @@ impl Runtime for CodexRuntime {
             self.options.codex_home.as_deref(),
             Self::probe_args(),
             vec![
-                (
-                    "account/read",
-                    json!({ "refreshToken": false }),
-                    session::PROBE_TIMEOUT,
-                ),
+                (ACCOUNT_READ, account_params(), session::PROBE_TIMEOUT),
                 (
                     "config/read",
                     json!({ "cwd": cwd, "includeLayers": false }),
@@ -461,6 +482,12 @@ impl Runtime for CodexRuntime {
         }
         info.executable = Some(found.path);
         info
+    }
+
+    /// Only that Codex is still where it was found: looking for it again takes most of a
+    /// second on Windows. [`Runtime::prepare`] finds out whether somebody is logged in.
+    async fn ready(&self) -> Result<(), RuntimeError> {
+        self.program().await.map(drop)
     }
 
     async fn quota(&self) -> Option<QuotaSnapshot> {

@@ -93,7 +93,7 @@ impl Runtime for FakeRuntime {
         RuntimeInfo {
             installed: self.installed,
             version: Some("0.0.1".into()),
-            login: LoginState::LoggedIn,
+            login: qarig_runtimes::LoginState::LoggedIn,
             ..RuntimeInfo::not_installed(self.id())
         }
     }
