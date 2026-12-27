@@ -1124,6 +1124,7 @@ fn stray(job: u64, attempt: u32, epoch: u64) -> TestResult<StartJob> {
         continues: None,
         code: None,
         files: vec![],
+        setup: None,
     })
 }
 

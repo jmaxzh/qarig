@@ -83,6 +83,11 @@ pub struct StartJob {
     /// (protocol 1.5). Only nodes that say they take them (`NodeInfo.files`) get such a job.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<JobFile>,
+    /// The attempt that ran the job's setup on this node (protocol 1.9). The job runs in its
+    /// directory as it is: the version is checked out, `code` and `files` are there. Only nodes
+    /// that say they can (`NodeInfo.setup`) get such a job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<ContinueFrom>,
 }
 
 /// A commit that is not on the repository's remote (protocol 1.5).

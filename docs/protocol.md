@@ -1,6 +1,6 @@
 # Node protocol
 
-> Version 1.8. The protocol between the hub and the node programs
+> Version 1.9. The protocol between the hub and the node programs
 > ([architecture §6](architecture.md#6-node-protocol), ADRs [0013](adr/0013-sqlite-outbox-and-reconciliation.md),
 > [0014](adr/0014-security-boundary.md), [0015](adr/0015-execution-semantics.md),
 > [0017](adr/0017-adapter-points.md), [0019](adr/0019-m1a-interface-review.md),
@@ -345,6 +345,16 @@ Version 1.8 ([ADR 0033](adr/0033-commands-without-an-agent.md)), optional for re
 |---|---|
 | `node_info` | `commands`: whether the node runs commands without an agent. The hub gives them only to such a node (`unsatisfiable_requirements`, `commands`) |
 | `start_job` | a definition with the runtime `command`, whose `prompt` is the program and its arguments as a JSON array of strings |
+
+### 5.9 What 1.9 adds
+
+Version 1.9 ([ADR 0035](adr/0035-setup-before-the-agent.md)), optional for receivers of 1.8:
+
+| Where | What |
+|---|---|
+| `node_info` | `setup`: whether the node runs the steps of a setup and starts agents where they ran. The hub gives both only to such a node (`unsatisfiable_requirements`, `setup`) |
+| `start_job` | with the runtime `command` the `prompt` can also be `{"steps": [{"name", "command", "dir"}], "done": N}`: the node runs the steps after the first `N`, one by one, until one fails. Before each it reports a `plan` step with that one `in_progress` |
+| `start_job` | `setup`: the attempt that ran the job's setup, as `continues` names one. The job runs in its directory as it is; `code` and `files` are only described to the agent |
 
 ## 6. Node → hub: the outbox
 

@@ -12,7 +12,7 @@ use qarig_protocol::node::{
     ArtifactKind, CollectItem, EventBatch, EventEnvelope, JobFinished, KnownEvent, NodeEvent,
     NodeInfo, ProcessEnd, SessionInfoEvent, StopReason,
 };
-use qarig_protocol::steps::truncate_text;
+use qarig_protocol::steps::{StepKind, truncate_text};
 use qarig_protocol::usage::{BillingMode, RateLimitStatus, UsageSource};
 use qarig_protocol::{Sha256Digest, canonical_json};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -606,6 +606,12 @@ fn apply(
                 params![i64_of(a.job), a.attempt, ms_of(&e.step.node_time)],
             )?;
             fx.steps.push((a.job, a.attempt, e.step.seq));
+            if e.step.payload.kind() == StepKind::Plan {
+                // A setup that is at its next step.
+                for waiting in crate::setup::waiting_on(tx, a.job)? {
+                    fx.job(waiting);
+                }
+            }
             fx.job(a.job);
             Ok(true)
         }

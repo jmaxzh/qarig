@@ -32,6 +32,7 @@ pub mod pack;
 mod quota;
 mod reports;
 mod sched;
+mod setup;
 mod startup;
 mod store;
 mod tunnel;

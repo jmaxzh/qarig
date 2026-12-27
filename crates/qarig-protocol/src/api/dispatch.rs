@@ -8,7 +8,8 @@ use ts_rs::TS;
 use super::views::{JobView, StepView, TaskView};
 use crate::Sha256Digest;
 use crate::domain::{
-    CheckSpec, Dispatcher, Effort, JobFile, JobState, LocalCode, Requirements, WorkspaceSpec,
+    CheckSpec, Dispatcher, Effort, JobFile, JobState, LocalCode, Requirements, SetupStep,
+    WorkspaceSpec,
 };
 use crate::ids::{
     AgentName, AttemptNo, ClientRequestId, JobId, NodeName, ResourceName, SessionId, TaskId,
@@ -75,6 +76,39 @@ pub struct DispatchRequest {
     /// uploaded before (`PUT /api/v1/uploads/{sha256}`). Only for a `git_worktree` workspace.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<JobFile>,
+    /// What is done in the job's directory before its agent starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<SetupRequest>,
+}
+
+/// Steps that run in a job's directory, without an agent, before its agent starts. They are a
+/// job of their own (`JobView.setup`), which holds none of the job's devices. The agent starts
+/// once all of them ended with exit code 0; otherwise the job ends without starting it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetupRequest {
+    /// The steps, at most 32, one after the other. Either these or `of`.
+    #[serde(default)]
+    pub steps: Vec<SetupStep>,
+    /// The same steps as those of this earlier job: one with a setup, or a setup itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<JobId>,
+    /// How long all steps together may take, in seconds; `None`: two hours. It does not count
+    /// towards the job's own timeout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_s: Option<u64>,
+}
+
+impl SetupRequest {
+    /// The setup that `steps`, `of` and `timeout_s` of a tool call or a command line stand for:
+    /// `None` when none is given.
+    pub fn given(steps: Vec<SetupStep>, of: Option<JobId>, timeout_s: Option<u64>) -> Option<Self> {
+        (!steps.is_empty() || of.is_some() || timeout_s.is_some()).then_some(Self {
+            steps,
+            of,
+            timeout_s,
+        })
+    }
 }
 
 impl DispatchRequest {

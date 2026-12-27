@@ -34,6 +34,7 @@ export type { Outcome } from '../generated/Outcome';
 export type { QuestionView } from '../generated/QuestionView';
 export type { RateLimitSnapshot } from '../generated/RateLimitSnapshot';
 export type { RuntimeView } from '../generated/RuntimeView';
+export type { SetupView } from '../generated/SetupView';
 export type { StepList } from '../generated/StepList';
 export type { StepPayload } from '../generated/StepPayload';
 export type { StepView } from '../generated/StepView';

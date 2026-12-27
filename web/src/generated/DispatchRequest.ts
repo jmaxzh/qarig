@@ -8,6 +8,7 @@ import type { JobFile } from "./JobFile";
 import type { LocalCode } from "./LocalCode";
 import type { NodeName } from "./NodeName";
 import type { Requirements } from "./Requirements";
+import type { SetupRequest } from "./SetupRequest";
 import type { TaskId } from "./TaskId";
 import type { WorkspaceSpec } from "./WorkspaceSpec";
 
@@ -86,4 +87,8 @@ local?: LocalCode | null,
  * Files and directories of the dispatching machine the agent gets, at most 32, each
  * uploaded before (`PUT /api/v1/uploads/{sha256}`). Only for a `git_worktree` workspace.
  */
-files?: Array<JobFile>, };
+files?: Array<JobFile>, 
+/**
+ * What is done in the job's directory before its agent starts.
+ */
+setup?: SetupRequest | null, };

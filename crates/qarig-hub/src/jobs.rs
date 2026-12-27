@@ -7,9 +7,9 @@ use qarig_protocol::api::{
     JobReport, RequirementKind, RunRequest, StopRequest,
 };
 use qarig_protocol::domain::{
-    AgentDefSnapshot, CheckSpec, CheckStatus, Dispatcher, Effort, JobFile, JobState, LocalCode,
-    Outcome, Permissions, Requirements, ResolvedAgentDef, RuntimeId, SnapshotRequirements,
-    VerdictMode, WorkspaceSpec, model_name_problem,
+    AgentDefSnapshot, CheckSpec, CheckStatus, DEFAULT_SETUP_TIMEOUT_S, Dispatcher, Effort, JobFile,
+    JobState, LocalCode, Outcome, Permissions, Requirements, ResolvedAgentDef, RuntimeId,
+    SetupPlan, SetupStep, SnapshotRequirements, VerdictMode, WorkspaceSpec, model_name_problem,
 };
 use qarig_protocol::ids::{
     AgentName, AttemptNo, ClientRequestId, JobId, LeaseEpoch, NodeName, TaskId,
@@ -28,6 +28,7 @@ use crate::core::{Core, Effects, Fail};
 use crate::files;
 use crate::reports;
 use crate::sched::{self, Needs, NodeCaps};
+use crate::setup::{self, Since};
 use crate::store::{self, Continues, Ending};
 use crate::util::{cut, enum_str, i64_of, now_ms, u64_of};
 use crate::views;
@@ -144,6 +145,22 @@ pub(crate) fn dispatch(core: &Core, request: DispatchRequest) -> Result<Dispatch
         .merged(&request.requires)
         .map_err(|e| Fail::invalid(Some("requires"), e.to_string()))?;
     check_model(request.model.as_deref(), request.effort.as_ref())?;
+    let before = match &request.setup {
+        Some(asked) => {
+            let steps = core
+                .read(|conn| setup::asked(conn, asked))?
+                .ok_or_else(|| Fail::invalid(Some("setup"), "a setup needs `steps` or `of`"))?;
+            Some(Before::New(Box::new(NewSetup {
+                steps,
+                done: 0,
+                timeout_s: asked.timeout_s.unwrap_or(DEFAULT_SETUP_TIMEOUT_S),
+                continues: None,
+                local: request.local.clone(),
+                files: request.files.clone(),
+            })))
+        }
+        None => None,
+    };
     let built: Built =
         agents::build(&core.config, &core.data_dir, &request.agent).map_err(Fail::Other)?;
     if let Ok(mut hashes) = core.agent_hashes.lock() {
@@ -165,6 +182,7 @@ pub(crate) fn dispatch(core: &Core, request: DispatchRequest) -> Result<Dispatch
     needs.files = request.local.is_some() || !request.files.is_empty();
     needs.model_listed = request.model.is_some();
     needs.effort_listed = request.effort.is_some();
+    needs.setup = before.is_some();
     create(
         core,
         &NewJob {
@@ -186,6 +204,7 @@ pub(crate) fn dispatch(core: &Core, request: DispatchRequest) -> Result<Dispatch
             continues: None,
             local: request.local.as_ref(),
             files: &request.files,
+            before: before.as_ref(),
         },
     )
 }
@@ -234,21 +253,7 @@ pub(crate) fn run(core: &Core, request: &RunRequest) -> Result<Dispatched, Fail>
             format!("`ref` must have 1 to {MAX_REF_BYTES} bytes"),
         ));
     }
-    let definition = ResolvedAgentDef {
-        runtime: RuntimeId::Command,
-        model: None,
-        effort: None,
-        instructions: None,
-        skills: Vec::new(),
-        mcp: BTreeMap::new(),
-        // What it can do is what the machine's user can do.
-        permissions: Permissions::FullAccess,
-        requires: SnapshotRequirements::default(),
-        verdict: VerdictMode::Structured,
-        user_plugins: false,
-    };
-    let snapshot = AgentDefSnapshot::new(AgentName::new(COMMAND_AGENT), false, definition)
-        .map_err(|e| Fail::Other(e.to_string()))?;
+    let snapshot = command_snapshot()?;
     let requires = Requirements {
         resources: request.resources.clone(),
         ..Requirements::default()
@@ -284,12 +289,32 @@ pub(crate) fn run(core: &Core, request: &RunRequest) -> Result<Dispatched, Fail>
             continues: None,
             local: None,
             files: &[],
+            before: None,
         },
     )
 }
 
 /// The agent name of commands.
 const COMMAND_AGENT: &str = "command";
+
+/// The definition of a job without an agent.
+fn command_snapshot() -> Result<AgentDefSnapshot, Fail> {
+    let definition = ResolvedAgentDef {
+        runtime: RuntimeId::Command,
+        model: None,
+        effort: None,
+        instructions: None,
+        skills: Vec::new(),
+        mcp: BTreeMap::new(),
+        // What it can do is what the machine's user can do.
+        permissions: Permissions::FullAccess,
+        requires: SnapshotRequirements::default(),
+        verdict: VerdictMode::Structured,
+        user_plugins: false,
+    };
+    AgentDefSnapshot::new(AgentName::new(COMMAND_AGENT), false, definition)
+        .map_err(|e| Fail::Other(e.to_string()))
+}
 
 /// Refuses a model or effort that no machine could have.
 fn check_model(model: Option<&str>, effort: Option<&Effort>) -> Result<(), Fail> {
@@ -339,11 +364,67 @@ struct NewJob<'a> {
     local: Option<&'a LocalCode>,
     /// The files that go along with it.
     files: &'a [JobFile],
+    /// What has to be done in its directory first.
+    before: Option<&'a Before>,
+}
+
+/// The setup of a new job.
+enum Before {
+    /// One that is created with it.
+    New(Box<NewSetup>),
+    /// One that has passed already, for an earlier job that never started.
+    Passed(setup::Earlier),
+}
+
+/// A setup about to be created. It gets the version, the code and the files; the job after it
+/// starts in the directory as it leaves it.
+struct NewSetup {
+    steps: Vec<SetupStep>,
+    /// How many of them have passed in the directory it goes on in.
+    done: usize,
+    timeout_s: u64,
+    continues: Option<Continues>,
+    local: Option<LocalCode>,
+    files: Vec<JobFile>,
 }
 
 /// Creates a job in the queue, if a node could ever run it and there is room for it.
 fn create(core: &Core, new: &NewJob<'_>) -> Result<Dispatched, Fail> {
+    let title = new
+        .title
+        .map_or_else(|| default_title(new.prompt), str::to_owned);
+    let made = match new.before {
+        Some(Before::New(made)) => Some((made, setup_texts(made, &title)?)),
+        _ => None,
+    };
+    let command = command_snapshot()?;
+    let no_devices = Requirements::default();
+    let setup = made.as_ref().map(|(made, texts)| NewJob {
+        snapshot: &command,
+        bundles: Vec::new(),
+        contents: &[],
+        prompt: &texts.prompt,
+        title: Some(&texts.title),
+        task: new.task,
+        task_title: None,
+        dispatcher: new.dispatcher,
+        workspace: new.workspace,
+        requires: &no_devices,
+        timeout_s: Some(made.timeout_s),
+        checks: &[],
+        needs: new.needs.clone(),
+        client_request_id: None,
+        hash: "",
+        continues: made.continues.clone(),
+        local: made.local.as_ref(),
+        files: &made.files,
+        before: None,
+    });
+    if let Some(setup) = &setup {
+        check_frame_size(core, setup)?;
+    }
     check_frame_size(core, new)?;
+    let jobs = 1 + i64::from(setup.is_some());
     let now = now_ms();
     core.write(|tx, fx| {
         if let Some(found) = dedupe(tx, new.client_request_id, new.hash)? {
@@ -362,6 +443,16 @@ fn create(core: &Core, new: &NewJob<'_>) -> Result<Dispatched, Fail> {
                      get the newest suitable model"
                 ));
             }
+            let commands = missing
+                .iter()
+                .any(|m| m.requirement == RequirementKind::Commands && m.nodes_with_it.is_empty());
+            if commands {
+                message.push_str(
+                    ": commands, and steps before the agent, run on a machine whose owner writes \
+                     `allow_commands = true` under `[policy]` in its node.toml (on the hub's own \
+                     machine `allow_commands_on_hub = true` as well) and restarts its node",
+                );
+            }
             return Err(Fail::api(
                 ErrorDetail::UnsatisfiableRequirements { missing },
                 message,
@@ -370,12 +461,16 @@ fn create(core: &Core, new: &NewJob<'_>) -> Result<Dispatched, Fail> {
         let unfinished: i64 =
             tx.query_row("SELECT count(*) FROM jobs WHERE state <> 'finished'", [], |r| r.get(0))?;
         let limit = core.config.hub.max_unfinished_jobs;
-        if u64_of(unfinished) >= u64::from(limit) {
+        if u64_of(unfinished + jobs) > u64::from(limit) {
             return Err(Fail::api(
                 ErrorDetail::JobLimit { limit },
                 format!("the hub already has {limit} unfinished jobs"),
             ));
         }
+        let setup_id = match &setup {
+            Some(_) => Some(store::next_counter(tx, "job")?),
+            None => None,
+        };
         let job_id = store::next_counter(tx, "job")?;
         let task = new
             .task
@@ -388,7 +483,7 @@ fn create(core: &Core, new: &NewJob<'_>) -> Result<Dispatched, Fail> {
             [task.as_str()],
             |r| r.get(0),
         )?;
-        if u64_of(task_unfinished) >= u64::from(task_limit) {
+        if u64_of(task_unfinished + jobs) > u64::from(task_limit) {
             return Err(Fail::api(
                 ErrorDetail::TaskJobLimit {
                     task: task.clone(),
@@ -412,56 +507,14 @@ fn create(core: &Core, new: &NewJob<'_>) -> Result<Dispatched, Fail> {
                 now
             ],
         )?;
-        let snapshot = new.snapshot;
-        let def = &snapshot.definition;
-        tx.execute(
-            "INSERT INTO agent_defs (hash, runtime, model, effort, permissions, verdict_mode, definition_json, first_used_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT (hash) DO NOTHING",
-            params![
-                snapshot.hash.to_hex(),
-                def.runtime.to_string(),
-                def.model,
-                def.effort.as_ref().map(|e| e.as_str()),
-                enum_str(&def.permissions),
-                enum_str(&def.verdict),
-                serde_json::to_string(def)?,
-                now
-            ],
-        )?;
-        let title = new
-            .title
-            .map_or_else(|| default_title(new.prompt), str::to_owned);
-        tx.execute(
-            "INSERT INTO jobs (id, task, title, agent, agent_def, runtime, model, prompt, workspace_json, requires_json,
-                               timeout_s, dispatcher_kind, dispatcher_session, dispatcher_turn, state, queued_at_ms, target_node, job_key,
-                               continues_job, continues_attempt, continues_new_session, continues_ref)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 'queued', ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
-            params![
-                i64_of(job_id),
-                task.as_str(),
-                title,
-                snapshot.name.as_str(),
-                snapshot.hash.to_hex(),
-                def.runtime.to_string(),
-                def.model,
-                new.prompt,
-                serde_json::to_string(new.workspace)?,
-                serde_json::to_string(new.requires)?,
-                new.timeout_s.map(i64_of),
-                enum_str(&new.dispatcher.kind),
-                new.dispatcher.session_id.as_ref().map(|s| s.as_str()),
-                new.dispatcher.turn_id.as_ref().map(|t| t.as_str()),
-                now,
-                new.needs.node,
-                JobKey::random().to_hex(),
-                new.continues.as_ref().map(|c| i64_of(c.job)),
-                new.continues.as_ref().map(|c| c.attempt),
-                new.continues.as_ref().map(|c| c.new_session),
-                new.continues.as_ref().and_then(|c| c.git_ref.clone())
-            ],
-        )?;
-        reports::store_specs(tx, job_id, new.checks)?;
-        files::store(tx, job_id, new.local, new.files)?;
+        if let (Some(setup), Some(id)) = (&setup, setup_id) {
+            insert(tx, fx, setup, id, &task, None, now)?;
+        }
+        let setup_id = match new.before {
+            Some(Before::Passed(earlier)) => Some(earlier.job),
+            _ => setup_id,
+        };
+        insert(tx, fx, new, job_id, &task, setup_id, now)?;
         if let Some(key) = new.client_request_id {
             tx.execute(
                 "INSERT INTO client_requests (client_request_id, request_sha256, job, created_at_ms) VALUES (?1, ?2, ?3, ?4)",
@@ -469,8 +522,6 @@ fn create(core: &Core, new: &NewJob<'_>) -> Result<Dispatched, Fail> {
             )?;
         }
         store::touch_task(tx, task.as_str(), now)?;
-        store::log_event(tx, "job", &job_id.to_string(), "queued", None, now)?;
-        fx.job(job_id);
         fx.kick = true;
         Ok(Dispatched {
             response: DispatchResponse {
@@ -481,6 +532,89 @@ fn create(core: &Core, new: &NewJob<'_>) -> Result<Dispatched, Fail> {
             },
             created: true,
         })
+    })
+}
+
+/// Writes a new job into the queue.
+fn insert(
+    tx: &Connection,
+    fx: &mut Effects,
+    new: &NewJob<'_>,
+    job_id: u64,
+    task: &TaskId,
+    setup: Option<u64>,
+    now: i64,
+) -> Result<(), Fail> {
+    let snapshot = new.snapshot;
+    let def = &snapshot.definition;
+    tx.execute(
+        "INSERT INTO agent_defs (hash, runtime, model, effort, permissions, verdict_mode, definition_json, first_used_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT (hash) DO NOTHING",
+        params![
+            snapshot.hash.to_hex(),
+            def.runtime.to_string(),
+            def.model,
+            def.effort.as_ref().map(|e| e.as_str()),
+            enum_str(&def.permissions),
+            enum_str(&def.verdict),
+            serde_json::to_string(def)?,
+            now
+        ],
+    )?;
+    let title = new
+        .title
+        .map_or_else(|| default_title(new.prompt), str::to_owned);
+    tx.execute(
+        "INSERT INTO jobs (id, task, title, agent, agent_def, runtime, model, prompt, workspace_json, requires_json,
+                           timeout_s, dispatcher_kind, dispatcher_session, dispatcher_turn, state, queued_at_ms, target_node, job_key,
+                           continues_job, continues_attempt, continues_new_session, continues_ref, setup_job)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 'queued', ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+        params![
+            i64_of(job_id),
+            task.as_str(),
+            title,
+            snapshot.name.as_str(),
+            snapshot.hash.to_hex(),
+            def.runtime.to_string(),
+            def.model,
+            new.prompt,
+            serde_json::to_string(new.workspace)?,
+            serde_json::to_string(new.requires)?,
+            new.timeout_s.map(i64_of),
+            enum_str(&new.dispatcher.kind),
+            new.dispatcher.session_id.as_ref().map(|s| s.as_str()),
+            new.dispatcher.turn_id.as_ref().map(|t| t.as_str()),
+            now,
+            new.needs.node,
+            JobKey::random().to_hex(),
+            new.continues.as_ref().map(|c| i64_of(c.job)),
+            new.continues.as_ref().map(|c| c.attempt),
+            new.continues.as_ref().map(|c| c.new_session),
+            new.continues.as_ref().and_then(|c| c.git_ref.clone()),
+            setup.map(i64_of)
+        ],
+    )?;
+    reports::store_specs(tx, job_id, new.checks)?;
+    files::store(tx, job_id, new.local, new.files)?;
+    store::log_event(tx, "job", &job_id.to_string(), "queued", None, now)?;
+    fx.job(job_id);
+    Ok(())
+}
+
+/// What a setup's job is made with.
+struct SetupTexts {
+    prompt: String,
+    title: String,
+}
+
+fn setup_texts(setup: &NewSetup, title: &str) -> Result<SetupTexts, Fail> {
+    let done = u32::try_from(setup.done).unwrap_or(u32::MAX);
+    Ok(SetupTexts {
+        prompt: serde_json::to_string(&SetupPlan {
+            steps: setup.steps.clone(),
+            done,
+        })?,
+        title: format!("{} (setup)", cut(title, TITLE_BYTES).0),
     })
 }
 
@@ -518,36 +652,59 @@ pub(crate) fn continue_job(
         )
     };
     check_model(request.model.as_deref(), request.effort.as_ref())?;
-    if request.model.is_some() && !request.new_session {
-        return Err(Fail::invalid(
-            Some("model"),
-            "a session goes on with the model it ran with: for another one continue with a new session",
-        ));
-    }
-    let (earlier, attempt, started, session, title, ran_with) = core.read(|conn| {
+    let (earlier, attempt, source, session, title, ran_with, its_setup, setup_for) = core.read(|conn| {
         let earlier = store::job(conn, job)?.ok_or_else(|| Fail::not_found("job", job))?;
         if earlier.state != JobState::Finished {
             return Err(conflict(
                 "the job has not ended; to tell its agent something, send it a message",
             ));
         }
-        let attempt = store::attempt(conn, job, earlier.attempts)?
-            .ok_or_else(|| conflict("the job never ran: dispatch it again"))?;
-        let (started, session): (bool, bool) = conn.query_row(
-            "SELECT node_started_at_ms IS NOT NULL, session_id IS NOT NULL FROM attempts WHERE job = ?1 AND attempt = ?2",
-            params![i64_of(job), attempt.attempt],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
+        let started: Option<bool> = conn
+            .query_row(
+                "SELECT node_started_at_ms IS NOT NULL FROM attempts WHERE job = ?1 AND attempt = ?2",
+                params![i64_of(job), earlier.attempts],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let attempt =
+            store::attempt(conn, job, earlier.attempts)?.filter(|_| started == Some(true));
+        // Whose session it can take over: that of the job, or, when its agent never started, the
+        // one that agent was to take over.
+        let source = match &attempt {
+            Some(attempt) => Some((job, attempt.attempt)),
+            None => earlier
+                .continues
+                .as_ref()
+                .filter(|from| !from.new_session)
+                .map(|from| (from.job, from.attempt)),
+        };
+        let (source_job, source_attempt) = source.unwrap_or_default();
+        let session: Option<bool> = conn
+            .query_row(
+                "SELECT session_id IS NOT NULL FROM attempts WHERE job = ?1 AND attempt = ?2",
+                params![i64_of(source_job), source_attempt],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let session = session == Some(true);
         let title: String =
             conn.query_row("SELECT title FROM jobs WHERE id = ?1", [i64_of(job)], |r| r.get(0))?;
         let ran_with: Option<String> = conn
             .query_row(
                 "SELECT model FROM sessions WHERE job = ?1 AND attempt = ?2 AND model IS NOT NULL",
-                params![i64_of(job), attempt.attempt],
+                params![i64_of(source_job), source_attempt],
                 |r| r.get(0),
             )
             .optional()?;
-        Ok((earlier, attempt, started, session, title, ran_with))
+        let its_setup = setup::earlier(conn, &earlier)?;
+        let setup_for: Option<i64> = conn.query_row(
+            "SELECT max(id) FROM jobs WHERE setup_job = ?1",
+            [i64_of(job)],
+            |r| r.get(0),
+        )?;
+        Ok((
+            earlier, attempt, source, session, title, ran_with, its_setup, setup_for,
+        ))
     })?;
     if earlier.agent == COMMAND_AGENT
         && !core
@@ -555,14 +712,44 @@ pub(crate) fn continue_job(
             .agents
             .contains_key(&AgentName::new(COMMAND_AGENT))
     {
-        return Err(conflict(
-            "a command has nothing to go on from: run it again",
+        return Err(match setup_for {
+            Some(id) => conflict(&format!(
+                "the job is the setup of job {id}: continue that one"
+            )),
+            None => conflict("a command has nothing to go on from: run it again"),
+        });
+    }
+    // A setup of its own; that of a job before it only says what the directory was made ready for.
+    let own_setup = earlier.setup.is_some();
+    // Where to go on: in the directory its agent ran in, or in the one its setup had begun.
+    let place = match (&attempt, &its_setup) {
+        (Some(attempt), _) => Some((job, attempt.attempt, attempt.node.clone())),
+        (None, Some(setup)) if own_setup => setup
+            .ran
+            .clone()
+            .map(|(attempt, node)| (setup.job, attempt, node)),
+        (None, _) => None,
+    };
+    let Some((place_job, place_attempt, node)) = place else {
+        let why = match (&its_setup, earlier.attempts) {
+            (Some(_), _) => "neither the job's agent nor its setup ever started",
+            (None, 0) => "the job never ran",
+            (None, _) => "the job's agent never started",
+        };
+        return Err(conflict(&match &earlier.continues {
+            Some(from) => format!("{why}: continue job {} instead", from.job),
+            None => format!("{why}: dispatch it again"),
+        }));
+    };
+    let started = attempt.is_some();
+    let new_session = request.new_session || source.is_none();
+    if request.model.is_some() && !new_session {
+        return Err(Fail::invalid(
+            Some("model"),
+            "a session goes on with the model it ran with: for another one continue with a new session",
         ));
     }
-    if !started {
-        return Err(conflict("the job's agent never started: dispatch it again"));
-    }
-    if !session && !request.new_session {
+    if !session && !new_session {
         return Err(conflict(
             "the job's agent session is not known; continue with a new session",
         ));
@@ -596,7 +783,7 @@ pub(crate) fn continue_job(
     let (snapshot, bundles, contents): (AgentDefSnapshot, Vec<BlobRef>, &[Bundle]) =
         match &request.agent {
             Some(agent) if agent.as_str() != earlier.agent => {
-                if !request.new_session {
+                if !new_session {
                     return Err(Fail::invalid(
                         Some("agent"),
                         "another agent cannot take over the session: continue with a new one",
@@ -630,12 +817,23 @@ pub(crate) fn continue_job(
         };
     // A session whose model was picked by its machine goes on with that model, also when there is
     // a newer one now.
-    let model = request.model.clone().or_else(|| {
-        ran_with.filter(|_| !request.new_session && snapshot.definition.model.is_none())
-    });
+    let model = request
+        .model
+        .clone()
+        .or_else(|| ran_with.filter(|_| !new_session && snapshot.definition.model.is_none()));
     let snapshot = agents::with_model(snapshot, model.as_deref(), request.effort.as_ref())
         .map_err(Fail::Other)?;
     let report = core.read(|conn| reports::job_report(conn, job, now_ms()))?;
+    // How the job ended whose agent a new session follows. The prompt of one that never started
+    // says so already if that was to be a new session as well.
+    let told_of = |job: u64| {
+        core.read(|conn| {
+            let report = reports::job_report(conn, job, now_ms())?;
+            let view = views::job(core, conn, job)?;
+            let last = view.and_then(|view| view.untrusted.final_message);
+            Ok(earlier_work(&report, last.as_deref()))
+        })
+    };
     let left = |check: &&CheckView| {
         let status = check.review.as_ref().map(|r| r.status).or(check.status);
         !request.only_unfinished || status != Some(CheckStatus::Passed)
@@ -662,15 +860,15 @@ pub(crate) fn continue_job(
             },
         ));
     }
-    let prompt = if request.new_session {
-        let last_message = core
-            .read(|conn| views::job(core, conn, job))?
-            .and_then(|view| view.untrusted.final_message);
-        format!(
-            "{}\n\n{}",
-            request.prompt,
-            earlier_work(&report, last_message.as_deref())
-        )
+    let prompt = if !started {
+        // Nobody has read it yet.
+        let mut prompt = format!("{}\n\n{}", earlier.prompt, request.prompt);
+        if new_session && let Some((job, _)) = source {
+            prompt = format!("{prompt}\n\n{}", told_of(job)?);
+        }
+        prompt
+    } else if new_session {
+        format!("{}\n\n{}", request.prompt, told_of(job)?)
     } else {
         request.prompt.clone()
     };
@@ -682,17 +880,105 @@ pub(crate) fn continue_job(
             format!("the prompt exceeds {MAX_PROMPT_BYTES} bytes"),
         ));
     }
+    // Another version makes what the steps built out of date, so all of them run again. Otherwise
+    // the first that has not passed is next.
+    let other_version = request.git_ref.is_some() || request.local.is_some();
+    let became = match its_setup
+        .as_ref()
+        .and_then(|s| Some((s.job, s.ran.as_ref()?.0)))
+    {
+        // Agents that went on from this one have worked there with good reason.
+        Some((setup, attempt)) => {
+            let agents = !started && setup::own_directory(&earlier);
+            core.read(|conn| setup::since(conn, setup, attempt, agents))?
+        }
+        None => Since::AsLeft,
+    };
+    let worktree = setup::own_directory(&earlier);
+    if let (Since::Taken(other), false, true) = (became, other_version, worktree) {
+        return Err(conflict(&format!(
+            "job {other} has worked in the directory since, maybe with another version: say with \
+             `ref` or `local` which one to test, or continue job {other}"
+        )));
+    }
+    let (asked, timeout_s) = match &request.setup {
+        Some(asked) => (
+            core.read(|conn| setup::asked(conn, asked))?,
+            asked.timeout_s,
+        ),
+        None => (None, None),
+    };
+    let steps = match (asked, &its_setup) {
+        (Some(steps), _) => Some(steps),
+        // A directory without versions in which another setup ran.
+        (None, Some(setup)) if matches!(became, Since::Taken(_)) => Some(setup.steps.clone()),
+        (None, Some(setup)) if other_version || !setup.passed => Some(setup.steps.clone()),
+        (None, None) if request.setup.is_some() => {
+            return Err(Fail::invalid(
+                Some("setup"),
+                "the job had no setup: a new one needs `steps` or `of`",
+            ));
+        }
+        (None, _) => None,
+    };
+    let mut files = request.files.clone();
+    let mut local = request.local.clone();
+    if !started {
+        // The agent that never started is told of them as well.
+        let (earlier_files, earlier_local) =
+            core.read(|conn| Ok((files::of_job(conn, job)?, files::local(conn, job)?)))?;
+        if steps.is_none() && !request.files.is_empty() {
+            return Err(Fail::invalid(
+                Some("files"),
+                "the setup has passed without these files: give its steps again with `setup`",
+            ));
+        }
+        let new = |file: &JobFile| {
+            !files
+                .iter()
+                .any(|f| f.name.eq_ignore_ascii_case(&file.name))
+        };
+        let kept: Vec<JobFile> = earlier_files.into_iter().filter(new).collect();
+        files.extend(kept);
+        local = local.or(earlier_local.filter(|_| request.git_ref.is_none()));
+    }
+    let before = match (steps, its_setup) {
+        (Some(steps), its_setup) => {
+            let done = its_setup
+                .as_ref()
+                .filter(|setup| !other_version && !setup.passed && became == Since::AsLeft)
+                .map_or(0, |setup| setup.still_done(&steps));
+            Some(Before::New(Box::new(NewSetup {
+                steps,
+                done,
+                timeout_s: timeout_s
+                    .or(its_setup.and_then(|setup| setup.timeout_s))
+                    .unwrap_or(DEFAULT_SETUP_TIMEOUT_S),
+                continues: Some(Continues {
+                    job: place_job,
+                    attempt: place_attempt,
+                    new_session: true,
+                    git_ref: request.git_ref.clone(),
+                }),
+                local: request.local.clone(),
+                files: files.clone(),
+            })))
+        }
+        (None, Some(setup)) if !started => Some(Before::Passed(setup)),
+        (None, _) => None,
+    };
     let mut needs = Needs::new(
         &snapshot.definition,
         requires.clone(),
         &workspace,
-        Some(&attempt.node),
+        Some(&node),
     );
     needs.checks = !checks.is_empty();
     needs.continues = true;
-    needs.files = request.local.is_some() || !request.files.is_empty();
+    needs.files = local.is_some() || !files.is_empty();
     needs.model_listed = request.model.is_some();
     needs.effort_listed = request.effort.is_some();
+    needs.setup = before.is_some();
     create(
         core,
         &NewJob {
@@ -711,14 +997,16 @@ pub(crate) fn continue_job(
             needs,
             client_request_id: request.client_request_id.as_ref(),
             hash: &hash,
-            continues: Some(Continues {
+            continues: source.map(|(job, attempt)| Continues {
                 job,
-                attempt: attempt.attempt,
-                new_session: request.new_session,
-                git_ref: request.git_ref.clone(),
+                attempt,
+                new_session,
+                // Its setup checks it out.
+                git_ref: request.git_ref.clone().filter(|_| before.is_none()),
             }),
-            local: request.local.as_ref(),
-            files: &request.files,
+            local: local.as_ref(),
+            files: &files,
+            before: before.as_ref(),
         },
     )
 }
@@ -762,6 +1050,25 @@ fn default_title(prompt: &str) -> String {
     cut(line, TITLE_BYTES).0
 }
 
+/// What the node is told of an earlier attempt, as long as it can get.
+fn longest(from: &Continues) -> ContinueFrom {
+    ContinueFrom {
+        job: JobId::new(u64::MAX),
+        attempt: AttemptNo::new(u32::MAX),
+        lease_epoch: LeaseEpoch::new(u64::MAX),
+        job_key: Some(JobKey::from_bytes([0xff; 16])),
+        new_session: from.new_session,
+        git_ref: from.git_ref.clone(),
+        usage: Some(TokenCounts {
+            input_uncached: u64::MAX,
+            cache_read: u64::MAX,
+            cache_write: u64::MAX,
+            output: u64::MAX,
+            reasoning: Some(u64::MAX),
+        }),
+    }
+}
+
 /// Refuses a job whose `start_job` would exceed the frame limit.
 fn check_frame_size(core: &Core, new: &NewJob<'_>) -> Result<(), Fail> {
     let frame = HubFrame::StartJob(StartJob {
@@ -775,29 +1082,27 @@ fn check_frame_size(core: &Core, new: &NewJob<'_>) -> Result<(), Fail> {
         job_key: Some(JobKey::from_bytes([0xff; 16])),
         agent: new.snapshot.clone(),
         workspace: new.workspace.clone(),
-        prompt: new.prompt.to_owned(),
+        prompt: match new.before {
+            Some(Before::New(made)) => new.prompt.to_owned() + &setup::told(&made.steps),
+            Some(Before::Passed(earlier)) => new.prompt.to_owned() + &setup::told(&earlier.steps),
+            None => new.prompt.to_owned(),
+        },
         checks: new.checks.to_vec(),
         bundles: new.bundles.clone(),
         resources: new.requires.resources.clone(),
         timeout_s: new.timeout_s,
         question_wait_s: Some(core.config.hub.question_wait_s),
-        continues: new.continues.as_ref().map(|c| ContinueFrom {
-            job: JobId::new(u64::MAX),
-            attempt: AttemptNo::new(u32::MAX),
-            lease_epoch: LeaseEpoch::new(u64::MAX),
-            job_key: Some(JobKey::from_bytes([0xff; 16])),
-            new_session: c.new_session,
-            git_ref: c.git_ref.clone(),
-            usage: Some(TokenCounts {
-                input_uncached: u64::MAX,
-                cache_read: u64::MAX,
-                cache_write: u64::MAX,
-                output: u64::MAX,
-                reasoning: Some(u64::MAX),
-            }),
-        }),
+        continues: new.continues.as_ref().map(longest),
         code: new.local.map(files::bundle),
         files: new.files.to_vec(),
+        setup: new.before.map(|_| {
+            longest(&Continues {
+                job: 0,
+                attempt: 0,
+                new_session: true,
+                git_ref: None,
+            })
+        }),
     });
     match encode_frame(&frame) {
         Ok(_) => Ok(()),
@@ -836,65 +1141,99 @@ pub(crate) fn stop(
 ) -> Result<JobActionResponse, Fail> {
     let now = now_ms();
     let by = requested_by(request, board);
-    let grace = core.config.hub.stop_grace_s;
-    let changed = core.write(|tx, fx| {
-        let Some(found) = store::job(tx, job)? else {
-            return Err(Fail::not_found("job", job));
-        };
-        let record = |attempt: Option<u32>, effect: Option<&str>| -> Result<(), Fail> {
-            tx.execute(
-                "INSERT INTO stop_requests (job, attempt, action, reason_code, requested_by, reason, requested_at_ms,
-                                            sent_at_ms, resolved_at_ms, effect)
-                 VALUES (?1, ?2, 'stop', 'requested', ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    i64_of(job),
-                    attempt,
-                    by,
-                    request.reason,
-                    now,
-                    attempt.map(|_| now),
-                    effect.map(|_| now),
-                    effect
-                ],
-            )?;
-            Ok(())
-        };
-        match found.state {
-            JobState::Finished => {
-                record(None, Some("already_finished"))?;
-                Ok(false)
+    let stop = Stop {
+        by: &by,
+        reason: request.reason.as_deref(),
+        grace: core.config.hub.stop_grace_s,
+        now,
+    };
+    let changed = core.write(|tx, fx| stop_now(tx, fx, job, stop))?;
+    action_response(core, job, changed)
+}
+
+/// A request to stop a job.
+#[derive(Clone, Copy)]
+struct Stop<'a> {
+    by: &'a str,
+    reason: Option<&'a str>,
+    grace: u32,
+    now: i64,
+}
+
+/// Stops a job, and with one that waits for its setup the setup. Returns whether that changed
+/// anything.
+fn stop_now(tx: &Connection, fx: &mut Effects, job: u64, stop: Stop<'_>) -> Result<bool, Fail> {
+    let Stop {
+        by,
+        reason,
+        grace,
+        now,
+    } = stop;
+    let Some(found) = store::job(tx, job)? else {
+        return Err(Fail::not_found("job", job));
+    };
+    let record = |attempt: Option<u32>, effect: Option<&str>| -> Result<(), Fail> {
+        tx.execute(
+            "INSERT INTO stop_requests (job, attempt, action, reason_code, requested_by, reason, requested_at_ms,
+                                        sent_at_ms, resolved_at_ms, effect)
+             VALUES (?1, ?2, 'stop', 'requested', ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                i64_of(job),
+                attempt,
+                by,
+                reason,
+                now,
+                attempt.map(|_| now),
+                effect.map(|_| now),
+                effect
+            ],
+        )?;
+        Ok(())
+    };
+    match found.state {
+        JobState::Finished => {
+            record(None, Some("already_finished"))?;
+            Ok(false)
+        }
+        JobState::Stopping => {
+            record(None, Some("no_change"))?;
+            Ok(false)
+        }
+        JobState::Queued => {
+            record(None, None)?;
+            store::finish_job(tx, fx, job, Outcome::Stopped, &Ending::default(), now)?;
+            // Nobody needs what its setup makes.
+            if let Some(setup) = setup::unfinished(tx, &found)? {
+                stop_now(tx, fx, setup, stop)?;
             }
-            JobState::Stopping => {
-                record(None, Some("no_change"))?;
-                Ok(false)
-            }
-            JobState::Queued => {
+            Ok(true)
+        }
+        JobState::Assigned | JobState::Running => {
+            let live = store::live_attempts_of_job(tx, job)?;
+            let Some(attempt) = live.iter().max_by_key(|a| a.attempt) else {
                 record(None, None)?;
                 store::finish_job(tx, fx, job, Outcome::Stopped, &Ending::default(), now)?;
-                Ok(true)
-            }
-            JobState::Assigned | JobState::Running => {
-                let live = store::live_attempts_of_job(tx, job)?;
-                let Some(attempt) = live.iter().max_by_key(|a| a.attempt) else {
-                    record(None, None)?;
-                    store::finish_job(tx, fx, job, Outcome::Stopped, &Ending::default(), now)?;
-                    return Ok(true);
-                };
-                record(Some(attempt.attempt), None)?;
-                tx.execute(
-                    "UPDATE attempts SET phase = 'stopping', stop_requested = 1 WHERE job = ?1 AND attempt = ?2",
-                    params![i64_of(job), attempt.attempt],
-                )?;
-                store::set_job_state(tx, fx, job, JobState::Stopping, now)?;
-                fx.send(
-                    &attempt.node,
-                    store::stop_job_frame(job, attempt.attempt, attempt.lease_epoch, StopReason::Requested, grace),
-                );
-                Ok(true)
-            }
+                return Ok(true);
+            };
+            record(Some(attempt.attempt), None)?;
+            tx.execute(
+                "UPDATE attempts SET phase = 'stopping', stop_requested = 1 WHERE job = ?1 AND attempt = ?2",
+                params![i64_of(job), attempt.attempt],
+            )?;
+            store::set_job_state(tx, fx, job, JobState::Stopping, now)?;
+            fx.send(
+                &attempt.node,
+                store::stop_job_frame(
+                    job,
+                    attempt.attempt,
+                    attempt.lease_epoch,
+                    StopReason::Requested,
+                    grace,
+                ),
+            );
+            Ok(true)
         }
-    })?;
-    action_response(core, job, changed)
+    }
 }
 
 /// `POST /api/v1/jobs/{job}/cancel`: queued jobs only.
@@ -920,6 +1259,15 @@ pub(crate) fn cancel(
                      VALUES (?1, 'cancel', 'requested', ?2, ?3, ?4, ?4, 'cancelled')",
                     params![i64_of(job), by, request.reason, now],
                 )?;
+                if let Some(setup) = setup::unfinished(tx, &found)? {
+                    let stop = Stop {
+                        by: &by,
+                        reason: request.reason.as_deref(),
+                        grace: core.config.hub.stop_grace_s,
+                        now,
+                    };
+                    stop_now(tx, fx, setup, stop)?;
+                }
                 Ok(true)
             }
             _ => Err(Fail::api(

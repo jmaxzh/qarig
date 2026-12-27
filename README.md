@@ -56,6 +56,8 @@ agent's built-in sub-agents are simpler. If you need a hosted service or multi-u
   goes on with the answer (`qarig answer 57 "Use the test account"`). You can tell it something while it works (`qarig message`).
 - **A command without an agent.** `qarig run --node mac-mini --repo my-app -- git log -1` runs it there and brings back the output and
   the exit code, without using any quota, also while an agent works on that machine. The machine's owner has to allow it.
+- **Install and build before the agent starts.** `--setup steps.json` runs steps such as `pnpm install` and a build in the job's directory
+  first. No model waits for them and the screen stays free; when one fails, the agent is not started and you get the end of its output.
 - **The newest suitable model by itself.** Without a model in the agent's definition, every job takes the newest GPT Sol its
   machine has when it starts (for Claude Code, Sonnet), not Codex's own default, which is its most expensive one. A dispatch can set
   `--effort high` or name a `--model`.

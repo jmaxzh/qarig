@@ -24,8 +24,8 @@ pub use board::{
 };
 pub use dispatch::{
     DISPATCH_HASH_DOMAIN, DispatchRequest, DispatchResponse, JobActionResponse, JobList,
-    ListJobsQuery, ListTasksQuery, RunRequest, StepKindList, StepList, StepsQuery, StopRequest,
-    TaskList,
+    ListJobsQuery, ListTasksQuery, RunRequest, SetupRequest, StepKindList, StepList, StepsQuery,
+    StopRequest, TaskList,
 };
 pub use error::{ApiError, EXIT_WAIT_TIMED_OUT, ErrorDetail, MissingRequirement, RequirementKind};
 pub use files::{MAX_UPLOAD_CHUNK_BYTES, UNUSED_UPLOAD_HOURS, UploadQuery, UploadStatus};
@@ -40,8 +40,8 @@ pub use report::{
 };
 pub use views::{
     AgentView, JobUntrusted, JobUsage, JobUsageSource, JobView, MAX_FINAL_MESSAGE_BYTES, NodeView,
-    QuotaState, QuotaView, Rejection, ResourceView, RuntimeView, StepView, StopInfo, TaskCounts,
-    TaskView, TunnelState, TunnelView, WaitReason, WaitingFor,
+    QuotaState, QuotaView, Rejection, ResourceView, RuntimeView, SetupView, StepView, StopInfo,
+    TaskCounts, TaskView, TunnelState, TunnelView, WaitReason, WaitingFor,
 };
 pub use wait::{
     AttentionKind, AttentionView, MAX_WAIT_TIMEOUT_S, WaitMode, WaitRequest, WaitRequestError,

@@ -6,6 +6,9 @@
 //! devices, worktrees, stopping, the raw archive, at most one execution. The "prompt" is the
 //! command line as a JSON array of strings. No shell reads it: a pipe or a variable needs a shell
 //! named by the caller.
+//!
+//! The steps of a setup ([`SetupPlan`]) run the same way, one after the other in one attempt, until
+//! one fails. Which step it is at is a `plan` step: the hub reads it from there.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -15,10 +18,10 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use qarig_platform::{AttemptMarker, ProcessTree};
-use qarig_protocol::domain::RuntimeId;
+use qarig_protocol::domain::{RuntimeId, SetupPlan, SetupStep};
 use qarig_protocol::ids::SessionId;
 use qarig_protocol::node::{ExitInfo, ProcessEnd, ProcessIdentity};
-use qarig_protocol::steps::{StepPayload, ToolKind, ToolStatus};
+use qarig_protocol::steps::{PlanEntry, PlanEntryStatus, StepPayload, ToolKind, ToolStatus};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::sync::mpsc;
@@ -70,8 +73,32 @@ struct SessionPlan {
     attempt: qarig_protocol::ids::AttemptNo,
     lease_epoch: qarig_protocol::ids::LeaseEpoch,
     job_dir: PathBuf,
-    /// The command line as it was given.
+    /// The command line as it was given; empty for a setup.
     command: Vec<String>,
+    /// The steps of a setup.
+    #[serde(default)]
+    setup: Option<SetupPlan>,
+}
+
+/// What a job's prompt says to run.
+enum Work {
+    Command(Vec<String>),
+    Setup(SetupPlan),
+}
+
+fn work(prompt: &str) -> Result<Work, String> {
+    if !prompt.trim_start().starts_with('{') {
+        return command_line(prompt).map(Work::Command);
+    }
+    let plan: SetupPlan =
+        serde_json::from_str(prompt).map_err(|e| format!("not the steps of a setup: {e}"))?;
+    if plan.steps.is_empty() || plan.done as usize >= plan.steps.len() {
+        return Err("the setup has no step to run".to_owned());
+    }
+    match plan.steps.iter().find_map(SetupStep::problem) {
+        Some(problem) => Err(problem),
+        None => Ok(Work::Setup(plan)),
+    }
 }
 
 /// The command line in a job's prompt.
@@ -136,22 +163,29 @@ impl Runtime for CommandRuntime {
     }
 
     async fn prepare(&self, job: &JobSpec, dir: &JobDir) -> Result<LaunchPlan, RuntimeError> {
-        let command = command_line(&job.prompt).map_err(RuntimeError::InvalidPlan)?;
         let cwd = qarig_platform::paths::plain(&job.working_dir);
-        let program = find_program(&command[0], &cwd).ok_or_else(|| {
-            RuntimeError::InvalidPlan(format!("there is no program `{}` here", command[0]))
-        })?;
+        let (command, setup) = match work(&job.prompt).map_err(RuntimeError::InvalidPlan)? {
+            Work::Command(command) => (command, None),
+            Work::Setup(plan) => (Vec::new(), Some(plan)),
+        };
+        let program = match &setup {
+            None => find_program(&command[0], &cwd)
+                .ok_or_else(|| RuntimeError::InvalidPlan(no_program(&command[0])))?,
+            // Each step looks for its own when its turn comes: an earlier one may install it.
+            Some(plan) => PathBuf::from(&plan.steps[plan.done as usize].command[0]),
+        };
         let session = SessionPlan {
             job: job.job,
             attempt: job.attempt,
             lease_epoch: job.lease_epoch,
             job_dir: dir.path().to_path_buf(),
             command: command.clone(),
+            setup,
         };
         Ok(LaunchPlan {
             runtime: self.id(),
             program,
-            args: command[1..].to_vec(),
+            args: command.get(1..).unwrap_or_default().to_vec(),
             env: job.base_env().into_iter().collect(),
             mcp_env: Default::default(),
             env_remove: Vec::new(),
@@ -177,24 +211,11 @@ impl Runtime for CommandRuntime {
                 EnvValue::Literal(value) => Some(AttemptMarker::from_value(value.clone())),
                 _ => None,
             });
-        let mut command = plan.command()?;
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut tree = ProcessTree::spawn(command)?;
-        if let Some(marker) = marker {
-            tree = tree.with_marker(marker);
-        }
-        let identity = tree.identity();
-        io.events
-            .emit(SessionEvent::Spawned {
-                process: ProcessIdentity {
-                    pid: identity.pid,
-                    start_time: identity.start_time,
-                },
-            })
-            .await?;
+        let tree = match &session.setup {
+            None => Some(spawn(plan.command()?, marker.as_ref(), &io).await?),
+            // Its programs are started, and reported, one by one.
+            Some(_) => None,
+        };
         // One execution, one id: there is nothing to go on from.
         let session_id = SessionId::new(format!(
             "command-{}-{}",
@@ -221,7 +242,16 @@ impl Runtime for CommandRuntime {
         };
         let (stop, stopped) = mpsc::unbounded_channel();
         let exit = Arc::new(Mutex::new(None));
-        let running = tokio::spawn(run(tree, session.command, io, stopped, Arc::clone(&exit)));
+        let running = match (tree, session.setup) {
+            (Some(tree), _) => {
+                tokio::spawn(run(tree, session.command, io, stopped, Arc::clone(&exit)))
+            }
+            (None, Some(setup)) => {
+                let programs = Programs { plan, marker };
+                tokio::spawn(run_setup(programs, setup, io, stopped, Arc::clone(&exit)))
+            }
+            (None, None) => return Err(RuntimeError::InvalidPlan("nothing to run".to_owned())),
+        };
         Ok(Box::new(CommandSession {
             reference,
             stop,
@@ -233,6 +263,36 @@ impl Runtime for CommandRuntime {
     async fn collect(&self, _session: &SessionRef) -> Result<Vec<Artifact>, RuntimeError> {
         Ok(Vec::new())
     }
+}
+
+fn no_program(name: &str) -> String {
+    format!("there is no program `{name}` here")
+}
+
+/// Starts a program and reports its process.
+async fn spawn(
+    mut command: tokio::process::Command,
+    marker: Option<&AttemptMarker>,
+    io: &SessionIo,
+) -> Result<ProcessTree, RuntimeError> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut tree = ProcessTree::spawn(command)?;
+    if let Some(marker) = marker {
+        tree = tree.with_marker(marker.clone());
+    }
+    let identity = tree.identity();
+    io.events
+        .emit(SessionEvent::Spawned {
+            process: ProcessIdentity {
+                pid: identity.pid,
+                start_time: identity.start_time,
+            },
+        })
+        .await?;
+    Ok(tree)
 }
 
 /// The end of the output.
@@ -328,26 +388,58 @@ fn without_escapes(text: &str) -> String {
     out
 }
 
-/// Waits for the command, showing its output meanwhile, and reports how it ended.
-async fn run(
+/// How a program ended.
+struct Ran {
+    info: ExitInfo,
+    was_stopped: bool,
+    tail: Tail,
+}
+
+impl Ran {
+    fn good(&self) -> bool {
+        self.info.code == Some(0) && !self.was_stopped
+    }
+
+    /// `exit code 1`.
+    fn ended(&self) -> String {
+        match (&self.info.code, &self.info.signal) {
+            (Some(code), _) => format!("exit code {code}"),
+            (None, Some(signal)) => format!("ended by {signal}"),
+            (None, None) => "no exit code".to_owned(),
+        }
+    }
+
+    /// The end of the output, below `first`.
+    fn report(&self, first: &str) -> String {
+        let note = if self.tail.cut {
+            " (the end of the output)"
+        } else {
+            ""
+        };
+        format!("{first}{note}\n\n{}", self.tail.text(TAIL_BYTES))
+    }
+}
+
+/// Waits for a program, showing its output meanwhile, and ends what it leaves running. In the
+/// steps it is the tool call `call_id`.
+async fn watch(
     mut tree: ProcessTree,
-    command: Vec<String>,
-    io: SessionIo,
-    mut stopped: mpsc::UnboundedReceiver<()>,
-    exit: Arc<Mutex<Option<ExitInfo>>>,
-) -> Result<(), RuntimeError> {
+    call_id: &str,
+    title: String,
+    command: &[String],
+    io: &Arc<SessionIo>,
+    stopped: &mut mpsc::UnboundedReceiver<()>,
+) -> Result<Ran, RuntimeError> {
     let started = std::time::Instant::now();
-    let io = Arc::new(io);
-    let title = command.join(" ");
     let _ = io
         .events
         .step(
             None,
             PARSER,
             StepPayload::ToolCall {
-                call_id: "command".to_owned(),
+                call_id: call_id.to_owned(),
                 tool_kind: ToolKind::Command,
-                title: title.clone(),
+                title,
                 input: serde_json::json!({ "command": command }),
                 status: ToolStatus::InProgress,
                 mcp_server: None,
@@ -359,13 +451,13 @@ async fn run(
         tokio::spawn(read(
             tree.take_stdout(),
             Direction::Recv,
-            Arc::clone(&io),
+            Arc::clone(io),
             sender.clone(),
         )),
         tokio::spawn(read(
             tree.take_stderr(),
             Direction::Stderr,
-            Arc::clone(&io),
+            Arc::clone(io),
             sender,
         )),
     ];
@@ -429,52 +521,189 @@ async fn run(
         },
         |status| exit_info(status, end),
     );
-    *exit.lock().unwrap_or_else(PoisonError::into_inner) = Some(info.clone());
-    let code = info.code;
-    let good = code == Some(0) && !was_stopped;
-    let output = tail.text(TAIL_BYTES);
+    let ran = Ran {
+        info,
+        was_stopped,
+        tail,
+    };
     let _ = io
         .events
         .step(
             None,
             PARSER,
             StepPayload::ToolResult {
-                call_id: "command".to_owned(),
-                status: if good {
+                call_id: call_id.to_owned(),
+                status: if ran.good() {
                     ToolStatus::Completed
                 } else {
                     ToolStatus::Failed
                 },
-                output: output.clone(),
-                exit_code: code.and_then(|code| i32::try_from(code).ok()),
+                output: ran.tail.text(TAIL_BYTES),
+                exit_code: ran.info.code.and_then(|code| i32::try_from(code).ok()),
                 duration_ms: u64::try_from(started.elapsed().as_millis()).ok(),
             },
         )
         .await;
-    let ended = match (&code, &info.signal) {
-        (Some(code), _) => format!("exit code {code}"),
-        (None, Some(signal)) => format!("ended by {signal}"),
-        (None, None) => "no exit code".to_owned(),
-    };
-    let note = if tail.cut {
-        " (the end of the output)"
-    } else {
-        ""
-    };
+    Ok(ran)
+}
+
+/// Runs a command and reports how it ended.
+async fn run(
+    tree: ProcessTree,
+    command: Vec<String>,
+    io: SessionIo,
+    mut stopped: mpsc::UnboundedReceiver<()>,
+    exit: Arc<Mutex<Option<ExitInfo>>>,
+) -> Result<(), RuntimeError> {
+    let io = Arc::new(io);
+    let title = command.join(" ");
+    let ran = watch(tree, "command", title, &command, &io, &mut stopped).await?;
+    *exit.lock().unwrap_or_else(PoisonError::into_inner) = Some(ran.info.clone());
+    let ended = ran.ended();
+    finish(
+        &io,
+        ran.report(&ended),
+        (!ran.was_stopped).then_some((ran.good(), ended)),
+    )
+    .await
+}
+
+/// How the programs of a setup are started.
+struct Programs {
+    /// Everything but the program, its arguments and its directory.
+    plan: LaunchPlan,
+    marker: Option<AttemptMarker>,
+}
+
+impl Programs {
+    /// Starts the program of a step. The error is why it cannot be started.
+    async fn start(&self, step: &SetupStep, io: &SessionIo) -> Result<ProcessTree, String> {
+        let cwd = match &step.dir {
+            Some(dir) => self.plan.cwd.join(dir),
+            None => self.plan.cwd.clone(),
+        };
+        if !cwd.is_dir() {
+            return Err(format!("there is no directory `{}`", cwd.display()));
+        }
+        let program =
+            find_program(&step.command[0], &cwd).ok_or_else(|| no_program(&step.command[0]))?;
+        let plan = LaunchPlan {
+            program,
+            args: step.command[1..].to_vec(),
+            cwd,
+            ..self.plan.clone()
+        };
+        let command = plan.command().map_err(|e| e.to_string())?;
+        spawn(command, self.marker.as_ref(), io)
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Runs the steps of a setup until one fails.
+async fn run_setup(
+    programs: Programs,
+    setup: SetupPlan,
+    io: SessionIo,
+    mut stopped: mpsc::UnboundedReceiver<()>,
+    exit: Arc<Mutex<Option<ExitInfo>>>,
+) -> Result<(), RuntimeError> {
+    let io = Arc::new(io);
+    let total = setup.steps.len();
+    let mut last = None;
+    for (at, step) in setup.steps.iter().enumerate().skip(setup.done as usize) {
+        // Before the step starts: should the node end now, the hub knows which one it was.
+        let _ = io
+            .events
+            .step(None, PARSER, progress(&setup.steps, at))
+            .await;
+        let number = at + 1;
+        if stopped.try_recv().is_ok() {
+            *exit.lock().unwrap_or_else(PoisonError::into_inner) = Some(ExitInfo {
+                code: None,
+                signal: None,
+                end: ProcessEnd::Killed,
+            });
+            let text = format!("stopped before step {number} of {total} ({})", step.name);
+            return finish(&io, text, None).await;
+        }
+        let tree = match programs.start(step, &io).await {
+            Ok(tree) => tree,
+            Err(why) => {
+                *exit.lock().unwrap_or_else(PoisonError::into_inner) = Some(ExitInfo {
+                    code: None,
+                    signal: None,
+                    end: ProcessEnd::Exited,
+                });
+                let text = format!("step {number} of {total} ({}) failed: {why}", step.name);
+                return finish(&io, text.clone(), Some((false, text))).await;
+            }
+        };
+        let title = format!("{}: {}", step.name, step.command.join(" "));
+        let call = format!("step-{number}");
+        let ran = watch(tree, &call, title, &step.command, &io, &mut stopped).await?;
+        *exit.lock().unwrap_or_else(PoisonError::into_inner) = Some(ran.info.clone());
+        if !ran.good() {
+            let how = if ran.was_stopped {
+                "stopped".to_owned()
+            } else {
+                format!("failed: {}", ran.ended())
+            };
+            let text = format!("step {number} of {total} ({}) {how}", step.name);
+            return finish(
+                &io,
+                ran.report(&text),
+                (!ran.was_stopped).then_some((false, text)),
+            )
+            .await;
+        }
+        last = Some(ran);
+    }
     let _ = io
         .events
-        .step(
-            None,
-            PARSER,
-            StepPayload::Message {
-                markdown: format!("{ended}{note}\n\n{output}"),
-            },
-        )
+        .step(None, PARSER, progress(&setup.steps, total))
         .await;
-    if !was_stopped {
+    let text = format!("{total} of {total} steps passed");
+    let report = last.map_or_else(|| text.clone(), |ran| ran.report(&text));
+    finish(&io, report, Some((true, text))).await
+}
+
+/// The steps of a setup with the one at `at` running and those before it done.
+fn progress(steps: &[SetupStep], at: usize) -> StepPayload {
+    StepPayload::Plan {
+        entries: steps
+            .iter()
+            .enumerate()
+            .map(|(i, step)| PlanEntry {
+                content: step.name.clone(),
+                status: match i.cmp(&at) {
+                    std::cmp::Ordering::Less => PlanEntryStatus::Completed,
+                    std::cmp::Ordering::Equal => PlanEntryStatus::InProgress,
+                    std::cmp::Ordering::Greater => PlanEntryStatus::Pending,
+                },
+            })
+            .collect(),
+    }
+}
+
+/// Reports the end: the last message and, unless it was stopped, whether it was good, with one
+/// line about it.
+async fn finish(
+    io: &SessionIo,
+    message: String,
+    verdict: Option<(bool, String)>,
+) -> Result<(), RuntimeError> {
+    if !message.is_empty() {
+        let _ = io
+            .events
+            .step(None, PARSER, StepPayload::Message { markdown: message })
+            .await;
+    }
+    let stopped = verdict.is_none();
+    if let Some((good, summary)) = verdict {
         let verdict = serde_json::json!({
             "verdict": if good { "passed" } else { "failed" },
-            "summary": ended,
+            "summary": summary,
         });
         let _ = io
             .events
@@ -486,7 +715,7 @@ async fn run(
     io.events
         .emit(SessionEvent::TurnEnded(TurnEnd {
             turn_id: None,
-            status: if was_stopped {
+            status: if stopped {
                 TurnStatus::Interrupted
             } else {
                 TurnStatus::Completed

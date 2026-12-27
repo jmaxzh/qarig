@@ -214,6 +214,9 @@ export const en = {
       node === null ? 'Waiting for a node to come online' : `Waiting for ${node} to come online`,
     rejected: (node: string | null) => `Rejected${node === null ? '' : ` by ${node}`} · will be offered again later`,
     waiting: 'Waiting',
+    setupStarting: 'Waiting for its setup',
+    setupStep: (name: string, step: number, steps: number) => `Setting up: ${name} (step ${step} of ${steps})`,
+    setupTitle: (title: string) => `${title} (setup)`,
     starting: (node: string | null) => (node === null ? 'Starting' : `Starting on ${node}`),
     stopping: (who: string | null) => `Stopping${who === null ? '' : ` · requested by ${who}`}`,
     stopped: (who: string | null, time: string | null) =>
@@ -359,6 +362,11 @@ export const en = {
     continues: 'Continues',
     newSession: 'in a new session',
     sameSession: 'its agent remembers it',
+    setup: 'Setup',
+    setupFor: 'Setup for',
+    setupPassed: (steps: number) => `${steps} ${plural(steps, 'step', 'steps')} passed`,
+    setupFailed: (name: string, step: number, steps: number) => `ended at ${name} (step ${step} of ${steps})`,
+    setupEnded: 'ended before the first step',
     timing: 'Timing',
     queuedAt: (time: string) => `Queued ${time}`,
     waiting: (duration: string) => `waiting ${duration}`,
@@ -390,6 +398,7 @@ export const en = {
       </>
     ),
     queued: (waiting: string) => `${waiting}. Starts automatically when a node can take it.`,
+    queuedSetup: (waiting: string) => `${waiting}. The agent starts when all steps have passed.`,
     lastRejected: (node: string, reason: string, detail: string | null, time: string) =>
       ` Last rejected by ${node} (${reason}${detail === null ? '' : `: ${detail}`}) at ${time}.`,
     lost: (node: string | null) =>

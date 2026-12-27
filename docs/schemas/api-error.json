@@ -432,6 +432,11 @@
           "const": "commands"
         },
         {
+          "description": "Steps before the agent starts (`setup`; no node runs a version that can).",
+          "type": "string",
+          "const": "setup"
+        },
+        {
           "description": "A kind this version does not know. Read only; the hub never produces it.",
           "type": "string",
           "const": "other"

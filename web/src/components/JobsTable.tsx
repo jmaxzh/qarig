@@ -2,7 +2,7 @@ import { useMemo, type ComponentProps, type MouseEvent } from 'react';
 import { Table, Tooltip } from '@douyinfe/semi-ui-19';
 import type { JobId, JobView, TaskId } from '../api/types';
 import type { TaskGroup } from '../lib/board';
-import { currentActivity, displayStatus, elapsedMs, isWaiting, totalTokens } from '../lib/jobs';
+import { currentActivity, displayStatus, elapsedMs, isWaiting, jobTitle, totalTokens } from '../lib/jobs';
 import { formatDuration, formatExactNumber, formatTokens } from '../lib/format';
 import { lang, t, type Lang } from '../lib/i18n';
 import { jobHref } from '../lib/url';
@@ -58,8 +58,8 @@ function JobTitle({ job, onOpen, showId = true }: { job: JobView; onOpen: (id: J
   };
   return (
     <span className={styles.titleCell}>
-      <a className={styles.title} href={jobHref(job.id)} onClick={open} title={job.title}>
-        {job.title}
+      <a className={styles.title} href={jobHref(job.id)} onClick={open} title={jobTitle(job)}>
+        {jobTitle(job)}
       </a>
       {showId && <span className={styles.jobId}>#{job.id}</span>}
     </span>

@@ -198,6 +198,23 @@ arguments, on `node`, without an agent ([ADR 0033](adr/0033-commands-without-an-
 code 0. The node's owner must allow it (`[policy] allow_commands`, on the hub's own machine `allow_commands_on_hub` too), otherwise it
 fails with `unsatisfiable_requirements` (`commands`). It cannot be continued.
 
+### 3.1.2 Steps before the agent
+
+`setup` of a dispatch, `{steps: [{name, command, dir}], of, timeoutS}`, runs steps in the job's directory before its agent starts, without an
+agent ([ADR 0035](adr/0035-setup-before-the-agent.md)). `of` instead of `steps` takes those of an earlier job; `timeoutS` (default 7200) is
+for all of them together. The node must allow commands.
+
+- They are a job of their own, `JobView.setup` with `{job, state, outcome, verdict, step, steps, name, stepSince}`; that job has `setupFor`. It
+  holds none of the job's resources and gets the version, the code and the files.
+- Until it has ended the job is `queued` with `waitingFor.reason = setup`, or with what the setup itself waits for, or `screen_locked` when
+  somebody can already unlock the screen it needs.
+- When every step passed, the job starts on that node in that directory. When one fails, it finishes as `completed` + `blocked`
+  with `attempts: 0`; `untrusted.verdictSummary` names the step and `untrusted.finalMessage` has the end of its output. A
+  setup that was stopped stops the job, any other end is `infra_error`. Stopping the job stops its setup.
+- `continue`: with `ref` or `local` all steps run again, otherwise from the first that has not passed, or not at all when all have. `setup` in
+  the request replaces them. An agent that never started gets the first prompt as well.
+  `conflict` when another job has since set the same worktree up: say with `ref` or `local` which version to test.
+
 ### 3.2 Jobs and outcomes
 
 `JobView.state` is `queued`, `assigned`, `running`, `stopping` or `finished`. `outcome` is non-null exactly when
@@ -435,7 +452,7 @@ API types above, serialised as JSON text. Schemas: `schemas/mcp-*.json`.
 | `list_jobs` | `task?`, `state?`, `limit?` (default 20), `before?` | `JobList`; each `untrusted` text cut to 1 KiB (`untrusted.truncated`, `finalMessageTruncated`); `get_job` has it whole |
 | `get_job` | `job` | `JobView` |
 | `get_job_steps` | `job`, `attempt?`, `after_seq?`, `tail?` (≤ 1000), `kinds?`, `limit?` (default 20, or `tail` when given) | `StepList`; text fields cut to 4 KiB (`truncated`) |
-| `dispatch_job` | `agent`, `prompt`, `title?`, `task?`, `task_title?`, `client_request_id?`, `workspace` or `repo` (with `ref?` or `no_worktree?`), `node?`, `requires?`, `timeout_s?`, `checks?`, `model?`, `effort?`, with `repo` also `local?` instead of `ref`, and `files?` | `DispatchResponse`, with `local` (`changes`, §3.7) or the `commit` tested when `local` was given |
+| `dispatch_job` | `agent`, `prompt`, `title?`, `task?`, `task_title?`, `client_request_id?`, `workspace` or `repo` (with `ref?` or `no_worktree?`), `node?`, `requires?`, `timeout_s?`, `checks?`, `model?`, `effort?`, `setup?` (the steps) or `setup_of?`, `setup_timeout_s?`, with `repo` also `local?` instead of `ref`, and `files?` | `DispatchResponse`, with `local` (`changes`, §3.7) or the `commit` tested when `local` was given |
 | `run_command` | `node`, `command`, `workspace` or `repo` (with `ref?`), `resources?`, `timeout_s?`, `wait_s?` (default 60, ≤ 280), `title?`, `task?`, `client_request_id?` | `JobView`; still `running` when it takes longer than `wait_s` |
 | `wait_jobs` | `jobs?` or `task?`, `mode?` (`any`/`all`), `cursor?`, `timeout_s` (≤ 280) | `WaitResponse`; always with `attention` (§3.4) |
 | `stop_job` | `job`, `reason?` | `JobActionResponse` |
@@ -443,7 +460,7 @@ API types above, serialised as JSON text. Schemas: `schemas/mcp-*.json`.
 | `get_report` | `job` or `task`, `files?` (default true), `not_passed?` | `JobReport` or `TaskReport`; each fetched file has a `localPath` on this machine (`downloads/` in the data directory, kept for a week; at most 256 MiB per call; `filesLeftOut` counts those over that and those the hub did not send) |
 | `review_check` | `job`, `check`, `status`, `reason` | `JobReport` |
 | `send_message` | `job`, `text`, `question?`, `client_request_id?` | `MessageView` |
-| `continue_job` | `job`, `prompt`, `ref?`, `only_unfinished?`, `new_session?`, `agent?`, `model?` (with `new_session`), `effort?`, `title?`, `timeout_s?`, `client_request_id?`, `local?` instead of `ref`, `files?` | as `dispatch_job` |
+| `continue_job` | `job`, `prompt`, `ref?`, `only_unfinished?`, `new_session?`, `agent?`, `model?` (with `new_session`), `effort?`, `title?`, `timeout_s?`, `client_request_id?`, `local?` instead of `ref`, `files?`, `setup?` or `setup_of?`, `setup_timeout_s?` | as `dispatch_job` |
 
 - A failed call returns a tool result with `isError: true` whose text is the `ApiError` JSON (§4), including the
   local codes `dispatch_inside_job`, `hub_unreachable` and `hub_unverified`; it is never a JSON-RPC error. With one
@@ -484,14 +501,14 @@ parsed too: `invalid_request`, exit 2; `--help` and `--version` still print text
 | `qarig status [--task T] [--state S]` | `list_jobs` | `GET /api/v1/jobs`, `GET /api/v1/tasks` |
 | `qarig status <job>` | `get_job` | `GET /api/v1/jobs/{job}` |
 | `qarig logs <job> [--tail N] [--kinds K]` | `get_job_steps` | `GET /api/v1/jobs/{job}/steps` |
-| `qarig dispatch` (`--repo R` with `--ref R`, or `--local[=DIR]`; `--file PATH`; `--model M`, `--effort E`) | `dispatch_job` | `POST /api/v1/jobs`, before it `PUT /api/v1/uploads/{sha256}` |
+| `qarig dispatch` (`--repo R` with `--ref R`, or `--local[=DIR]`; `--file PATH`; `--model M`, `--effort E`; `--setup FILE` or `--setup-of JOB`) | `dispatch_job` | `POST /api/v1/jobs`, before it `PUT /api/v1/uploads/{sha256}` |
 | `qarig run --node N (--repo R [--ref R] \| --workspace DIR) -- <command>` | `run_command` | `POST /api/v1/commands`; ends with the command's exit code |
 | `qarig wait [--any \| --all] [--attention[=CURSOR]] <jobs \| --task T>` | `wait_jobs` | `POST /api/v1/wait` |
 | `qarig stop <job>` | `stop_job` | `POST /api/v1/jobs/{job}/stop` |
 | `qarig report <job>` or `--task <task>` (`--out <dir>` writes Markdown and the evidence) | `get_report` | `GET /api/v1/jobs/{job}/report`, `GET /api/v1/tasks/{task}/report` |
 | `qarig review <job> <check> <result> --reason <text>` | `review_check` | `POST /api/v1/jobs/{job}/checks/{check}/review` |
 | `qarig answer <job> <text> [--question N]`, `qarig message <job> <text>` | `send_message` | `POST /api/v1/jobs/{job}/messages`; exit code 1 when it did not arrive |
-| `qarig continue <job> --prompt <text> [--ref R \| --local[=DIR]] [--file PATH] [--only unfinished] [--effort E] [--fresh [--agent A] [--model M]]` | `continue_job` | `POST /api/v1/jobs/{job}/continue` |
+| `qarig continue <job> --prompt <text> [--ref R \| --local[=DIR]] [--file PATH] [--setup FILE \| --setup-of JOB] [--only unfinished] [--effort E] [--fresh [--agent A] [--model M]]` | `continue_job` | `POST /api/v1/jobs/{job}/continue` |
 | `qarig cancel <job>` | `cancel_job` | `POST /api/v1/jobs/{job}/cancel` |
 | `qarig node add <name> --token-file <file>` | (none: managing nodes is for the owner) | `POST /api/v1/nodes` |
 | `qarig node drain <name> [--wait]`, `node resume <name>`, `node forget <name>` | (none) | `POST /api/v1/nodes/{name}/drain`, `/resume`, `/forget` |

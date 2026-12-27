@@ -12,6 +12,7 @@ import type { NodeName } from "./NodeName";
 import type { Outcome } from "./Outcome";
 import type { QuestionView } from "./QuestionView";
 import type { Rejection } from "./Rejection";
+import type { SetupView } from "./SetupView";
 import type { StopInfo } from "./StopInfo";
 import type { TaskId } from "./TaskId";
 import type { TokenCounts } from "./TokenCounts";
@@ -109,6 +110,15 @@ question: QuestionView | null,
  * The earlier job it goes on from.
  */
 continues: ContinuesView | null, 
+/**
+ * The steps that run before its agent starts, if it was dispatched with any.
+ */
+setup: SetupView | null, 
+/**
+ * For a job that is the setup of another one: that job. A setup used again by a later job
+ * names the latest.
+ */
+setupFor: JobId | null, 
 /**
  * How many attempts were made (0 while never assigned).
  */

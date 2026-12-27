@@ -46,6 +46,8 @@ pub(crate) struct JobCore {
     pub key: Option<JobKey>,
     /// The attempt it goes on from.
     pub continues: Option<Continues>,
+    /// The job that runs the steps before its agent starts ([`crate::setup`]).
+    pub setup: Option<u64>,
 }
 
 /// The ended attempt a job goes on from.
@@ -61,7 +63,7 @@ pub(crate) struct Continues {
 impl JobCore {
     const COLUMNS: &'static str = "id, task, agent, agent_def, inline_definition, runtime, prompt, \
         workspace_json, requires_json, timeout_s, state, attempts, target_node, job_key, \
-        continues_job, continues_attempt, continues_new_session, continues_ref";
+        continues_job, continues_attempt, continues_new_session, continues_ref, setup_job";
 
     fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         let state: String = row.get(10)?;
@@ -94,6 +96,7 @@ impl JobCore {
                 }),
                 _ => None,
             },
+            setup: row.get::<_, Option<i64>>(18)?.map(u64_of),
         })
     }
 
@@ -333,6 +336,7 @@ pub(crate) fn finish_job(
     fx.job(job);
     fx.wake = true;
     fx.kick = true;
+    crate::setup::ended(conn, fx, job, outcome, ending, now)?;
     Ok(true)
 }
 
@@ -600,7 +604,10 @@ pub(crate) fn start_job_frame(
         job_key: job.key,
         agent,
         workspace,
-        prompt: job.prompt.clone(),
+        prompt: match job.setup {
+            Some(setup) => job.prompt.clone() + &crate::setup::told_of(conn, setup)?,
+            None => job.prompt.clone(),
+        },
         checks: crate::reports::specs(conn, job.id)?,
         bundles,
         resources: job.requires().resources,
@@ -613,7 +620,24 @@ pub(crate) fn start_job_frame(
             .transpose()?,
         code: crate::files::code(conn, job.id)?,
         files: crate::files::of_job(conn, job.id)?,
+        setup: job.setup.map(|setup| setup_from(conn, setup)).transpose()?,
     }))
+}
+
+/// What the node needs to know of the attempt that ran a job's setup.
+fn setup_from(conn: &Connection, setup: u64) -> Result<ContinueFrom, Fail> {
+    let attempt = job(conn, setup)?
+        .ok_or_else(|| Fail::Other(format!("setup {setup} is not recorded any more")))?
+        .attempts;
+    continue_from(
+        conn,
+        &Continues {
+            job: setup,
+            attempt,
+            new_session: true,
+            git_ref: None,
+        },
+    )
 }
 
 /// What the node needs to know of the attempt a job goes on from.

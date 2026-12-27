@@ -373,14 +373,20 @@ pub(crate) fn note_offline(
         .filter(|(_, since)| now - since >= OFFLINE_MS)
         .collect();
     for (node, since) in away {
+        let mut jobs = Vec::new();
         for attempt in store::live_attempts(tx, &node)? {
+            // Whoever dispatched a job with a setup waits for that job.
+            jobs.extend(crate::setup::waiting_on(tx, attempt.job)?);
+            jobs.push(attempt.job);
+        }
+        for job in jobs {
             let noted: bool = tx.query_row(
                 "SELECT EXISTS (SELECT 1 FROM job_attention WHERE job = ?1 AND kind = 'offline' AND at_ms >= ?2)",
-                params![i64_of(attempt.job), since],
+                params![i64_of(job), since],
                 |r| r.get(0),
             )?;
             if !noted {
-                note_attention(tx, fx, attempt.job, AttentionKind::Offline, now)?;
+                note_attention(tx, fx, job, AttentionKind::Offline, now)?;
             }
         }
     }
@@ -399,7 +405,10 @@ pub(crate) fn attention(
     for job in jobs {
         let facts: Option<(Option<i64>, Option<String>)> = conn
             .query_row(
-                "SELECT j.quiet_since_ms, a.node FROM jobs j LEFT JOIN attempts a ON a.job = j.id AND a.attempt = j.attempts
+                "SELECT j.quiet_since_ms, coalesce(
+                        (SELECT sa.node FROM jobs s JOIN attempts sa ON sa.job = s.id AND sa.attempt = s.attempts
+                          WHERE s.id = j.setup_job AND s.state NOT IN ('queued', 'finished')), a.node)
+                   FROM jobs j LEFT JOIN attempts a ON a.job = j.id AND a.attempt = j.attempts
                   WHERE j.id = ?1 AND j.state <> 'finished'",
                 [i64_of(job.get())],
                 |r| Ok((r.get(0)?, r.get(1)?)),

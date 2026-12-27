@@ -2,9 +2,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { countsText, versionText } from '../checks';
 import { formatAgo, formatClock, formatDuration, formatSpan, formatSpanShort, formatStarted } from '../format';
 import { nodeBadges, pauseNotice, runtimeSummary, storageNotice } from '../board';
-import { currentActivity, stopRequester, usageNote, waitingText } from '../jobs';
+import { currentActivity, jobTitle, stopRequester, usageNote, waitingText } from '../jobs';
 import { finishedJob, makeJob } from '../testing';
-import type { JobReport, NodeView, WaitingFor } from '../../api/types';
+import type { JobReport, NodeView, SetupView, WaitingFor } from '../../api/types';
 import { detectLang, DICTIONARIES, setLang } from '.';
 
 afterEach(() => setLang('en'));
@@ -88,11 +88,14 @@ describe('times', () => {
 
 describe('sentences in Chinese', () => {
   const wait = (over: Partial<WaitingFor>) =>
-    waitingText({ reason: 'resource', resource: null, node: 'mac-mini', heldBy: null, resetsAt: null, ...over });
+    waitingText({
+      waitingFor: { reason: 'resource', resource: null, node: 'mac-mini', heldBy: null, resetsAt: null, ...over },
+      setup: null,
+    });
 
   it('say why a job waits', () => {
     setLang('zh');
-    expect(waitingText(null)).toBe('等机器空出来');
+    expect(waitingText({ waitingFor: null, setup: null })).toBe('等机器空出来');
     expect(wait({ resource: 'phone', heldBy: 7 })).toBe('等 mac-mini 上的 phone · #7 在用');
     expect(wait({ resource: 'phone', node: null })).toBe('等 phone');
     expect(wait({ node: null })).toBe('等设备');
@@ -105,6 +108,20 @@ describe('sentences in Chinese', () => {
     expect(wait({ reason: 'draining' })).toBe('mac-mini 暂停派新任务 · 恢复后就会开始');
     expect(wait({ reason: 'node_offline' })).toBe('等 mac-mini 上线');
     expect(wait({ reason: 'rejected' })).toBe('mac-mini 没有接这个任务 · 稍后会再试');
+    expect(wait({ reason: 'setup' })).toBe('等准备步骤开始');
+  });
+
+  it('say how far the steps before the agent are', () => {
+    const setup: SetupView = {
+      job: 7, state: 'running', outcome: null, verdict: null, step: 2, steps: 3, name: 'build', stepSince: null,
+    };
+    const waitingFor: WaitingFor = { reason: 'setup', resource: null, node: 'mac-mini', heldBy: 7, resetsAt: null };
+    expect(waitingText({ waitingFor, setup })).toBe('Setting up: build (step 2 of 3)');
+    expect(jobTitle({ title: 'Try it (setup)', setupFor: 8 })).toBe('Try it (setup)');
+    setLang('zh');
+    expect(waitingText({ waitingFor, setup })).toBe('正在准备：build（第 2 步，共 3 步）');
+    expect(jobTitle({ title: 'Try it (setup)', setupFor: 8 })).toBe('Try it（准备）');
+    expect(jobTitle({ title: 'Try it (setup)', setupFor: null })).toBe('Try it (setup)');
   });
 
   it('say what a job does and how it ended', () => {

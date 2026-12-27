@@ -1,6 +1,6 @@
 # Data model
 
-> Schema version 6. The hub's SQLite database is a **public contract** ([ADR 0016](adr/0016-data-model.md),
+> Schema version 9. The hub's SQLite database is a **public contract** ([ADR 0016](adr/0016-data-model.md),
 > [architecture §9](architecture.md#9-data)): analysts query it directly with DuckDB, pandas or Polars, and
 > `qarig reprocess` (planned) rebuilds the derived tables from the raw archive. The schema is defined in
 > [`crates/qarig-hub/migrations/`](../crates/qarig-hub/migrations/); this document explains it.
@@ -34,7 +34,9 @@
   `repo_unavailable`, credits in `rate_limits`, and indexes on `blobs` and `artifacts`; schema 5
   (`0005_checks.sql`) adds the tables of checks; schema 6 (`0006_messages.sql`) questions, messages and, in `jobs`, `continues_job`,
   `continues_attempt`, `continues_new_session` and `continues_ref`: the attempt a job goes on from; schema 7
-  (`0007_files.sql`) code and files of the dispatching machine: `client_uploads`, `job_files`, `jobs.local_json` and `blobs.from_client`.
+  (`0007_files.sql`) code and files of the dispatching machine: `client_uploads`, `job_files`, `jobs.local_json` and `blobs.from_client`;
+  schema 8 (`0008_person_needed.sql`) the kind `person_needed` in `job_attention`; schema 9 (`0009_setup.sql`) `jobs.setup_job`: the
+  job that runs the steps before this one's agent starts.
 
 ## 2. Conventions
 

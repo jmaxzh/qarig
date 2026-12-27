@@ -533,6 +533,14 @@ pub(crate) fn review(
     let now = now_ms();
     core.write(|tx, fx| {
         let found = store::job(tx, job)?.ok_or_else(|| Fail::not_found("job", job))?;
+        if found.setup.is_some() && found.attempts == 0 {
+            return Err(Fail::api(
+                ErrorDetail::Conflict {
+                    job: Some(JobId::new(job)),
+                },
+                "the job's agent was never started, so nothing was checked",
+            ));
+        }
         if !rows(tx, job, found.attempts)?
             .iter()
             .any(|row| row.id.as_str() == check)

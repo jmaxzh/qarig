@@ -450,6 +450,28 @@
           "description": "The definition's runtime.",
           "$ref": "#/$defs/RuntimeId"
         },
+        "setup": {
+          "description": "The steps that run before its agent starts, if it was dispatched with any.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SetupView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "setupFor": {
+          "description": "For a job that is the setup of another one: that job. A setup used again by a later job\nnames the latest.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "startedAt": {
           "description": "When the latest attempt's process started (node clock).",
           "anyOf": [
@@ -753,6 +775,80 @@
       "type": "string",
       "pattern": "^(codex|claude-code|command|acp:[a-z0-9][a-z0-9._-]{0,63})$"
     },
+    "SetupView": {
+      "description": "The setup of a job (`JobView.setup`). What its steps printed is in its own job.",
+      "type": "object",
+      "properties": {
+        "job": {
+          "description": "The job that runs the steps.",
+          "$ref": "#/$defs/JobId"
+        },
+        "name": {
+          "description": "The name of `step`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "description": "How it ended.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Outcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "description": "Its state.",
+          "$ref": "#/$defs/JobState"
+        },
+        "step": {
+          "description": "The step that runs or was the last to run, from 1; `None` before the first.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "stepSince": {
+          "description": "When `step` began (hub clock).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "steps": {
+          "description": "How many steps there are.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "verdict": {
+          "description": "`passed` when every step ended with exit code 0.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Verdict"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "job",
+        "state",
+        "steps"
+      ]
+    },
     "Sha256Digest": {
       "description": "A SHA-256 digest as 64 lowercase hexadecimal characters.",
       "type": "string",
@@ -899,6 +995,11 @@
           "description": "The agent is not logged in on the machine. The job starts by itself once somebody\nlogged in there.",
           "type": "string",
           "const": "logged_out"
+        },
+        {
+          "description": "Its setup has not ended (`JobView.setup`); `heldBy` is the setup's job.",
+          "type": "string",
+          "const": "setup"
         },
         {
           "description": "A reason this version does not know. Read only; the hub never produces it.",

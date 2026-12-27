@@ -229,6 +229,11 @@ pub(crate) async fn bring(
     Ok(Some(files))
 }
 
+/// Where the files are that a job's setup got.
+pub(crate) fn brought(command: &StartJob, worktree: &Path) -> Option<PathBuf> {
+    (!command.files.is_empty()).then(|| worktree.join(WORKTREE_DIR_NAME).join(FILES_DIR_NAME))
+}
+
 async fn bring_one(
     ctx: &Context,
     file: &JobFile,

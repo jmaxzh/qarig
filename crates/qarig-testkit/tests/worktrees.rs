@@ -642,3 +642,127 @@ async fn changed_files_are_not_overwritten_and_a_new_session_is_told_what_happen
     node.stop(Duration::from_secs(30))?;
     fixture.cluster.shutdown().await
 }
+
+/// The steps run in the worktree the agent then gets, with the files that came along. When
+/// another version is checked out all of them run again: what they built is out of date.
+#[tokio::test]
+async fn steps_run_again_when_another_version_is_checked_out() -> TestResult {
+    let fixture = Fixture::start(|_, _| Ok(())).await?;
+    let node_toml = fixture.cluster.node_data_dir().join("node.toml");
+    let mut config: qarig_protocol::config::NodeConfig =
+        toml::from_str(&std::fs::read_to_string(&node_toml)?)?;
+    config.policy.allow_commands = true;
+    config.policy.allow_commands_on_hub = true;
+    std::fs::write(&node_toml, toml::to_string(&config)?)?;
+    let mut node = fixture.spawn_node()?;
+    fixture.cluster.node_online().await?;
+    write_fake_codex_script(&fixture.cluster.codex_home(), first_round())?;
+    let checks = json!([{ "id": "A1", "title": "Signed in" }, { "id": "A2", "title": "Fast" }]);
+    // What it writes git does not know, as a build's output that is ignored.
+    let steps = json!([{ "name": "build", "command": ["git", "rev-parse", "HEAD"] }]);
+    let job = fixture
+        .dispatch(json!({ "checks": checks, "setup": { "steps": steps } }))
+        .await?;
+    let first = fixture.finished(job).await?;
+    assert_eq!(first["verdict"], "failed", "{first}");
+    assert_eq!(first["commit"], json!(fixture.main));
+    let setup = |view: &Value| view["setup"]["job"].as_u64().unwrap_or_default();
+    let built = fixture.finished(setup(&first)).await?;
+    assert_eq!(built["workingDirectory"], first["workingDirectory"]);
+    let printed = |view: &Value| {
+        let text = view["untrusted"]["finalMessage"]
+            .as_str()
+            .unwrap_or_default();
+        text.lines().last().unwrap_or_default().to_owned()
+    };
+    assert_eq!(printed(&built), fixture.main);
+    let worktrees = std::fs::read_dir(&fixture.root)?
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("app-"))
+        .count();
+    assert_eq!(worktrees, 1, "one worktree for both");
+
+    let fixed = fixture.fix()?;
+    write_fake_codex_script(&fixture.cluster.codex_home(), second_round())?;
+    let more = json!({ "ref": "fix", "onlyUnfinished": true });
+    let (status, body) = fixture.go_on(&first, more).await?;
+    assert_eq!(status, 201, "{body}");
+    let view = fixture
+        .finished(body["job"].as_u64().unwrap_or_default())
+        .await?;
+    assert_eq!(view["verdict"], "passed", "{view}");
+    assert_eq!(view["commit"], json!(fixed));
+    assert_eq!(view["workingDirectory"], first["workingDirectory"]);
+    assert_ne!(setup(&view), setup(&first));
+    assert_eq!(printed(&fixture.finished(setup(&view)).await?), fixed);
+    // The same agent, which remembers the first round.
+    let log = fixture.cluster.fake_codex_log();
+    assert!(log.iter().any(|e| e["recv"]["method"] == "thread/fork"));
+
+    // The same version again: nothing to build.
+    let (_, body) = fixture.go_on(&view, json!({ "newSession": true })).await?;
+    assert_eq!(body["code"], Value::Null, "{body}");
+    let again = fixture
+        .finished(body["job"].as_u64().unwrap_or_default())
+        .await?;
+    assert_eq!(again["setup"], Value::Null, "{again}");
+    // Yet the next version is built, though the job before had no steps of its own.
+    let (status, body) = fixture.go_on(&again, json!({ "ref": "main" })).await?;
+    assert_eq!(status, 201, "{body}");
+    let job = body["job"].as_u64().unwrap_or_default();
+    let back = fixture.finished(job).await?;
+    let (last, commit) = (setup(&back), back["commit"].clone());
+    assert_eq!(
+        json!(printed(&fixture.finished(last).await?)),
+        commit,
+        "{back}"
+    );
+    assert_ne!(commit, view["commit"]);
+
+    // A build that fails after a fix: the agent that goes on still remembers the first round.
+    let bad = json!([{ "name": "build", "command": ["git", "rev-parse", "no-such-thing"] }]);
+    let more = json!({ "ref": "fix", "setup": { "steps": bad } });
+    let (_, body) = fixture.go_on(&back, more).await?;
+    let blocked = fixture
+        .finished(body["job"].as_u64().unwrap_or_default())
+        .await?;
+    assert_eq!(blocked["verdict"], "blocked", "{blocked}");
+    let forks = |log: &[Value]| {
+        let forked = log.iter().filter(|e| e["recv"]["method"] == "thread/fork");
+        forked.count()
+    };
+    let before = forks(&fixture.cluster.fake_codex_log());
+    let good = json!({ "setup": { "of": first["id"] } });
+    let (status, body) = fixture.go_on(&blocked, good).await?;
+    assert_eq!(status, 201, "{body}");
+    let view = fixture
+        .finished(body["job"].as_u64().unwrap_or_default())
+        .await?;
+    assert_eq!(view["outcome"], "completed", "{view}");
+    assert_eq!(view["commit"], json!(fixed));
+    assert_eq!(view["continues"]["job"], back["id"], "{view}");
+    assert_eq!(forks(&fixture.cluster.fake_codex_log()), before + 1);
+
+    // The worktree is that job's now: going on from an earlier one needs a version.
+    let (status, body) = fixture.go_on(&first, json!({})).await?;
+    assert_eq!(status, 409, "{body}");
+    let said = body["message"].as_str().unwrap_or_default();
+    assert!(said.contains(&format!("job {} ", view["id"])), "{said}");
+    // A new session after an agent that never started hears of the last one that did.
+    let more = json!({ "newSession": true, "setup": { "of": first["id"] }, "ref": "fix" });
+    let (status, body) = fixture.go_on(&blocked, more).await?;
+    assert_eq!(status, 201, "{body}");
+    fixture
+        .finished(body["job"].as_u64().unwrap_or_default())
+        .await?;
+    let log = fixture.cluster.fake_codex_log();
+    let prompt = log
+        .iter()
+        .filter(|e| e["recv"]["method"] == "turn/start")
+        .filter_map(|e| e["recv"]["params"]["input"][0]["text"].as_str())
+        .rfind(|text| text.contains("The cookie is kept now."))
+        .unwrap_or_default();
+    assert!(prompt.contains("> fixed"), "{prompt}");
+    node.stop(Duration::from_secs(30))?;
+    fixture.cluster.shutdown().await
+}

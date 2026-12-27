@@ -330,6 +330,7 @@ pub fn node_info(resources: &[&str]) -> NodeInfo {
         continues: true,
         files: true,
         commands: true,
+        setup: true,
     }
 }
 

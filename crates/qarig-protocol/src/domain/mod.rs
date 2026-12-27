@@ -11,6 +11,7 @@ mod message;
 mod model;
 mod runtime;
 mod secret;
+mod setup;
 
 pub use agent::{
     AGENT_DEF_HASH_DOMAIN, AgentDef, AgentDefSnapshot, DefinitionError, Effort, McpServerDef,
@@ -32,3 +33,6 @@ pub use message::MessageState;
 pub use model::{MAX_MODEL_BYTES, ModelInfo, model_name_problem, newest_sol};
 pub use runtime::{ParseRuntimeIdError, RuntimeId};
 pub use secret::{NODE_SECRET_PREFIX, SecretRefError, node_secret_refs};
+pub use setup::{
+    DEFAULT_SETUP_TIMEOUT_S, MAX_SETUP_NAME_BYTES, MAX_SETUP_STEPS, SetupPlan, SetupStep,
+};

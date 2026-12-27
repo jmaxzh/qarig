@@ -114,6 +114,36 @@
         "resources": []
       }
     },
+    "setup": {
+      "description": "Steps that run in the job's directory before the agent starts, without a model and\nwithout holding the screen or phone, for example `[{\"name\": \"install the dependencies\",\n\"command\": [\"pnpm\", \"install\", \"--frozen-lockfile\"]}, {\"name\": \"build\", \"command\": [\"pnpm\",\n\"build\"], \"dir\": \"apps/web\"}]`. When one fails the agent is not started and the job ends\n`blocked` with the end of that step's output. Every step is a process of its own; no\nshell, no variables or servers left for the next one.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/SetupStep"
+      }
+    },
+    "setup_of": {
+      "description": "Instead of `setup`: the same steps as those of this earlier job.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/JobId"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "setup_timeout_s": {
+      "description": "How long the steps may take together, in seconds (default two hours).",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "default": null,
+      "minimum": 0
+    },
     "task": {
       "description": "The task to join; defaults to the calling session when it can be identified. A\nresult whose task ends in `:job-<id>` means the session was not identified: pass\nthat task explicitly in later dispatches to keep the jobs together.",
       "anyOf": [
@@ -207,6 +237,12 @@
       "description": "Reasoning effort, passed through to the runtime as written (for example `low`,\n`medium`, `high`). A runtime that does not support the value refuses the job instead of\napproximating it.",
       "type": "string"
     },
+    "JobId": {
+      "description": "A job, assigned by the hub in dispatch order starting at 1. Shown to people as `#N`.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
     "Label": {
       "description": "A scheduling label: `[a-z0-9][a-z0-9._-]{0,63}`.",
       "type": "string",
@@ -280,6 +316,35 @@
       "description": "The name of an exclusive resource on a node: `[a-z0-9][a-z0-9._-]{0,63}`.",
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+    },
+    "SetupStep": {
+      "description": "One step of what has to be done in a job's directory before its agent starts, for example\ninstalling the dependencies.",
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "The program and its arguments, for example `[\"pnpm\", \"install\"]`. No shell reads them;\nfor pipes or variables name one: `[\"pwsh\", \"-NoProfile\", \"-Command\", \"...\"]`. Every step\nis a process of its own: what it sets in its environment is gone afterwards, and what it\nleaves running is ended.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "dir": {
+          "description": "Where it runs: a directory in the job's, for example `apps/web`. Default: the job's\ndirectory itself.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "What it does, in a few words, for example `install the dependencies`.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "command"
+      ]
     },
     "TaskId": {
       "description": "A task: one unit of an orchestrator's work that groups jobs. Defaults to the\ndispatching session (`<dispatcher kind>:<session id>`) and can be set explicitly.",

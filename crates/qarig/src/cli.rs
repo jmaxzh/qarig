@@ -314,6 +314,24 @@ pub struct DispatchArgs {
         conflicts_with = "no_worktree"
     )]
     pub files: Vec<PathBuf>,
+    #[command(flatten)]
+    pub setup: SetupArgs,
+}
+
+/// Steps that run before the agent starts, for `dispatch` and `continue`.
+#[derive(Debug, Default, Args)]
+pub struct SetupArgs {
+    /// Steps to run in the job's directory before the agent starts: a JSON file with a list like
+    /// `[{"name": "install", "command": ["pnpm", "install"], "dir": "web"}]` (`dir` can be left
+    /// out; `-`: stdin). When one fails the agent is not started.
+    #[arg(long, value_name = "FILE", conflicts_with = "setup_of")]
+    pub setup: Option<PathBuf>,
+    /// The same steps as those of an earlier job.
+    #[arg(long, value_name = "JOB")]
+    pub setup_of: Option<JobId>,
+    /// How long the steps may take together, in seconds (default: two hours).
+    #[arg(long, value_name = "SECONDS")]
+    pub setup_timeout_s: Option<u64>,
 }
 
 /// `run`.
@@ -439,6 +457,8 @@ pub struct ContinueArgs {
     /// an earlier one replaces it.
     #[arg(long = "file", value_name = "PATH")]
     pub files: Vec<PathBuf>,
+    #[command(flatten)]
+    pub setup: SetupArgs,
     /// `unfinished`: take over only the checks that have not passed.
     #[arg(long, value_name = "WHICH", value_parser = ["unfinished"])]
     pub only: Option<String>,

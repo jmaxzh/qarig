@@ -402,6 +402,10 @@ pub struct NodeInfo {
     /// allow_commands`).
     #[serde(default)]
     pub commands: bool,
+    /// Whether the node runs the steps of a setup and starts agents in the directory they made
+    /// ready (`StartJob.setup`, protocol 1.9). It takes `commands` as well.
+    #[serde(default)]
+    pub setup: bool,
 }
 
 /// A repository registered on a node (protocol 1.2).

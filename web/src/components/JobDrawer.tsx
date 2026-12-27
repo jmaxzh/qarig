@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { Banner, Button, Descriptions, SideSheet, Spin, Typography } from '@douyinfe/semi-ui-19';
 import { IconArrowDown } from '@douyinfe/semi-icons';
 import type { BoardApi } from '../api/client';
-import type { JobView, NodeView, StepView, TaskView } from '../api/types';
+import type { JobView, NodeView, SetupView, StepView, TaskView } from '../api/types';
 import { useLoaded } from '../hooks/useReport';
 import { jobHref } from '../lib/url';
 import type { JobSteps } from '../hooks/useJobSteps';
@@ -11,8 +11,10 @@ import {
   displayStatus,
   elapsedMs,
   isWaiting,
+  jobTitle,
   outcomeLabel,
   quietForMs,
+  setupText,
   stopRequester,
   waitingText,
 } from '../lib/jobs';
@@ -123,7 +125,9 @@ function StateBanner({ job, now, quietAfterS, steps }: { job: JobView; now: numb
         rejection === null
           ? ''
           : t.drawer.lastRejected(rejection.node, rejection.reason, rejection.detail, formatClock(rejection.at));
-      return banner('info', `${t.drawer.queued(waitingText(job.waitingFor))}${rejected}`);
+      const waiting = waitingText(job);
+      const text = job.waitingFor?.reason === 'setup' ? t.drawer.queuedSetup(waiting) : t.drawer.queued(waiting);
+      return banner('info', `${text}${rejected}`);
     }
     case 'lost':
       // The hub gives a reason when it is not the node being offline: a restore, a
@@ -143,6 +147,17 @@ function StateBanner({ job, now, quietAfterS, steps }: { job: JobView; now: numb
     default:
       return null;
   }
+}
+
+/** How the steps before the agent went, or where they are and for how long. */
+function setupState(setup: SetupView, now: number): string {
+  if (setup.state === 'finished') {
+    if (setup.verdict === 'passed') return t.drawer.setupPassed(setup.steps);
+    if (setup.step === null || setup.name === null) return t.drawer.setupEnded;
+    return t.drawer.setupFailed(setup.name, setup.step, setup.steps);
+  }
+  const since = setup.stepSince === null ? null : formatSpan(Math.max(0, now - Date.parse(setup.stepSince)));
+  return since === null ? setupText(setup) : `${setupText(setup)} · ${since}`;
 }
 
 function ConclusionCard({ job, steps }: { job: JobView; steps: readonly StepView[] }) {
@@ -275,6 +290,27 @@ function DrawerHeader({ job, task, nodes, now, quietAfterS, receivedAt, onAction
             ),
           },
         ]),
+    ...(job.setup === null
+      ? []
+      : [
+          {
+            key: t.drawer.setup,
+            value: (
+              <span>
+                <a className={styles.link} href={jobHref(job.setup.job)}>#{job.setup.job}</a>
+                <span className={styles.subtle}> · {setupState(job.setup, now)}</span>
+              </span>
+            ),
+          },
+        ]),
+    ...(job.setupFor === null
+      ? []
+      : [
+          {
+            key: t.drawer.setupFor,
+            value: <a className={styles.link} href={jobHref(job.setupFor)}>#{job.setupFor}</a>,
+          },
+        ]),
     { key: t.drawer.timing, value: <span className={styles.numeric}>{timing(job, now, receivedAt)}</span> },
   ];
   if (job.stop !== null) {
@@ -293,7 +329,7 @@ function DrawerHeader({ job, task, nodes, now, quietAfterS, receivedAt, onAction
     <div className={styles.header}>
       <div className={styles.titleRow}>
         <StatusTag job={job} now={now} quietAfterS={quietAfterS} />
-        <h2 className={styles.title}>{job.title}</h2>
+        <h2 className={styles.title}>{jobTitle(job)}</h2>
         <span className={styles.jobId}>#{job.id}</span>
         <span className={styles.headerAction}>
           <JobActionButton job={job} onAction={onAction} withLabel />
