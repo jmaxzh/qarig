@@ -203,6 +203,8 @@ function job(input: AuthoredJob): DemoJob {
     checks: demoCounts(input.id, input.state === 'finished'),
     question: demoQuestion(input.id),
     continues: demoContinues(input.id),
+    setup: null,
+    setupFor: null,
     attempts: input.state === 'queued' ? 0 : 1,
     queuedAt: input.queuedAt,
     startedAt: input.startedAt,

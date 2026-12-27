@@ -39,7 +39,8 @@ const JOB_SELECT: &str = "SELECT j.id, j.task, j.title, j.agent, j.runtime,
         j.quiet_since_ms, a.node, a.node_outcome, a.node_started_at_ms, a.duration_ms, a.error, a.attempt,
         (SELECT clock_skew_ms FROM nodes n WHERE n.name = a.node), a.usage_reconciled,
         a.working_directory, j.target_node, a.git_commit, j.reviewed_verdict,
-        j.continues_job, j.continues_new_session
+        j.continues_job, j.continues_new_session, j.setup_job,
+        (SELECT max(id) FROM jobs f WHERE f.setup_job = j.id)
     FROM jobs j LEFT JOIN attempts a ON a.job = j.id AND a.attempt = j.attempts";
 
 struct JobRow {
@@ -72,6 +73,8 @@ struct JobRow {
     git_commit: Option<String>,
     reviewed_verdict: Option<Verdict>,
     continues: Option<ContinuesView>,
+    setup: Option<u64>,
+    setup_for: Option<u64>,
 }
 
 fn job_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobRow> {
@@ -112,6 +115,8 @@ fn job_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobRow> {
             }),
             None => None,
         },
+        setup: row.get::<_, Option<i64>>(30)?.map(u64_of),
+        setup_for: row.get::<_, Option<i64>>(31)?.map(u64_of),
     })
 }
 
@@ -143,9 +148,20 @@ fn job_view(core: &Core, conn: &Connection, r: JobRow) -> Result<JobView, Fail> 
         (None, Some(started)) if !finished => Some(u64_of(now + r.skew_ms.unwrap_or(0) - started)),
         _ => None,
     };
-    let (now_doing, final_message, truncated) = match r.attempt {
-        Some(attempt) => latest_text(conn, r.id, attempt)?,
-        None => (None, None, false),
+    let setup = match r.setup {
+        Some(setup) => crate::setup::view(conn, setup)?,
+        None => None,
+    };
+    let (now_doing, final_message, truncated) = match (r.attempt, &setup) {
+        (Some(attempt), _) => latest_text(conn, r.id, attempt)?,
+        // The agent never started: how the setup ended is all there is to read.
+        (None, Some(setup)) if finished => {
+            let id = setup.job.get();
+            let attempts = store::job(conn, id)?.map_or(0, |job| job.attempts);
+            let (_, message, truncated) = latest_text(conn, id, attempts)?;
+            (None, message, truncated)
+        }
+        (None, _) => (None, None, false),
     };
     let waiting_for = if r.state == JobState::Queued {
         core.waiting.lock().ok().and_then(|w| w.get(&r.id).cloned())
@@ -188,6 +204,8 @@ fn job_view(core: &Core, conn: &Connection, r: JobRow) -> Result<JobView, Fail> 
             crate::messages::open_question(core, conn, r.id)?
         },
         continues: r.continues,
+        setup,
+        setup_for: r.setup_for.map(JobId::new),
         attempts: r.attempts,
         queued_at: ts(r.queued_at_ms),
         started_at: r.node_started_ms.map(ts),

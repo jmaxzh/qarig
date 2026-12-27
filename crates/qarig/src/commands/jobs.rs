@@ -10,16 +10,17 @@ use qarig_protocol::api::{
     AgentView, AttentionView, ContinueRequest, DispatchRequest, DispatchResponse,
     JobActionResponse, JobList, JobReport, JobView, ListJobsQuery, ListTasksQuery,
     MAX_WAIT_TIMEOUT_S, MessageView, NodeView, ReviewCheckRequest, RunRequest, SendMessageRequest,
-    StepList, StepsQuery, StopRequest, TaskList, TaskReport, WaitMode, WaitRequest, WaitResponse,
+    SetupRequest, StepList, StepsQuery, StopRequest, TaskList, TaskReport, WaitMode, WaitRequest,
+    WaitResponse,
 };
-use qarig_protocol::domain::{MessageState, Requirements, Verdict, WorkspaceSpec};
+use qarig_protocol::domain::{MessageState, Requirements, SetupStep, Verdict, WorkspaceSpec};
 use qarig_protocol::ids::{JobId, TaskId};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use crate::cli::{
     AnswerArgs, ContinueArgs, DispatchArgs, LogsArgs, MessageArgs, ReportArgs, ReviewArgs,
-    RunCommandArgs, StatusArgs, StopArgs, WaitArgs,
+    RunCommandArgs, SetupArgs, StatusArgs, StopArgs, WaitArgs,
 };
 use crate::client::{
     ApiClient, MESSAGE_TIMEOUT, REQUEST_TIMEOUT, WAIT_MARGIN, decode, query_pairs,
@@ -222,7 +223,36 @@ pub fn dispatch_request(env: &Environment, args: DispatchArgs) -> Result<Dispatc
         effort: args.effort,
         local: None,
         files: Vec::new(),
+        setup: setup_request(args.setup)?,
     })
+}
+
+/// The steps to run before the agent starts, if any were given.
+fn setup_request(args: SetupArgs) -> Result<Option<SetupRequest>, Failure> {
+    let refuse = |why: String| Failure::invalid(Some("setup"), why);
+    let steps: Vec<SetupStep> = match args.setup {
+        None => Vec::new(),
+        Some(path) => {
+            let text = if path.as_os_str() == "-" {
+                read_stdin("setup")?
+            } else {
+                std::fs::read_to_string(&path)
+                    .map_err(|e| refuse(format!("cannot read {}: {e}", path.display())))?
+            };
+            serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| {
+                refuse(format!(
+                    "{} is not a list of steps like \
+                     [{{\"name\": \"install\", \"command\": [\"pnpm\", \"install\"]}}]: {e}",
+                    path.display()
+                ))
+            })?
+        }
+    };
+    Ok(SetupRequest::given(
+        steps,
+        args.setup_of,
+        args.setup_timeout_s,
+    ))
 }
 
 /// The prompt given, or the content of the file (`-`: stdin).
@@ -484,6 +514,7 @@ pub async fn continue_job(
         dispatcher: env.cli_dispatcher(),
         local,
         files,
+        setup: setup_request(args.setup)?,
     };
     let mut path = job_path(args.job);
     path.push("continue".to_owned());

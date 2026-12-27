@@ -11,13 +11,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::dispatch::{
-    DispatchRequest, ListJobsQuery, RunRequest, StepKindList, StepsQuery, StopRequest,
+    DispatchRequest, ListJobsQuery, RunRequest, SetupRequest, StepKindList, StepsQuery, StopRequest,
 };
 use super::message::{ContinueRequest, SendMessageRequest};
 use super::report::ReviewCheckRequest;
 use super::wait::{WaitMode, WaitRequest};
 use crate::domain::{
-    CheckSpec, CheckStatus, Dispatcher, Effort, JobState, Requirements, WorkspaceSpec,
+    CheckSpec, CheckStatus, Dispatcher, Effort, JobState, Requirements, SetupStep, WorkspaceSpec,
 };
 use crate::ids::{
     AgentName, AttemptNo, CheckId, ClientRequestId, JobId, NodeName, RepoName, ResourceName, TaskId,
@@ -231,6 +231,20 @@ pub struct DispatchJobParams {
     /// `no_worktree`.
     #[serde(default)]
     pub files: Vec<String>,
+    /// Steps that run in the job's directory before the agent starts, without a model and
+    /// without holding the screen or phone, for example `[{"name": "install the dependencies",
+    /// "command": ["pnpm", "install", "--frozen-lockfile"]}, {"name": "build", "command": ["pnpm",
+    /// "build"], "dir": "apps/web"}]`. When one fails the agent is not started and the job ends
+    /// `blocked` with the end of that step's output. Every step is a process of its own; no
+    /// shell, no variables or servers left for the next one.
+    #[serde(default)]
+    pub setup: Vec<SetupStep>,
+    /// Instead of `setup`: the same steps as those of this earlier job.
+    #[serde(default)]
+    pub setup_of: Option<JobId>,
+    /// How long the steps may take together, in seconds (default two hours).
+    #[serde(default)]
+    pub setup_timeout_s: Option<u64>,
 }
 
 impl DispatchJobParams {
@@ -273,6 +287,7 @@ impl DispatchJobParams {
             effort: self.effort,
             local: None,
             files: Vec::new(),
+            setup: SetupRequest::given(self.setup, self.setup_of, self.setup_timeout_s),
         })
     }
 }
@@ -540,6 +555,17 @@ pub struct ContinueJobParams {
     /// paths. One with the name of an earlier one replaces it.
     #[serde(default)]
     pub files: Vec<String>,
+    /// Other steps before the agent starts than the earlier job had, as for `dispatch_job`.
+    /// Leave it out to keep them: they all run again when `ref` or `local` is given, and from
+    /// the one that failed when the setup had failed.
+    #[serde(default)]
+    pub setup: Vec<SetupStep>,
+    /// Instead of `setup`: the same steps as those of this earlier job.
+    #[serde(default)]
+    pub setup_of: Option<JobId>,
+    /// How long the steps may take together, in seconds (default two hours).
+    #[serde(default)]
+    pub setup_timeout_s: Option<u64>,
 }
 
 impl ContinueJobParams {
@@ -560,6 +586,7 @@ impl ContinueJobParams {
             dispatcher,
             local: None,
             files: Vec::new(),
+            setup: SetupRequest::given(self.setup, self.setup_of, self.setup_timeout_s),
         }
     }
 }

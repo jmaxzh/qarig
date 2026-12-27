@@ -241,6 +241,7 @@ fn start_job(working_dir: &str) -> StartJob {
         continues: None,
         code: None,
         files: vec![],
+        setup: None,
     }
 }
 

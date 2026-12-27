@@ -39,3 +39,4 @@ A decision is changed by adding a new ADR that supersedes the old one, never by 
 | [0032](0032-waiting-for-a-person.md) | What only a person can do: the job waits, says so once and starts by itself | Accepted |
 | [0033](0033-commands-without-an-agent.md) | Commands without an agent: a job that is only a program | Accepted |
 | [0034](0034-tray.md) | A tray program: the board one click away, and what needs a person said once | Accepted |
+| [0035](0035-setup-before-the-agent.md) | A setup before the agent: a job can wait for another one | Accepted |

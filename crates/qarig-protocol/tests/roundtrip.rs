@@ -11,17 +11,17 @@ use qarig_protocol::api::{
     JobUntrusted, JobUsage, JobUsageSource, JobView, ListJobsQuery, ListTasksQuery, MessageView,
     MissingRequirement, NodeActionRequest, NodeActionResponse, NodeView, QuestionView, QuotaState,
     QuotaView, Rejection, RequirementKind, ResourceView, RuntimeView, SendMessageRequest,
-    StepKindList, StepList, StepView, StepsQuery, StopInfo, StopRequest, StorageWarning,
-    StorageWarningKind, TaskCounts, TaskList, TaskView, TunnelState, TunnelView, WaitMode,
-    WaitReason, WaitRequest, WaitResponse, WaitingFor, mcp,
+    SetupRequest, SetupView, StepKindList, StepList, StepView, StepsQuery, StopInfo, StopRequest,
+    StorageWarning, StorageWarningKind, TaskCounts, TaskList, TaskView, TunnelState, TunnelView,
+    WaitMode, WaitReason, WaitRequest, WaitResponse, WaitingFor, mcp,
 };
 use qarig_protocol::config::McpCommandRule;
 use qarig_protocol::domain::{
     AgentDefSnapshot, Baseline, CheckOutcome, CheckSpec, CheckStatus, Dispatcher, DispatcherKind,
     Effort, JobFile, JobState, LocalChanges, LocalCode, MessageState, ModelInfo, Outcome,
     ParseRuntimeIdError, Permissions, Platform, Requirements, ResolvedAgentDef, RuntimeId,
-    SkillRef, SnapshotMcpServer, SnapshotRequirements, Verdict, VerdictMode, VerdictReport,
-    WorkspaceSpec,
+    SetupStep, SkillRef, SnapshotMcpServer, SnapshotRequirements, Verdict, VerdictMode,
+    VerdictReport, WorkspaceSpec,
 };
 use qarig_protocol::ids::{
     AgentName, ArtifactName, AttemptNo, BootId, CheckId, ClientRequestId, Generation, InstanceId,
@@ -236,6 +236,7 @@ fn node_info() -> NodeInfo {
         continues: true,
         files: true,
         commands: true,
+        setup: true,
     }
 }
 
@@ -732,6 +733,15 @@ fn hub_frames_round_trip() {
                 },
             }),
             files: vec![job_file()],
+            setup: Some(ContinueFrom {
+                job: JobId::new(1041),
+                attempt: AttemptNo::FIRST,
+                lease_epoch: LeaseEpoch::new(2),
+                job_key: None,
+                new_session: true,
+                git_ref: None,
+                usage: None,
+            }),
         }),
         HubFrame::Message(JobMessage {
             job,
@@ -984,7 +994,7 @@ fn mcp_command_entries_match_commands_and_argument_prefixes() {
 
 #[test]
 fn version_gating() {
-    assert_eq!(PROTOCOL_VERSION, ProtocolVersion::new(1, 8));
+    assert_eq!(PROTOCOL_VERSION, ProtocolVersion::new(1, 9));
     let v1_0 = ProtocolVersion::new(1, 0);
     let v1_1 = ProtocolVersion::new(1, 1);
     for kind in ["session_info", "usage_summary", "otel"] {
@@ -1310,6 +1320,17 @@ fn job_view() -> JobView {
             job: JobId::new(1040),
             new_session: false,
         }),
+        setup: Some(SetupView {
+            job: JobId::new(1041),
+            state: JobState::Finished,
+            outcome: Some(Outcome::Completed),
+            verdict: Some(Verdict::Passed),
+            step: Some(1),
+            steps: 1,
+            name: Some("install".into()),
+            step_since: Some(ts("2026-12-22T14:57:00Z")),
+        }),
+        setup_for: None,
         attempts: 1,
         queued_at: ts("2026-12-22T14:58:00Z"),
         started_at: Some(ts("2026-12-22T14:58:05Z")),
@@ -1491,10 +1512,11 @@ fn api_types_round_trip() {
         effort: None,
         local: None,
         files: vec![],
+        setup: None,
     };
     let value = round_trip(&request);
     // A request without them hashes as it did before there were any.
-    for field in ["local", "files", "model", "effort"] {
+    for field in ["local", "files", "model", "effort", "setup"] {
         assert_eq!(value.get(field), None, "{field}");
     }
     round_trip(&DispatchRequest {
@@ -1631,6 +1653,15 @@ fn api_types_round_trip() {
         dispatcher: by,
         local: None,
         files: vec![job_file()],
+        setup: Some(SetupRequest {
+            steps: vec![SetupStep {
+                name: "install".into(),
+                command: vec!["pnpm".into(), "install".into()],
+                dir: Some("web".into()),
+            }],
+            of: None,
+            timeout_s: Some(600),
+        }),
     };
     assert_eq!(round_trip(&continued)["ref"], "fix/cookie");
     let hash = |job| continued.idempotency_hash(JobId::new(job)).ok();

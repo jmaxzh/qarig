@@ -93,6 +93,17 @@
         "resources": []
       }
     },
+    "setup": {
+      "description": "What is done in the job's directory before its agent starts.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SetupRequest"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "task": {
       "description": "The task to join; defaults to the dispatcher's session, or a new task.",
       "anyOf": [
@@ -275,6 +286,12 @@
         "size"
       ]
     },
+    "JobId": {
+      "description": "A job, assigned by the hub in dispatch order starting at 1. Shown to people as `#N`.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
     "Label": {
       "description": "A scheduling label: `[a-z0-9][a-z0-9._-]{0,63}`.",
       "type": "string",
@@ -434,6 +451,70 @@
     "SessionId": {
       "description": "An agent session: a Codex thread id, a Claude Code session id or an ACP session id.\nAlso used for the dispatching orchestrator's session.",
       "type": "string"
+    },
+    "SetupRequest": {
+      "description": "Steps that run in a job's directory, without an agent, before its agent starts. They are a\njob of their own (`JobView.setup`), which holds none of the job's devices. The agent starts\nonce all of them ended with exit code 0; otherwise the job ends without starting it.",
+      "type": "object",
+      "properties": {
+        "of": {
+          "description": "The same steps as those of this earlier job: one with a setup, or a setup itself.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "steps": {
+          "description": "The steps, at most 32, one after the other. Either these or `of`.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SetupStep"
+          }
+        },
+        "timeoutS": {
+          "description": "How long all steps together may take, in seconds; `None`: two hours. It does not count\ntowards the job's own timeout.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "SetupStep": {
+      "description": "One step of what has to be done in a job's directory before its agent starts, for example\ninstalling the dependencies.",
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "The program and its arguments, for example `[\"pnpm\", \"install\"]`. No shell reads them;\nfor pipes or variables name one: `[\"pwsh\", \"-NoProfile\", \"-Command\", \"...\"]`. Every step\nis a process of its own: what it sets in its environment is gone afterwards, and what it\nleaves running is ended.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "dir": {
+          "description": "Where it runs: a directory in the job's, for example `apps/web`. Default: the job's\ndirectory itself.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "What it does, in a few words, for example `install the dependencies`.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "command"
+      ]
     },
     "Sha256Digest": {
       "description": "A SHA-256 digest as 64 lowercase hexadecimal characters.",

@@ -56,6 +56,7 @@ Dispatching (dispatch_job; list_agents says which machines can run an agent):
 accounts you know already. The agent sees nothing of this conversation.
 - Leave `model` out; choose `effort` by how much there is to find out.
 - Code need not be pushed: give `local`.
+- Installing and building with steps you know: `setup`. The agent starts when they are done.
 
 Waiting: call wait_jobs (at most 280 s per call; again with jobs = the result's pending) and do \
 not look at a job in between, it costs you tokens and changes nothing. wait_jobs returns early \
@@ -427,7 +428,11 @@ pub fn tool_list() -> Vec<Tool> {
              (workspace) or in a git repository registered on the nodes (repo, with ref for a \
              branch, tag or commit: the job gets a new worktree of its own). To test code that is not \
              pushed, give `local`, your checkout, instead of ref; to send an installer or scripts, \
-             `files`. Returns the job id at once; wait for it with wait_jobs. Fails at once when no node \
+             `files`. `setup` runs steps such as installing and building before the agent starts, with \
+             no model waiting for them and the screen free for others: use it when you know the steps \
+             and the agent could do nothing meanwhile. Leave them to the agent when it has to look at \
+             results to choose the next one, when it can prepare the test in the meantime, when \
+             there is little to install, or when the same step has failed twice. Returns the job id at once; wait for it with wait_jobs. Fails at once when no node \
              can ever satisfy the requirements. Pass client_request_id (a UUID) so that a retry \
              returns the same job.",
             input(schema_for_input::<DispatchJobParams>()),
@@ -437,7 +442,7 @@ pub fn tool_list() -> Vec<Tool> {
             tools::RUN_COMMAND,
             "Run one command on a machine, without an agent: no quota, and it runs while an agent works \
              there. For what a command answers (a version, a log, `git status`, a screenshot by a script) and for \
-             long ones such as an installation or a build before you dispatch a job in the same directory. \
+             long ones such as a download. To install or build before an agent starts, give dispatch_job `setup`. \
              Returns the job: `untrusted.finalMessage` starts with the exit code, then the end of the \
              output; `verdict` is `passed` for exit code 0. When it is not over after wait_s the state is \
              still `running`: wait with wait_jobs. A machine without `commands` in list_nodes refuses it. \
@@ -506,7 +511,8 @@ pub fn tool_list() -> Vec<Tool> {
             "Go on where an ended job stopped, for example to check again after a fix: a new job on \
              the same machine, in the same directory, whose agent remembers the earlier one. `ref` \
              checks out the fixed version, or `local` the code of your checkout, `only_unfinished` takes over just the checks that have \
-             not passed. Checks the agent added are not taken over. Say in `prompt` what changed. Returns the new job, like dispatch_job.",
+             not passed. The setup of the earlier job runs again when the version is another one, and from the step \
+             that failed when it had failed. Checks the agent added are not taken over. Say in `prompt` what changed. Returns the new job, like dispatch_job.",
             input(schema_for_input::<ContinueJobParams>()),
         )
         .annotate(ToolAnnotations::new().read_only(false).destructive(false)),

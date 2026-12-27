@@ -1,4 +1,4 @@
-import type { JobUsage, JobView, Outcome, Verdict, WaitingFor } from '../api/types';
+import type { JobUsage, JobView, Outcome, SetupView, Verdict } from '../api/types';
 import { firstLine, formatClock, formatStarted } from './format';
 import { t } from './i18n';
 
@@ -112,7 +112,18 @@ export interface Activity {
   tone: 'default' | 'muted' | 'danger';
 }
 
-export function waitingText(wait: WaitingFor | null): string {
+/** Where the steps before a job's agent are, for example "Setting up: build (step 2 of 3)". */
+export function setupText(setup: SetupView): string {
+  const { step, name, steps } = setup;
+  return step === null || name === null ? t.activity.setupStarting : t.activity.setupStep(name, step, steps);
+}
+
+/** The title of a job; the hub names the setup of a job after it. */
+export function jobTitle(job: Pick<JobView, 'title' | 'setupFor'>): string {
+  return job.setupFor === null ? job.title : t.activity.setupTitle(job.title.replace(/ \(setup\)$/, ''));
+}
+
+export function waitingText({ waitingFor: wait, setup }: Pick<JobView, 'waitingFor' | 'setup'>): string {
   const text = t.activity;
   if (wait === null) return text.waitingNode;
   switch (wait.reason) {
@@ -128,6 +139,8 @@ export function waitingText(wait: WaitingFor | null): string {
       return text.loggedOut(wait.node);
     case 'draining':
       return text.draining(wait.node);
+    case 'setup':
+      return setup === null ? text.setupStarting : setupText(setup);
     case 'node_offline':
       return text.nodeOffline(wait.node);
     case 'rejected':
@@ -157,7 +170,7 @@ export function currentActivity(job: JobView): Activity {
   const u = job.untrusted;
   switch (job.state) {
     case 'queued':
-      return { text: waitingText(job.waitingFor), tone: 'muted' };
+      return { text: waitingText(job), tone: 'muted' };
     case 'assigned':
       return { text: t.activity.starting(job.node), tone: 'muted' };
     case 'stopping': {

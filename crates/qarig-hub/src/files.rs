@@ -200,7 +200,8 @@ pub(crate) fn of_job(conn: &Connection, job: u64) -> Result<Vec<JobFile>, Fail> 
     .collect()
 }
 
-fn local(conn: &Connection, job: u64) -> Result<Option<LocalCode>, Fail> {
+/// The code of the dispatching machine a job tests.
+pub(crate) fn local(conn: &Connection, job: u64) -> Result<Option<LocalCode>, Fail> {
     let json: Option<String> = conn
         .query_row(
             "SELECT local_json FROM jobs WHERE id = ?1",

@@ -93,6 +93,11 @@ pub(crate) struct Needs {
     pub files: bool,
     /// Whether it is a command, not an agent.
     pub command: bool,
+    /// Whether steps run before the agent starts, on the same node.
+    pub setup: bool,
+    /// Whether only those steps are to start now: they need none of the devices, nor a place
+    /// among the agents.
+    pub setup_only: bool,
     /// The definition's model; `None`: the one the node's runtime picks.
     pub model: Option<String>,
     /// The definition's effort.
@@ -157,6 +162,8 @@ impl Needs {
             continues: false,
             files: false,
             command: def.runtime == RuntimeId::Command,
+            setup: false,
+            setup_only: false,
             model: def.model.clone(),
             effort: def.effort.clone(),
             model_listed: false,
@@ -218,6 +225,10 @@ impl Needs {
         } else {
             all.push((RequirementKind::Runtime, self.runtime.to_string()));
             all.push((RequirementKind::Permissions, enum_str(&self.permissions)));
+        }
+        if self.setup {
+            all.push((RequirementKind::Commands, "allowed".to_owned()));
+            all.push((RequirementKind::Setup, "steps".to_owned()));
         }
         for resource in &self.requires.resources {
             all.push((RequirementKind::Resource, resource.to_string()));
@@ -318,6 +329,8 @@ fn satisfies(node: &NodeCaps, kind: RequirementKind, value: &str, needs: &Needs)
         RequirementKind::Files => info.files,
         // A node of protocol 1.7 runs none.
         RequirementKind::Commands => info.commands,
+        // A node of protocol 1.8 would start the agent in a new worktree.
+        RequirementKind::Setup => info.setup,
         RequirementKind::Model => info
             .runtimes
             .iter()
@@ -697,7 +710,7 @@ pub(crate) fn availability(
     {
         return Err(Block::Quota(quota.resets_at_ms));
     }
-    let (running, max_parallel) = if needs.command {
+    let (running, max_parallel) = if needs.command || needs.setup_only {
         (state.commands, MAX_COMMANDS)
     } else {
         let max = caps.info.as_ref().map_or(1, |i| i.max_parallel.max(1));
@@ -707,6 +720,13 @@ pub(crate) fn availability(
         return Err(Block::Capacity);
     }
     for resource in &needs.requires.resources {
+        if needs.setup_only {
+            // One that is only in use is free again later; one that is not there is not.
+            if let Some((ResourceState::Missing, _)) = state.resources.get(resource.as_str()) {
+                return Err(Block::Resource(resource.to_string(), None));
+            }
+            continue;
+        }
         if let Some(job) = state.leased.get(resource.as_str()) {
             return Err(Block::Resource(resource.to_string(), Some(*job)));
         }
@@ -790,8 +810,22 @@ pub(crate) fn node_caps(
     }
 }
 
-/// The needs of a stored job.
+/// The needs of a stored job. A setup needs a node that can run the job it is for.
 pub(crate) fn job_needs(conn: &Connection, job: &JobCore) -> Result<Option<Needs>, Fail> {
+    let Some(for_job) = crate::setup::waiting_on(conn, job.id)?.first().copied() else {
+        return own_needs(conn, job);
+    };
+    let Some(waiting) = store::job(conn, for_job)? else {
+        return Ok(None);
+    };
+    Ok(own_needs(conn, &waiting)?.map(|mut needs| {
+        needs.setup_only = true;
+        needs.continues |= job.continues.is_some();
+        needs
+    }))
+}
+
+fn own_needs(conn: &Connection, job: &JobCore) -> Result<Option<Needs>, Fail> {
     let definition_json: String = conn.query_row(
         "SELECT definition_json FROM agent_defs WHERE hash = ?1",
         [&job.agent_def],
@@ -807,6 +841,7 @@ pub(crate) fn job_needs(conn: &Connection, job: &JobCore) -> Result<Option<Needs
     needs.checks = !crate::reports::specs(conn, job.id)?.is_empty();
     needs.continues = job.continues.is_some();
     needs.files = crate::files::any(conn, job.id)?;
+    needs.setup = job.setup.is_some();
     Ok(Some(needs))
 }
 
@@ -954,6 +989,11 @@ pub(crate) fn assign(core: &Core) -> Result<(), Fail> {
             let Some(mut needs) = job_needs(tx, &job)? else {
                 continue;
             };
+            if let Some(setup) = crate::setup::unfinished(tx, &job)? {
+                let wait = waiting_for_setup(tx, setup, &needs, &states, &mut waiting)?;
+                waiting.insert(job.id, wait);
+                continue;
+            }
             needs.prefer_listed_model(&caps);
             let rejections = rejections(tx, job.id)?;
             if let Some(node) = awaiting_reconciliation(&rejections, &states, now) {
@@ -991,12 +1031,12 @@ pub(crate) fn assign(core: &Core) -> Result<(), Fail> {
             };
             assign_to(core, tx, fx, &job, &chosen, now)?;
             if let Some(state) = states.get_mut(&chosen) {
-                if needs.command {
+                if needs.command || needs.setup_only {
                     state.commands += 1;
                 } else {
                     state.running += 1;
                 }
-                for resource in &needs.requires.resources {
+                for resource in &job.requires().resources {
                     state.leased.insert(resource.to_string(), job.id);
                 }
             }
@@ -1028,6 +1068,45 @@ pub(crate) fn assign(core: &Core) -> Result<(), Fail> {
         })?;
     }
     Ok(())
+}
+
+/// What a job waits for whose setup has not ended. While the setup is queued, it is what that
+/// waits for. While it runs, somebody can already unlock the screen the job needs afterwards.
+fn waiting_for_setup(
+    tx: &Connection,
+    setup: u64,
+    needs: &Needs,
+    states: &HashMap<String, NodeState>,
+    waiting: &mut HashMap<u64, WaitingFor>,
+) -> Result<WaitingFor, Fail> {
+    if let Some(wait) = waiting.get(&setup).cloned() {
+        if wait.reason.needs_person() {
+            // One reminder is enough, for the job somebody waits for.
+            waiting.remove(&setup);
+        }
+        return Ok(wait);
+    }
+    let node = store::live_attempts_of_job(tx, setup)?
+        .into_iter()
+        .next()
+        .map(|attempt| attempt.node);
+    let locked = node
+        .as_ref()
+        .and_then(|node| states.get(node))
+        .and_then(|state| {
+            let mut wanted = needs.requires.resources.iter();
+            wanted.find(|resource| state.locked.contains(resource.as_str()))
+        });
+    Ok(WaitingFor {
+        reason: match locked {
+            Some(_) => WaitReason::ScreenLocked,
+            None => WaitReason::Setup,
+        },
+        resource: locked.cloned(),
+        node: node.map(NodeName::new),
+        held_by: locked.is_none().then(|| JobId::new(setup)),
+        resets_at: None,
+    })
 }
 
 /// What a queued job waits for, from why each capable node cannot take it: what ends first
@@ -1477,6 +1556,7 @@ mod tests {
             continues: true,
             files: true,
             commands: true,
+            setup: true,
         }
     }
 
@@ -1953,6 +2033,52 @@ mod tests {
             ..later
         };
         assert_eq!(availability(&node, &changed, &job, &[lasting], NOW), Ok(()));
+    }
+
+    #[test]
+    fn a_setup_waits_for_what_the_agent_needs_but_not_for_what_is_only_in_use() {
+        let node = caps(
+            "win",
+            info(Platform::Windows, &["screen", "phone"], &["C:/work"]),
+            0,
+        );
+        let mut needs = needs(&["screen", "phone"], None, "C:/work/app");
+        needs.setup = true;
+        assert!(failed_requirements(&node, &needs).is_empty());
+        let mut older = node.clone();
+        if let Some(info) = older.info.as_mut() {
+            info.setup = false;
+        }
+        let failed = failed_requirements(&older, &needs);
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert_eq!(failed[0].0, RequirementKind::Setup);
+
+        let mut state = NodeState {
+            ready: true,
+            accepts: true,
+            running: 2,
+            ..NodeState::default()
+        };
+        state.leased.insert("screen".into(), 7);
+        state.locked.insert("screen".into());
+        let check = |state: &NodeState, needs: &Needs| availability(&node, state, needs, &[], 0);
+        assert!(check(&state, &needs).is_err());
+        needs.setup_only = true;
+        assert_eq!(check(&state, &needs), Ok(()));
+        // A phone that is not there, an account without quota: the agent could not start later.
+        let mut away = state.clone();
+        away.resources
+            .insert("phone".into(), (ResourceState::Missing, None));
+        assert_eq!(
+            check(&away, &needs),
+            Err(Block::Resource("phone".into(), None))
+        );
+        let mut spent = state.clone();
+        spent.quota = quota(QuotaState::Exhausted, None);
+        assert_eq!(check(&spent, &needs), Err(Block::Quota(None)));
+        // Its place is among the commands.
+        state.commands = MAX_COMMANDS;
+        assert_eq!(check(&state, &needs), Err(Block::Capacity));
     }
 
     #[test]

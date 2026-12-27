@@ -1,6 +1,7 @@
 import { Tooltip } from '@douyinfe/semi-ui-19';
 import type { JobView, TaskCounts } from '../api/types';
 import { t } from '../lib/i18n';
+import { jobTitle } from '../lib/jobs';
 import { segmentMeta } from './statusMeta';
 import styles from './JobSegments.module.css';
 
@@ -17,7 +18,7 @@ export function JobSegments({ jobs, counts }: { jobs: readonly JobView[]; counts
         {jobs.map((job) => {
           const meta = segmentMeta(job);
           return (
-            <Tooltip key={job.id} content={`#${job.id} ${job.title} · ${meta.label}`}>
+            <Tooltip key={job.id} content={`#${job.id} ${jobTitle(job)} · ${meta.label}`}>
               <span className={styles.segment} style={{ backgroundColor: meta.mark }} />
             </Tooltip>
           );

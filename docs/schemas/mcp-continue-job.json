@@ -90,6 +90,36 @@
       ],
       "default": null
     },
+    "setup": {
+      "description": "Other steps before the agent starts than the earlier job had, as for `dispatch_job`.\nLeave it out to keep them: they all run again when `ref` or `local` is given, and from\nthe one that failed when the setup had failed.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/SetupStep"
+      }
+    },
+    "setup_of": {
+      "description": "Instead of `setup`: the same steps as those of this earlier job.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/JobId"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "setup_timeout_s": {
+      "description": "How long the steps may take together, in seconds (default two hours).",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "default": null,
+      "minimum": 0
+    },
     "timeout_s": {
       "description": "Timeout in seconds; defaults to the earlier job's.",
       "type": [
@@ -132,6 +162,35 @@
       "type": "integer",
       "format": "uint64",
       "minimum": 0
+    },
+    "SetupStep": {
+      "description": "One step of what has to be done in a job's directory before its agent starts, for example\ninstalling the dependencies.",
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "The program and its arguments, for example `[\"pnpm\", \"install\"]`. No shell reads them;\nfor pipes or variables name one: `[\"pwsh\", \"-NoProfile\", \"-Command\", \"...\"]`. Every step\nis a process of its own: what it sets in its environment is gone afterwards, and what it\nleaves running is ended.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "dir": {
+          "description": "Where it runs: a directory in the job's, for example `apps/web`. Default: the job's\ndirectory itself.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "What it does, in a few words, for example `install the dependencies`.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "command"
+      ]
     }
   }
 }

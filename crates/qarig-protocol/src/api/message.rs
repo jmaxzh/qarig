@@ -108,6 +108,11 @@ pub struct ContinueRequest {
     /// uploaded before (`PUT /api/v1/uploads/{sha256}`). Only for a `git_worktree` workspace.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<JobFile>,
+    /// Other steps than the earlier job's setup, or a setup for a job that had none. Without it,
+    /// the steps of the earlier job run again when another version is checked out, and when
+    /// they did not all pass: then from the first one that has not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<super::SetupRequest>,
 }
 
 /// The domain of [`ContinueRequest::idempotency_hash`].

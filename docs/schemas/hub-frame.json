@@ -1063,6 +1063,17 @@
             "$ref": "#/$defs/ResourceName"
           }
         },
+        "setup": {
+          "description": "The attempt that ran the job's setup on this node (protocol 1.9). The job runs in its\ndirectory as it is: the version is checked out, `code` and `files` are there. Only nodes\nthat say they can (`NodeInfo.setup`) get such a job.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContinueFrom"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "task": {
           "description": "The job's task.",
           "$ref": "#/$defs/TaskId"

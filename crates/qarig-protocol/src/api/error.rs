@@ -212,6 +212,8 @@ pub enum RequirementKind {
     /// Running a command without an agent (the node's owner does not allow it, or the node runs a
     /// version that cannot).
     Commands,
+    /// Steps before the agent starts (`setup`; no node runs a version that can).
+    Setup,
     /// A kind this version does not know. Read only; the hub never produces it.
     #[serde(other)]
     Other,

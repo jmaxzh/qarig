@@ -788,6 +788,7 @@ fn start_job(work: &Path, job: u64, epoch: u64, skills: &[(&str, &[u8])]) -> Val
         continues: None,
         code: None,
         files: vec![],
+        setup: None,
     };
     let mut value = serde_json::to_value(command).unwrap_or_default();
     value["type"] = "start_job".into();

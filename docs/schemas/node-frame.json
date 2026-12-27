@@ -1737,6 +1737,11 @@
             "$ref": "#/$defs/RuntimeInfo"
           }
         },
+        "setup": {
+          "description": "Whether the node runs the steps of a setup and starts agents in the directory they made\nready (`StartJob.setup`, protocol 1.9). It takes `commands` as well.",
+          "type": "boolean",
+          "default": false
+        },
         "software": {
           "description": "The node program.",
           "$ref": "#/$defs/Software"
