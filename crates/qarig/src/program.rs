@@ -92,7 +92,9 @@ impl ProgramStatus {
 fn files(home: &Home, program: BackgroundProgram) -> [PathBuf; 3] {
     let dir = match program {
         BackgroundProgram::Hub => home.dir.clone(),
-        BackgroundProgram::Node => home.node_dir(),
+        BackgroundProgram::Node | BackgroundProgram::Tray => {
+            home.service_spec(program).program_dir()
+        }
     };
     let name = program.name();
     [
@@ -147,6 +149,7 @@ pub fn lock_of(home: &Home, program: BackgroundProgram) -> (PathBuf, &'static st
     match program {
         BackgroundProgram::Hub => (home.dir.clone(), HUB_LOCK_FILE_NAME),
         BackgroundProgram::Node => (home.node_dir(), NODE_LOCK_FILE_NAME),
+        BackgroundProgram::Tray => (home.service_spec(program).program_dir(), "tray.lock"),
     }
 }
 

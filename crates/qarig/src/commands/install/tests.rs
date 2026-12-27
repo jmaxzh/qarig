@@ -142,6 +142,7 @@ impl Service for FakeService {
         let programs: &[BackgroundProgram] = match self.program {
             HUB => &[HUB, NODE],
             NODE => &[NODE],
+            BackgroundProgram::Tray => &[],
         };
         let mut reporter = Reporter::starting(&self.home, programs, true);
         for program in programs {

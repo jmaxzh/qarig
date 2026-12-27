@@ -1,4 +1,5 @@
 import type { JobView } from '../api/types';
+import { t } from '../lib/i18n';
 import { VERDICT_META } from './statusMeta';
 import { VerdictLabel } from './VerdictLabel';
 import styles from './VerdictLabel.module.css';
@@ -8,21 +9,17 @@ export function ResultLabel({ job }: { job: JobView }) {
   const checks = job.checks;
   if (checks === null) return <VerdictLabel verdict={job.verdict} />;
   if (job.state !== 'finished') {
-    return (
-      <span className={styles.verdict}>
-        {checks.reported}/{checks.total} tested
-      </span>
-    );
+    return <span className={styles.verdict}>{t.result.tested(checks.reported, checks.total)}</span>;
   }
   const meta = checks.verdict === null ? null : VERDICT_META[checks.verdict];
   return (
-    <span className={styles.verdict} title={checks.verdict ?? 'No verdict: the job did not complete'}>
+    <span className={styles.verdict} title={checks.verdict === null ? t.noVerdictHint : t.verdict[checks.verdict]}>
       {meta !== null && (
         <span className={styles.icon} style={{ color: meta.ink }} aria-hidden>
           {meta.icon}
         </span>
       )}
-      {checks.passed}/{checks.total} passed
+      {t.result.passed(checks.passed, checks.total)}
     </span>
   );
 }

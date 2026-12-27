@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use qarig_node::layout::{NODE_TOKEN_FILE_NAME, node_data_dir};
+use qarig_platform::service::{BackgroundProgram, ServiceSpec};
 use qarig_protocol::api::API_TOKEN_FILE_NAME;
 use qarig_protocol::config::{HUB_CONFIG_FILE_NAME, HubConfig, NODE_CONFIG_FILE_NAME, NodeConfig};
 use url::Url;
@@ -34,6 +35,13 @@ impl Home {
             std::env::var_os(qarig_platform::HOME_ENV_VAR).is_some_and(|value| !value.is_empty());
         let dir = qarig_platform::data_dir().context("cannot find the data directory")?;
         Ok(Self { dir, from_env })
+    }
+
+    /// `program` in the background on this data directory.
+    pub fn service_spec(&self, program: BackgroundProgram) -> ServiceSpec {
+        // Without a separator at its end, so that one directory has one registration.
+        let dir: PathBuf = self.dir.components().collect();
+        ServiceSpec::new(program, dir)
     }
 
     /// `qarig.toml`.

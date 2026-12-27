@@ -14,6 +14,7 @@ import type {
   TaskView,
 } from '../api/types';
 import { formatStarted } from './format';
+import { t } from './i18n';
 import { displayStatus, isFailure, isUnfinished } from './jobs';
 
 // ---------------------------------------------------------------------------
@@ -29,22 +30,23 @@ export interface NodeBadge {
 
 /** Why a node takes no new jobs, or only the last ones, and what is wrong with its tunnel. */
 export function nodeBadges(node: NodeView, now: number): NodeBadge[] {
+  const text = t.nodes.badge;
   const badges: NodeBadge[] = [];
-  const add = (text: string, color: NodeBadge['color'] = 'grey', detail: string | null = null) =>
-    badges.push({ text, color, detail });
-  if (!node.online) add('offline');
+  const add = (label: string, color: NodeBadge['color'] = 'grey', detail: string | null = null) =>
+    badges.push({ text: label, color, detail });
+  if (!node.online) add(text.offline);
   if (node.tunnel !== null) {
     const { state, lastError } = node.tunnel;
-    if (state === 'down') add('tunnel down', 'orange', lastError);
-    else if (state === 'connecting') add('tunnel connecting', 'grey', lastError);
-    else if (!node.online) add('tunnel up', 'grey', 'The machine is reachable, but its node program is not connected.');
+    if (state === 'down') add(text.tunnelDown, 'orange', lastError);
+    else if (state === 'connecting') add(text.tunnelConnecting, 'grey', lastError);
+    else if (!node.online) add(text.tunnelUp, 'grey', text.tunnelUpDetail);
   }
-  if (node.online && node.pausedReason !== null) add(node.pausedReason === 'reconciling' ? 'reconciling' : 'paused');
-  if (node.draining) add('draining', 'grey', 'Takes no new jobs until it is resumed.');
+  if (node.online && node.pausedReason !== null) add(node.pausedReason === 'reconciling' ? text.reconciling : text.paused);
+  if (node.draining) add(text.draining, 'grey', text.drainingDetail);
   for (const { runtime, state, resetsAt } of node.quota) {
-    const resets = resetsAt === null ? '' : ` · resets ${formatStarted(resetsAt, now)}`;
-    if (state === 'exhausted') add('quota used up', 'orange', `${runtimeLabel(runtime)}${resets}`);
-    else if (state === 'credits_only') add('on credits', 'grey', `${runtimeLabel(runtime)}: quota used up${resets}`);
+    const resets = resetsAt === null ? null : formatStarted(resetsAt, now);
+    if (state === 'exhausted') add(text.quotaUsedUp, 'orange', text.quotaUsedUpDetail(runtimeLabel(runtime), resets));
+    else if (state === 'credits_only') add(text.onCredits, 'grey', text.onCreditsDetail(runtimeLabel(runtime), resets));
   }
   return badges;
 }
@@ -208,9 +210,8 @@ const PAUSE_NOTICE_NODES = 3;
  */
 export function pauseNotice(paused: HubPause | null): string | null {
   if (paused === null || paused.nodes.length === 0) return null;
-  const named = paused.nodes.slice(0, PAUSE_NOTICE_NODES).join(', ');
-  const more = paused.nodes.length - PAUSE_NOTICE_NODES;
-  return `New work paused: reconciling with ${named}${more > 0 ? ` and ${more} more` : ''}`;
+  const named = paused.nodes.slice(0, PAUSE_NOTICE_NODES);
+  return t.topBar.paused(named, paused.nodes.length - named.length);
 }
 
 const GIB = 1024 ** 3;
@@ -223,11 +224,7 @@ export function storageNotice(warnings: readonly StorageWarning[]): string | nul
   if (warnings.length === 0) return null;
   const disk = warnings.find((warning) => warning.kind === 'disk_low');
   const nodes = warnings.flatMap((warning) => (warning.node === null ? [] : [warning.node]));
-  const reasons = [
-    ...(disk === undefined ? [] : [`${(disk.bytes / GIB).toFixed(1)} GiB free on the hub`]),
-    ...(nodes.length === 0 ? [] : [`limit reached for ${nodes.join(', ')}`]),
-  ];
-  return `Files not saved: ${reasons.join('; ')}`;
+  return t.topBar.storage(disk === undefined ? null : (disk.bytes / GIB).toFixed(1), nodes);
 }
 
 // ---------------------------------------------------------------------------
@@ -354,7 +351,7 @@ export function applyEvent(
 /** `codex` → `Codex`, `claude-code` → `Claude`, `acp:gemini` → `Gemini`. */
 export function runtimeLabel(runtime: string): string {
   if (runtime === 'claude-code') return 'Claude';
-  if (runtime === 'command') return 'Command';
+  if (runtime === 'command') return t.runtime.command;
   const name = runtime.startsWith('acp:') ? runtime.slice(4) : runtime;
   return name.charAt(0).toUpperCase() + name.slice(1);
 }
@@ -363,8 +360,8 @@ export function runtimeLabel(runtime: string): string {
  *  gives way to a missing login, since no job can run then. */
 export function runtimeSummary(runtime: RuntimeView): string {
   const name = [runtimeLabel(runtime.runtime), runtime.version].filter(Boolean).join(' ');
-  if (runtime.loggedIn === false) return `${name} · not logged in`;
-  if (runtime.billingMode === 'api') return `${name} · API billing`;
-  if (runtime.billingMode === 'subscription') return `${name} · subscription`;
+  if (runtime.loggedIn === false) return `${name} · ${t.runtime.notLoggedIn}`;
+  if (runtime.billingMode === 'api') return `${name} · ${t.runtime.api}`;
+  if (runtime.billingMode === 'subscription') return `${name} · ${t.runtime.subscription}`;
   return name;
 }

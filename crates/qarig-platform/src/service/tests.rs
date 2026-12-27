@@ -75,6 +75,7 @@ fn the_scheduled_task() {
     for (program, name) in [
         (BackgroundProgram::Node, "task_node"),
         (BackgroundProgram::Hub, "task_hub"),
+        (BackgroundProgram::Tray, "task_tray"),
     ] {
         let spec = ServiceSpec::new(program, r"C:\Users\me\R&D qarig");
         let task = TaskScheduler::new(spec, SID, &recorder);

@@ -1,11 +1,12 @@
 import { Descriptions, Typography } from '@douyinfe/semi-ui-19';
 import type { JobUsage, TokenCounts } from '../api/types';
 import { formatExactNumber, formatTokens } from '../lib/format';
+import { t } from '../lib/i18n';
 import { usageNote } from '../lib/jobs';
 import styles from './UsageSummary.module.css';
 
 function Tokens({ value }: { value: number }) {
-  return <span title={`${formatExactNumber(value)} tokens`}>{formatTokens(value)}</span>;
+  return <span title={t.usage.tokens(formatExactNumber(value))}>{formatTokens(value)}</span>;
 }
 
 /**
@@ -14,12 +15,12 @@ function Tokens({ value }: { value: number }) {
  */
 export function UsageSummary({ tokens, model, usage }: { tokens: TokenCounts; model: string | null; usage: JobUsage }) {
   const data = [
-    { key: 'Input', value: <Tokens value={tokens.inputUncached} /> },
-    { key: 'Cache read', value: <Tokens value={tokens.cacheRead} /> },
-    { key: 'Cache write', value: <Tokens value={tokens.cacheWrite} /> },
-    { key: 'Output', value: <Tokens value={tokens.output} /> },
-    { key: 'Reasoning', value: tokens.reasoning === null ? '—' : <Tokens value={tokens.reasoning} /> },
-    { key: 'Model', value: model ?? 'default' },
+    { key: t.usage.input, value: <Tokens value={tokens.inputUncached} /> },
+    { key: t.usage.cacheRead, value: <Tokens value={tokens.cacheRead} /> },
+    { key: t.usage.cacheWrite, value: <Tokens value={tokens.cacheWrite} /> },
+    { key: t.usage.output, value: <Tokens value={tokens.output} /> },
+    { key: t.usage.reasoning, value: tokens.reasoning === null ? '—' : <Tokens value={tokens.reasoning} /> },
+    { key: t.usage.model, value: model ?? t.usage.defaultModel },
   ];
   const note = usageNote(usage);
   return (

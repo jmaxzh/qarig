@@ -72,8 +72,12 @@
     max-width: 100%;
   }
 
+  /* The progress moves to a line of its own when the counts and the button leave no room. */
   .side {
     flex: 1 1 100%;
+    flex-wrap: wrap;
+    min-width: 0;
+    row-gap: 4px;
     justify-content: space-between;
   }
 }

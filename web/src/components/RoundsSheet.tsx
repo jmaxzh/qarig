@@ -4,6 +4,7 @@ import type { BoardApi } from '../api/client';
 import type { JobId, JobView, TaskView } from '../api/types';
 import { useLoaded } from '../hooks/useReport';
 import { roundRows, stateOf, versionText } from '../lib/checks';
+import { t } from '../lib/i18n';
 import { jobHref } from '../lib/url';
 import { CHECK_META } from './checkMeta';
 import { NodeLabel } from './NodeLabel';
@@ -43,21 +44,19 @@ export default function RoundsSheet({ api, visible, task, jobs, onClose, onOpenJ
         <span className={styles.heading}>
           {task?.title ?? task?.id}
           {report !== null && (
-            <small>
-              {rows.length} checks · {report.jobs.length} jobs
-            </small>
+            <small>{t.rounds.summary(rows.length, report.jobs.length)}</small>
           )}
         </span>
       }
     >
-      {error !== null && <Banner type="danger" fullMode={false} closeIcon={null} description={`Could not load the checks: ${error}`} />}
+      {error !== null && <Banner type="danger" fullMode={false} closeIcon={null} description={t.checks.loadFailed(error)} />}
       {report === null && error === null && <Spin />}
       {report !== null && (
         <div className={styles.scroll}>
           <table className={styles.table}>
             <thead>
               <tr>
-                <th scope="col">Check</th>
+                <th scope="col">{t.rounds.check}</th>
                 {report.jobs.map((job) => (
                   <th key={job.job} scope="col" className={old(job.commit)}>
                     <a href={jobHref(job.job)} onClick={(event) => open(event, job.job)} title={job.title}>
@@ -67,7 +66,7 @@ export default function RoundsSheet({ api, visible, task, jobs, onClose, onOpenJ
                     <NodeLabel name={job.node} />
                     <br />
                     {job.commit === null ? '—' : <code title={job.commit}>{versionText(job.commit, job.local)}</code>}
-                    {old(job.commit) !== undefined && ' · older'}
+                    {old(job.commit) !== undefined && ` · ${t.rounds.older}`}
                   </th>
                 ))}
               </tr>
@@ -84,18 +83,19 @@ export default function RoundsSheet({ api, visible, task, jobs, onClose, onOpenJ
                     if (check === null) {
                       return (
                         <td key={job.job} className={`${old(job.commit) ?? ''} ${styles.none}`}>
-                          not in this round
+                          {t.rounds.notInRound}
                         </td>
                       );
                     }
-                    const meta = CHECK_META[stateOf(check)];
+                    const state = stateOf(check);
+                    const meta = CHECK_META[state];
                     return (
                       <td key={job.job} className={old(job.commit)} title={check.untrustedObservation ?? undefined}>
                         <span className={styles.mark} style={{ color: meta.ink }} aria-hidden>
                           {meta.icon}
                         </span>
-                        {meta.label}
-                        {check.review !== null && <small> · changed</small>}
+                        {t.checks.state[state]}
+                        {check.review !== null && <small> · {t.rounds.changed}</small>}
                       </td>
                     );
                   })}

@@ -4,6 +4,7 @@ import type { JobId, JobView, NodeView, RateLimitSnapshot } from '../api/types';
 import { nodeBadges, runtimeLabel, runtimeSummary } from '../lib/board';
 import { displayStatus } from '../lib/jobs';
 import { formatAgo, formatClock } from '../lib/format';
+import { t } from '../lib/i18n';
 import { jobHref } from '../lib/url';
 import { NodeLabel } from './NodeLabel';
 import styles from './NodesPanel.module.css';
@@ -21,33 +22,24 @@ function quotaColor(percent: number): string {
   return 'var(--semi-color-primary)';
 }
 
-/** `300` → `5h window`, `1440` → `daily window`. */
-function windowLabel(minutes: number | null): string {
-  if (minutes === null) return 'quota';
-  if (minutes === 1_440) return 'daily window';
-  if (minutes === 10_080) return 'weekly window';
-  if (minutes % 60 === 0) return `${minutes / 60}h window`;
-  return `${minutes}m window`;
-}
-
 function Quota({ limit }: { limit: RateLimitSnapshot }) {
   if (limit.usedPercent === null) return null;
   const percent = Math.round(limit.usedPercent);
-  const name = `${runtimeLabel(limit.runtime)} ${windowLabel(limit.windowMinutes)}`;
+  const name = t.nodes.quotaWindow(runtimeLabel(limit.runtime), limit.windowMinutes);
   return (
     <div className={styles.quota}>
       <div className={styles.quotaText}>
         <span className={styles.quotaName}>{name}</span>
         <span className={styles.quotaValue}>
           <strong>{percent}%</strong>
-          {limit.resetsAt !== null && <> · resets {formatClock(limit.resetsAt)}</>}
+          {limit.resetsAt !== null && <> · {t.nodes.resets(formatClock(limit.resetsAt))}</>}
         </span>
       </div>
       <Progress
         percent={percent}
         stroke={quotaColor(percent)}
         size="small"
-        aria-label={`${name} ${percent}% used`}
+        aria-label={t.nodes.quotaUsed(name, percent)}
         className={styles.quotaBar}
       />
     </div>
@@ -65,12 +57,12 @@ function NodeItem({
   now: number;
   onOpenJob: (id: JobId) => void;
 }) {
-  const seen = node.lastSeenAt === null ? 'never' : formatAgo(now - Date.parse(node.lastSeenAt));
+  const seen = node.lastSeenAt === null ? null : formatAgo(now - Date.parse(node.lastSeenAt));
 
   return (
     <li className={styles.node}>
       <div className={styles.head}>
-        <Tooltip content={node.online ? `Online · heartbeat ${seen}` : `Offline · last seen ${seen}`}>
+        <Tooltip content={node.online ? t.nodes.online(seen) : t.nodes.offline(seen)}>
           <Badge dot type={node.online ? 'success' : 'tertiary'} className={styles.dot} />
         </Tooltip>
         <NodeLabel name={node.name} />
@@ -89,19 +81,17 @@ function NodeItem({
           );
         })}
         <span className={styles.load}>
-          {quiet > 0 && <span className={styles.quiet}>{quiet} quiet · </span>}
+          {quiet > 0 && <span className={styles.quiet}>{t.counted(quiet, t.taskHeader.quiet)} · </span>}
           {node.running > 0 ? (
-            <span>
-              <strong>{node.running}</strong>/{node.maxParallel} running
-            </span>
+            <span>{t.nodes.running(<strong>{node.running}</strong>, node.maxParallel)}</span>
           ) : (
-            <span className={styles.idle}>idle</span>
+            <span className={styles.idle}>{t.nodes.idle}</span>
           )}
         </span>
       </div>
       <div className={styles.meta}>
-        {node.os ?? node.platform ?? 'Unknown system'}
-        {node.local ? ' · this machine · used last' : ` · priority ${node.priority}`}
+        {node.os ?? node.platform ?? t.nodes.unknownSystem}
+        {` · ${node.local ? t.nodes.thisMachine : t.nodes.priority(node.priority)}`}
       </div>
       {node.runtimes.some((runtime) => runtime.installed) && (
         <div className={styles.resources}>
@@ -123,21 +113,26 @@ function NodeItem({
             resource.heldBy === null ? (
               <span key={resource.name} className={styles.resource}>
                 <IconUnlock className={styles.resourceIcon} />
-                {resource.name} · {resource.locked ? 'locked, somebody has to unlock it' : resource.state}
+                {resource.name} ·{' '}
+                {resource.locked ? t.nodes.resourceLocked : (t.nodes.resourceState[resource.state] ?? resource.state)}
               </span>
             ) : (
               <span key={resource.name} className={`${styles.resource} ${styles.held}`}>
                 <IconLock className={styles.resourceIcon} />
-                {resource.name} · held by{' '}
-                <a
-                  href={jobHref(resource.heldBy)}
-                  onClick={(event) => {
-                    event.preventDefault();
-                    if (resource.heldBy !== null) onOpenJob(resource.heldBy);
-                  }}
-                >
-                  #{resource.heldBy}
-                </a>
+                <span>
+                  {resource.name} ·{' '}
+                  {t.nodes.heldBy(
+                    <a
+                      href={jobHref(resource.heldBy)}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        if (resource.heldBy !== null) onOpenJob(resource.heldBy);
+                      }}
+                    >
+                      #{resource.heldBy}
+                    </a>,
+                  )}
+                </span>
               </span>
             ),
           )}
@@ -162,11 +157,9 @@ export function NodesPanel({ nodes, jobs, now, onOpenJob }: NodesPanelProps) {
     <section className={styles.panel} aria-labelledby="nodes-heading">
       <header className={styles.panelHeader}>
         <h2 id="nodes-heading" className={styles.heading}>
-          Nodes
+          {t.nodes.heading}
         </h2>
-        <span className={styles.summary}>
-          {online}/{nodes.length} online
-        </span>
+        <span className={styles.summary}>{t.nodes.summary(online, nodes.length)}</span>
       </header>
       <ul className={styles.list}>
         {nodes.map((node) => (

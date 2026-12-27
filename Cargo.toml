@@ -12,7 +12,8 @@ repository = "https://github.com/jmaxzh/qarig"
 publish = false
 
 # Dependencies may only point downwards (docs/architecture.md §13):
-# qarig -> hub, node -> runtimes -> protocol, platform.
+# qarig -> hub, node -> runtimes -> protocol, platform. qarig-client (-> node) is what qarig and
+# qarig-tray share.
 # qarig-testkit is test-only (publish = false), may depend on all of them and is not listed here.
 [workspace.dependencies]
 qarig-protocol = { path = "crates/qarig-protocol" }
@@ -20,6 +21,7 @@ qarig-platform = { path = "crates/qarig-platform" }
 qarig-runtimes = { path = "crates/qarig-runtimes" }
 qarig-node = { path = "crates/qarig-node" }
 qarig-hub = { path = "crates/qarig-hub" }
+qarig-client = { path = "crates/qarig-client" }
 
 anyhow = "1.0.105"
 async-trait = "0.1.92"

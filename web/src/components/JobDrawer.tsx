@@ -6,11 +6,12 @@ import type { JobView, NodeView, StepView, TaskView } from '../api/types';
 import { useLoaded } from '../hooks/useReport';
 import { jobHref } from '../lib/url';
 import type { JobSteps } from '../hooks/useJobSteps';
+import { t } from '../lib/i18n';
 import {
   displayStatus,
   elapsedMs,
   isWaiting,
-  OUTCOME_LABEL,
+  outcomeLabel,
   quietForMs,
   stopRequester,
   waitingText,
@@ -47,12 +48,17 @@ export interface JobDrawerProps {
 function timing(job: JobView, now: number, receivedAt: number): string {
   const elapsed = elapsedMs(job, now, receivedAt);
   const span = elapsed === null ? '' : formatDuration(elapsed);
-  const queued = `Queued ${formatClockSeconds(job.queuedAt)}`;
-  if (isWaiting(job)) return `${queued} · waiting ${span}`;
-  const started = job.startedAt === null ? '' : ` · started ${formatClockSeconds(job.startedAt)}`;
-  if (job.state !== 'finished') return `${queued}${started}${span === '' ? '' : ` · running ${span}`}`;
-  const ended = job.finishedAt === null ? '' : ` · ended ${formatClockSeconds(job.finishedAt)}`;
-  return `${queued}${started}${ended}${span === '' ? '' : ` · ran ${span}`}`;
+  const text = t.drawer;
+  const parts = [text.queuedAt(formatClockSeconds(job.queuedAt))];
+  if (isWaiting(job)) return [...parts, text.waiting(span)].join(' · ');
+  if (job.startedAt !== null) parts.push(text.startedAt(formatClockSeconds(job.startedAt)));
+  if (job.state !== 'finished') {
+    if (span !== '') parts.push(text.running(span));
+    return parts.join(' · ');
+  }
+  if (job.finishedAt !== null) parts.push(text.endedAt(formatClockSeconds(job.finishedAt)));
+  if (span !== '') parts.push(text.ran(span));
+  return parts.join(' · ');
 }
 
 function lastOutputLine(output: string): string {
@@ -61,35 +67,15 @@ function lastOutputLine(output: string): string {
 }
 
 function QuietDetail({ job, steps }: { job: JobView; steps: readonly StepView[] }) {
-  const since = job.lastActivityAt === null ? '' : `Silent since ${formatClock(job.lastActivityAt)}. `;
-  const advice = 'Stop the job if it is waiting on something that will not come.';
+  const since = job.lastActivityAt === null ? null : formatClock(job.lastActivityAt);
   const last = steps[steps.length - 1]?.untrusted;
-  if (last?.kind !== 'tool_result' && last?.kind !== 'tool_call') {
-    return (
-      <>
-        {since}
-        {advice}
-      </>
-    );
-  }
+  if (last?.kind !== 'tool_result' && last?.kind !== 'tool_call') return t.drawer.quiet(since, null);
   const call = [...steps].reverse().find((step) => step.untrusted.kind === 'tool_call')?.untrusted;
   const output = last.kind === 'tool_result' ? lastOutputLine(last.output) : '';
-  return (
-    <>
-      {since}
-      {call?.kind === 'tool_call' && (
-        <>
-          Last step: <code className={styles.inlineCode}>{call.title}</code>
-        </>
-      )}
-      {output !== '' && (
-        <>
-          , last output <code className={styles.inlineCode}>{output}</code>
-        </>
-      )}
-      . {advice}
-    </>
-  );
+  return t.drawer.quiet(since, {
+    call: call?.kind === 'tool_call' ? <code className={styles.inlineCode}>{call.title}</code> : null,
+    output: output === '' ? null : <code className={styles.inlineCode}>{output}</code>,
+  });
 }
 
 function StateBanner({ job, now, quietAfterS, steps }: { job: JobView; now: number; quietAfterS: number; steps: readonly StepView[] }) {
@@ -115,43 +101,44 @@ function StateBanner({ job, now, quietAfterS, steps }: { job: JobView; now: numb
         'warning',
         <>
           <p className={styles.question}>{question.untrustedText}</p>
-          {question.untrustedTried !== null && <p className={styles.tried}>Tried: {question.untrustedTried}</p>}
-          Whoever waits for the job was told. You can answer too:{' '}
-          <Typography.Text copyable={{ content: command }} size="small">
-            <code className={styles.inlineCode}>{command}</code>
-          </Typography.Text>
+          {question.untrustedTried !== null && <p className={styles.tried}>{t.drawer.tried(question.untrustedTried)}</p>}
+          {t.drawer.answerWith(
+            <Typography.Text copyable={{ content: command }} size="small">
+              <code className={styles.inlineCode}>{command}</code>
+            </Typography.Text>,
+          )}
         </>,
-        `Question at ${formatClock(question.askedAt)} · without an answer the job ends in ${formatSpan(left)}`,
+        t.drawer.questionTitle(formatClock(question.askedAt), formatSpan(left)),
       );
     }
     case 'quiet':
       return banner(
         'warning',
         <QuietDetail job={job} steps={steps} />,
-        `May be stuck: no new step for ${formatSpan(quietForMs(job, now, quietAfterS))}`,
+        t.drawer.quietTitle(formatSpan(quietForMs(job, now, quietAfterS))),
       );
     case 'queued': {
       const rejection = job.lastRejection;
       const rejected =
         rejection === null
           ? ''
-          : ` Last rejected by ${rejection.node} (${rejection.reason}${rejection.detail === null ? '' : `: ${rejection.detail}`}) at ${formatClock(rejection.at)}.`;
-      return banner('info', `${waitingText(job.waitingFor)}. Starts automatically when a node can take it.${rejected}`);
+          : t.drawer.lastRejected(rejection.node, rejection.reason, rejection.detail, formatClock(rejection.at));
+      return banner('info', `${t.drawer.queued(waitingText(job.waitingFor))}${rejected}`);
     }
     case 'lost':
       // The hub gives a reason when it is not the node being offline: a restore, a
       // forgotten node.
-      if (job.untrusted.error !== null) return banner('warning', job.untrusted.error, OUTCOME_LABEL.lost);
+      if (job.untrusted.error !== null) return banner('warning', job.untrusted.error, outcomeLabel('lost'));
       return banner(
         'warning',
         job.nodeOutcome === null
-          ? `${job.node ?? 'Its node'} stayed offline, so the hub ended the job as lost. How it really ended is unknown.`
-          : `${job.node ?? 'Its node'} stayed offline, so the hub ended the job as lost. The node later reported: ${OUTCOME_LABEL[job.nodeOutcome] ?? job.nodeOutcome}.`,
+          ? t.drawer.lost(job.node)
+          : t.drawer.lostReported(job.node, outcomeLabel(job.nodeOutcome)),
       );
     case 'errored': {
-      const label = job.outcome === null ? 'Errored' : (OUTCOME_LABEL[job.outcome] ?? job.outcome);
+      const label = job.outcome === null ? t.status.errored : outcomeLabel(job.outcome);
       // Agent error text is untrusted: plain text only.
-      return banner('danger', job.untrusted.error ?? 'No error message was reported.', label);
+      return banner('danger', job.untrusted.error ?? t.drawer.noError, label);
     }
     default:
       return null;
@@ -167,17 +154,17 @@ function ConclusionCard({ job, steps }: { job: JobView; steps: readonly StepView
       <section className={styles.card} aria-labelledby="conclusion-heading">
         <header className={styles.cardHeader}>
           <h3 id="conclusion-heading" className={styles.sectionTitle}>
-            {finished ? 'Final report' : 'Latest message'}
+            {finished ? t.drawer.finalReport : t.drawer.latestMessage}
           </h3>
           <span className={styles.cardMeta}>
             {finished ? (
               <>
-                Result <ResultLabel job={job} />
+                {t.drawer.result} <ResultLabel job={job} />
               </>
             ) : (
               <>
-                {live === null ? '' : `${formatClockSeconds(live.step.nodeTime)} · `}the final report appears when the job
-                finishes
+                {live === null ? '' : `${formatClockSeconds(live.step.nodeTime)} · `}
+                {t.drawer.reportLater}
               </>
             )}
           </span>
@@ -185,7 +172,7 @@ function ConclusionCard({ job, steps }: { job: JobView; steps: readonly StepView
         <Markdown source={markdown} />
         {finished && job.untrusted.finalMessageTruncated && (
           <Typography.Text type="tertiary" size="small">
-            Shortened; the full text is in the log.
+            {t.drawer.shortened}
           </Typography.Text>
         )}
       </section>
@@ -196,12 +183,12 @@ function ConclusionCard({ job, steps }: { job: JobView; steps: readonly StepView
     <section className={`${styles.card} ${styles.emptyCard}`}>
       <Typography.Text type="tertiary">
         {status === 'stopped'
-          ? 'Stopped before the agent wrote a report.'
+          ? t.drawer.stoppedEarly
           : status === 'queued'
-            ? 'No report yet: the job has not started.'
+            ? t.drawer.notStarted
             : finished
-              ? 'The agent did not write a report.'
-              : 'No report yet: the agent has not posted a message.'}
+              ? t.drawer.noReport
+              : t.drawer.noMessage}
       </Typography.Text>
     </section>
   );
@@ -217,9 +204,9 @@ function DrawerHeader({ job, task, nodes, now, quietAfterS, receivedAt, onAction
   const agent = [job.runtime, job.model].filter(Boolean).join(' · ');
 
   const facts: { key: string; value: ReactNode }[] = [
-    { key: 'Task', value: task?.title ?? job.task },
+    { key: t.drawer.task, value: task?.title ?? job.task },
     {
-      key: 'Agent',
+      key: t.drawer.agent,
       value: (
         <span>
           {job.agent} <span className={styles.subtle}>· {agent}</span>
@@ -227,15 +214,15 @@ function DrawerHeader({ job, task, nodes, now, quietAfterS, receivedAt, onAction
       ),
     },
     {
-      key: 'Node',
+      key: t.drawer.node,
       value: (
         <span className={styles.nodeValue}>
           <NodeLabel name={job.node} />
           {job.targetNode !== null && job.targetNode !== job.node && (
-            <span className={styles.subtle}>· only on {job.targetNode}</span>
+            <span className={styles.subtle}>· {t.drawer.onlyOn(job.targetNode)}</span>
           )}
-          {held.length > 0 && <span className={styles.subtle}>· holds {held.join(', ')}</span>}
-          {job.attempts > 1 && <span className={styles.subtle}>· attempt {job.attempts}</span>}
+          {held.length > 0 && <span className={styles.subtle}>· {t.drawer.holds(held)}</span>}
+          {job.attempts > 1 && <span className={styles.subtle}>· {t.drawer.attempt(job.attempts)}</span>}
         </span>
       ),
     },
@@ -243,7 +230,7 @@ function DrawerHeader({ job, task, nodes, now, quietAfterS, receivedAt, onAction
       ? []
       : [
           {
-            key: 'Directory',
+            key: t.drawer.directory,
             value: (
               <span>
                 <code className={styles.inlineCode}>{job.workingDirectory}</code>
@@ -256,14 +243,15 @@ function DrawerHeader({ job, task, nodes, now, quietAfterS, receivedAt, onAction
       ? []
       : [
           {
-            key: 'Code',
+            key: t.drawer.code,
             value: (
               <span title={job.local.changedFiles.join('\n') || undefined}>
-                Not pushed: <code className={styles.inlineCode}>{versionText(job.local.base, job.local)}</code>
+                {t.drawer.notPushed(
+                  <code className={styles.inlineCode}>{versionText(job.local.base, job.local)}</code>,
+                )}
                 <span className={styles.subtle}>
                   {job.local.branch !== null && ` · ${job.local.branch}`}
-                  {job.local.unpushedCommits > 0 &&
-                    ` · ${job.local.unpushedCommits} unpushed ${job.local.unpushedCommits === 1 ? 'commit' : 'commits'}`}
+                  {job.local.unpushedCommits > 0 && ` · ${t.drawer.unpushedCommits(job.local.unpushedCommits)}`}
                 </span>
               </span>
             ),
@@ -271,30 +259,30 @@ function DrawerHeader({ job, task, nodes, now, quietAfterS, receivedAt, onAction
         ]),
     ...(job.files.length === 0
       ? []
-      : [{ key: 'Files', value: <span>{job.files.map((file) => file.name).join(', ')}</span> }]),
+      : [{ key: t.drawer.files, value: <span>{job.files.map((file) => file.name).join(', ')}</span> }]),
     ...(job.continues === null
       ? []
       : [
           {
-            key: 'Continues',
+            key: t.drawer.continues,
             value: (
               <span>
                 <a className={styles.link} href={jobHref(job.continues.job)}>#{job.continues.job}</a>
                 <span className={styles.subtle}>
-                  {job.continues.newSession ? ' · in a new session' : ' · its agent remembers it'}
+                  {` · ${job.continues.newSession ? t.drawer.newSession : t.drawer.sameSession}`}
                 </span>
               </span>
             ),
           },
         ]),
-    { key: 'Timing', value: <span className={styles.numeric}>{timing(job, now, receivedAt)}</span> },
+    { key: t.drawer.timing, value: <span className={styles.numeric}>{timing(job, now, receivedAt)}</span> },
   ];
   if (job.stop !== null) {
     facts.push({
-      key: 'Stop',
+      key: t.drawer.stop,
       value: (
         <span>
-          Requested by {stopRequester(job.stop.requestedBy)} at {formatClockSeconds(job.stop.requestedAt)}
+          {t.drawer.stopRequested(stopRequester(job.stop.requestedBy), formatClockSeconds(job.stop.requestedAt))}
           {job.stop.reason !== null && <span className={styles.subtle}> · {job.stop.reason}</span>}
         </span>
       ),
@@ -378,7 +366,7 @@ export default function JobDrawer({
           {job.tokens !== null && (
             <section className={styles.section} aria-labelledby="usage-heading">
               <h3 id="usage-heading" className={styles.sectionTitle}>
-                Usage
+                {t.drawer.usage}
               </h3>
               <UsageSummary tokens={job.tokens} model={job.model} usage={job.usage} />
             </section>
@@ -386,15 +374,15 @@ export default function JobDrawer({
           <section className={styles.logSection} aria-labelledby="log-heading">
             <header className={styles.logHeader}>
               <h3 id="log-heading" className={styles.sectionTitle}>
-                Log <span className={styles.count}>{items.length} steps</span>
-                {job.attempts > 1 && <span className={styles.count}> · attempt {job.attempts}</span>}
+                {t.drawer.log} <span className={styles.count}>{t.drawer.steps(items.length)}</span>
+                {job.attempts > 1 && <span className={styles.count}> · {t.drawer.attempt(job.attempts)}</span>}
               </h3>
               <Button size="small" theme="borderless" icon={<IconArrowDown />} onClick={jumpToLatest}>
-                Jump to latest
+                {t.drawer.jumpToLatest}
               </Button>
             </header>
             {steps.error !== null && (
-              <Banner className={styles.banner} type="danger" fullMode={false} closeIcon={null} description={`Could not load the steps: ${steps.error}`} />
+              <Banner className={styles.banner} type="danger" fullMode={false} closeIcon={null} description={t.drawer.stepsFailed(steps.error)} />
             )}
             {steps.loading && steps.steps.length === 0 ? <Spin /> : <StepLog items={items} />}
           </section>

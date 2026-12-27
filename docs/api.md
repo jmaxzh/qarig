@@ -35,7 +35,8 @@
 - **Board login.** `qarig up` prints `http://127.0.0.1:7600/board/login?code=<one-time code>`; `qarig board`
   (`POST /api/v1/board/login-links`, API token only) prints a new one at any time. The code is random,
   single-use and valid for 10 minutes. An invalid, used or expired code gets a short page saying to run
-  `qarig board`. `GET /board/login` exchanges it for a new session cookie and redirects to `/`
+  `qarig board`. `GET /board/login` exchanges it for a new session cookie and redirects to `/`,
+  or to `/?job=<number>&lang=<zh|en>` when the link has `job` or `lang`; anything else in it is ignored
   (the code leaves the address bar and history). The cookie authorises the `GET` routes, `GET /api/v1/events`, and
   `stop`/`cancel`; it never authorises dispatch.
 - **Host allow-list** (against DNS rebinding): the `Host` header must be `127.0.0.1:<port>` or `localhost:<port>`;
@@ -123,7 +124,7 @@ in the data directory and start the hub again; `qarig up` creates a new token.
 | `GET` | `/api/v1/board` | | `BoardSnapshot` | |
 | `GET` | `/api/v1/events` | query `job` (optional) | `text/event-stream` of `BoardEvent` | |
 | `POST` | `/api/v1/board/login-links` | `{}` (API token only) | `BoardLoginLink` (`url`) | `forbidden` with the board cookie |
-| `GET` | `/board/login` | query `code` | `303` to `/` with the cookie | `401` with a short HTML page |
+| `GET` | `/board/login` | query `code`, optional `job` and `lang` | `303` to `/` with the cookie | `401` with a short HTML page |
 
 **Managing nodes.** `AddNodeResponse.token` is a credential and the only copy: the hub keeps the derived key
 ([protocol §3](protocol.md#3-tokens-and-keys)). `NodeActionRequest` is an empty object, or no body.

@@ -1,0 +1,31 @@
+[package]
+name = "qarig-client"
+description = "What the programs on the hub's machine share: qarig's data directory and the client of the hub's API."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# A stand-in for what listens on the API port, for the tests of other crates.
+fake = ["tokio/net", "tokio/rt", "tokio/io-util"]
+
+[dependencies]
+qarig-node.workspace = true
+qarig-platform.workspace = true
+qarig-protocol.workspace = true
+
+anyhow.workspace = true
+# Plain HTTP to 127.0.0.1 only: no TLS, no system proxy.
+reqwest = { workspace = true, features = ["json"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["time"] }
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }

@@ -1,4 +1,5 @@
 import type { CheckStatus, CheckView, JobReport, LocalChanges, TaskReport } from '../api/types';
+import { t } from './i18n';
 
 /** Where a check stands: a changed result before the agent's own; `null` without one. */
 export const statusOf = (check: CheckView): CheckStatus | null => check.review?.status ?? check.status;
@@ -19,15 +20,15 @@ export function countsText(report: JobReport): string {
   const c = report.counts;
   const finished = report.state === 'finished';
   const parts: [number, string][] = [
-    [c.passed, 'passed'],
-    [c.failed, 'failed'],
-    [c.failedBefore, 'failed before too'],
-    [c.blocked, 'blocked'],
-    [c.notTested, 'not tested'],
-    [finished ? 0 : c.total - c.reported, 'to go'],
+    [c.passed, t.checks.state.passed],
+    [c.failed, t.checks.state.failed],
+    [c.failedBefore, t.checks.state.failed_before],
+    [c.blocked, t.checks.state.blocked],
+    [c.notTested, t.checks.state.not_tested],
+    [finished ? 0 : c.total - c.reported, t.checks.toGo],
   ];
-  const text = parts.filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}`);
-  return [...(finished ? [] : [`${c.reported} of ${c.total} tested`]), ...text].join(' · ');
+  const text = parts.filter(([n]) => n > 0).map(([n, what]) => t.counted(n, what));
+  return [...(finished ? [] : [t.checks.tested(c.reported, c.total)]), ...text].join(' · ');
 }
 
 export interface RoundRow {
@@ -63,5 +64,5 @@ export const shortCommit = (commit: string): string => commit.slice(0, 7);
  */
 export function versionText(commit: string | null, local: LocalChanges | null): string | null {
   if (local === null || local.changedCount === 0) return commit === null ? null : shortCommit(commit);
-  return `${shortCommit(local.base)} + ${local.changedCount} changed ${local.changedCount === 1 ? 'file' : 'files'}`;
+  return t.checks.changedFiles(shortCommit(local.base), local.changedCount);
 }

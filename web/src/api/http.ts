@@ -1,4 +1,5 @@
 import { ApiRequestError, queryString, type BoardApi, type StreamHandlers, type StreamOptions } from './client';
+import { t } from '../lib/i18n';
 import { parseBoardEvent, SseParser } from './sse';
 import type {
   ApiError,
@@ -44,7 +45,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (init.body !== undefined) headers['Content-Type'] = 'application/json';
   // The `qarig_board` cookie authenticates the board; the browser adds `Origin` to
   // POSTs, which the hub requires for state changes made with the cookie (api.md §2).
-  const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...init, headers });
+  const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...init, headers }).catch(
+    (error: unknown) => {
+      throw new Error(t.app.unreachable(error instanceof Error ? error.message : String(error)));
+    },
+  );
   if (!response.ok) throw await readError(response);
   return (await response.json()) as T;
 }

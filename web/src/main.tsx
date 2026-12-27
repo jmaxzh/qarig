@@ -4,9 +4,11 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { LocaleProvider } from '@douyinfe/semi-ui-19';
 import en_US from '@douyinfe/semi-ui-19/lib/es/locale/source/en_US.js';
+import zh_CN from '@douyinfe/semi-ui-19/lib/es/locale/source/zh_CN.js';
 import App from './App';
 import type { BoardApi } from './api/client';
 import { httpApi } from './api/http';
+import { HTML_LANG, lang } from './lib/i18n';
 import './theme.css';
 
 /**
@@ -21,10 +23,12 @@ async function loadApi(): Promise<BoardApi> {
 const root = document.getElementById('root');
 if (!root) throw new Error('Missing #root element');
 
+document.documentElement.lang = HTML_LANG[lang];
+
 void loadApi().then((api) => {
   createRoot(root).render(
     <StrictMode>
-      <LocaleProvider locale={en_US}>
+      <LocaleProvider locale={lang === 'zh' ? zh_CN : en_US}>
         <App api={api} />
       </LocaleProvider>
     </StrictMode>,

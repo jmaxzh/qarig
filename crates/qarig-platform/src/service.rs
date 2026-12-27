@@ -26,6 +26,9 @@ pub const PROGRAM_FILE_NAME: &str = if cfg!(windows) { "qarig.exe" } else { "qar
 /// The installed launcher (Windows).
 pub const LAUNCHER_FILE_NAME: &str = "qarig-background.exe";
 
+/// The installed tray program (Windows).
+pub const TRAY_FILE_NAME: &str = "qarig-tray.exe";
+
 /// The lock the launcher holds in its program's directory ([`ServiceSpec::program_dir`])
 /// while it runs.
 pub const LAUNCHER_LOCK_FILE_NAME: &str = "launcher.lock";
@@ -37,6 +40,8 @@ pub enum BackgroundProgram {
     Hub,
     /// The node program (`qarig node run`).
     Node,
+    /// The icon in the notification area next to an installed hub (`qarig-tray`, Windows).
+    Tray,
 }
 
 impl BackgroundProgram {
@@ -45,6 +50,7 @@ impl BackgroundProgram {
         match self {
             Self::Hub => "hub",
             Self::Node => "node",
+            Self::Tray => "tray",
         }
     }
 
@@ -53,15 +59,17 @@ impl BackgroundProgram {
         match name {
             "hub" => Some(Self::Hub),
             "node" => Some(Self::Node),
+            "tray" => Some(Self::Tray),
             _ => None,
         }
     }
 
-    /// The arguments qarig gets.
+    /// The arguments the program gets.
     pub fn arguments(self) -> &'static [&'static str] {
         match self {
             Self::Hub => &["up", "--background"],
             Self::Node => &["node", "run", "--background"],
+            Self::Tray => &[],
         }
     }
 }
@@ -97,9 +105,12 @@ impl ServiceSpec {
         self.data_dir.join(BIN_DIR_NAME)
     }
 
-    /// The installed qarig.
+    /// The installed program: qarig, or the tray's own.
     pub fn program_path(&self) -> PathBuf {
-        self.bin_dir().join(PROGRAM_FILE_NAME)
+        self.bin_dir().join(match self.program {
+            BackgroundProgram::Hub | BackgroundProgram::Node => PROGRAM_FILE_NAME,
+            BackgroundProgram::Tray => TRAY_FILE_NAME,
+        })
     }
 
     /// Where the program logs: `<data dir>/logs`.
@@ -107,12 +118,13 @@ impl ServiceSpec {
         self.data_dir.join(LOG_DIR_NAME)
     }
 
-    /// The program's own directory: the data directory for the hub, `node/` in it for the
-    /// node.
+    /// The program's own directory: the data directory for the hub, `node/` or `tray/` in it
+    /// for the others.
     pub fn program_dir(&self) -> PathBuf {
         match self.program {
             BackgroundProgram::Hub => self.data_dir.clone(),
             BackgroundProgram::Node => self.data_dir.join("node"),
+            BackgroundProgram::Tray => self.data_dir.join("tray"),
         }
     }
 
@@ -185,10 +197,14 @@ pub struct SystemCommands;
 
 impl CommandRunner for SystemCommands {
     fn run(&self, program: &str, args: &[&str]) -> io::Result<CommandOutput> {
-        let output = Command::new(program)
-            .args(args)
-            .stdin(Stdio::null())
-            .output()?;
+        let mut command = Command::new(program);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            // The tray has no console, and Windows would open one.
+            command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        }
+        let output = command.args(args).stdin(Stdio::null()).output()?;
         let mut text = crate::console_text(&output.stdout).into_owned();
         text.push_str(&crate::console_text(&output.stderr));
         Ok(CommandOutput {
@@ -316,7 +332,7 @@ impl<R: CommandRunner> TaskScheduler<R> {
 "#,
             name = spec.program.name(),
             remove = match spec.program {
-                BackgroundProgram::Hub => "down",
+                BackgroundProgram::Hub | BackgroundProgram::Tray => "down",
                 BackgroundProgram::Node => "node uninstall",
             },
             user = xml_escape(&self.user),

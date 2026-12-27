@@ -4,6 +4,7 @@ import type { JobId, JobView, TaskId } from '../api/types';
 import type { TaskGroup } from '../lib/board';
 import { currentActivity, displayStatus, elapsedMs, isWaiting, totalTokens } from '../lib/jobs';
 import { formatDuration, formatExactNumber, formatTokens } from '../lib/format';
+import { lang, t, type Lang } from '../lib/i18n';
 import { jobHref } from '../lib/url';
 import { ActivityText } from './ActivityText';
 import { JobActionButton, type JobAction } from './JobActionButton';
@@ -17,6 +18,12 @@ type Column = NonNullable<ComponentProps<typeof Table<JobView>>['columns']>[numb
 
 /** `wide`: every column. `medium`: drops result and tokens. `compact`: two-line rows for phones. */
 export type TableLayout = 'wide' | 'medium' | 'compact';
+
+/** Column widths that depend on how long the texts are: a quiet job's tag, `4/7 passed`, `1h 05m`. */
+const WIDTHS: Record<Lang, { status: number; result: number; elapsed: number }> = {
+  en: { status: 104, result: 112, elapsed: 68 },
+  zh: { status: 132, result: 100, elapsed: 94 },
+};
 
 /** A row or task header to point at (top-bar counts, deep links). */
 export interface Highlight {
@@ -64,7 +71,7 @@ function Elapsed({ job, now, receivedAt }: { job: JobView; now: number; received
   if (ms === null) return <span className={styles.muted}>—</span>;
   if (isWaiting(job)) {
     return (
-      <span className={`${styles.num} ${styles.muted}`} title={`Waiting for ${formatDuration(ms)}`}>
+      <span className={`${styles.num} ${styles.muted}`} title={t.table.waitingFor(formatDuration(ms))}>
         {formatDuration(ms)}
       </span>
     );
@@ -76,7 +83,7 @@ function Tokens({ job }: { job: JobView }) {
   const total = totalTokens(job);
   if (total === null) return <span className={styles.muted}>—</span>;
   return (
-    <span className={styles.num} title={`${formatExactNumber(total)} tokens (input, cache and output)`}>
+    <span className={styles.num} title={t.table.tokensHint(formatExactNumber(total))}>
       {formatTokens(total)}
     </span>
   );
@@ -113,7 +120,7 @@ export function JobsTable({
     if (layout === 'compact') {
       return [
         {
-          title: 'Jobs',
+          title: t.table.jobs,
           key: 'job',
           render: (_: unknown, job: JobView) => (
             <div className={styles.compact}>
@@ -137,45 +144,45 @@ export function JobsTable({
 
     const all: (Column & { hideWhenMedium?: boolean })[] = [
       {
-        title: 'Status',
+        title: t.table.status,
         key: 'status',
-        width: 104,
+        width: WIDTHS[lang].status,
         render: (_: unknown, job: JobView) => <StatusTag job={job} now={now} quietAfterS={quietAfterS} />,
       },
       {
-        title: 'Job',
+        title: t.table.job,
         key: 'title',
         width: '25%',
         render: (_: unknown, job: JobView) => <JobTitle job={job} onOpen={onOpenJob} />,
       },
       {
-        title: 'Agent',
+        title: t.table.agent,
         key: 'agent',
         width: 108,
         render: (_: unknown, job: JobView) => <Agent job={job} />,
       },
       {
-        title: 'Node',
+        title: t.table.node,
         key: 'node',
         width: 116,
         render: (_: unknown, job: JobView) => <NodeLabel name={job.node} />,
       },
       {
-        title: 'Result',
+        title: t.table.result,
         key: 'result',
-        width: 112,
+        width: WIDTHS[lang].result,
         hideWhenMedium: true,
         render: (_: unknown, job: JobView) => <ResultLabel job={job} />,
       },
       {
-        title: 'Elapsed',
+        title: t.table.elapsed,
         key: 'elapsed',
-        width: 68,
+        width: WIDTHS[lang].elapsed,
         align: 'right',
         render: (_: unknown, job: JobView) => <Elapsed job={job} now={now} receivedAt={received(job)} />,
       },
       {
-        title: 'Tokens',
+        title: t.table.tokens,
         key: 'tokens',
         width: 56,
         align: 'right',
@@ -183,12 +190,12 @@ export function JobsTable({
         render: (_: unknown, job: JobView) => <Tokens job={job} />,
       },
       {
-        title: 'Now doing',
+        title: t.table.activity,
         key: 'activity',
         render: (_: unknown, job: JobView) => <ActivityText activity={currentActivity(job)} />,
       },
       {
-        title: <span className={styles.srOnly}>Actions</span>,
+        title: <span className={styles.srOnly}>{t.table.actions}</span>,
         key: 'actions',
         width: 36,
         render: (_: unknown, job: JobView) => <JobActionButton job={job} onAction={onAction} />,

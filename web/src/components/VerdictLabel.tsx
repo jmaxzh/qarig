@@ -1,4 +1,5 @@
 import type { Verdict } from '../api/types';
+import { t } from '../lib/i18n';
 import { VERDICT_META } from './statusMeta';
 import styles from './VerdictLabel.module.css';
 
@@ -6,7 +7,7 @@ import styles from './VerdictLabel.module.css';
 export function VerdictLabel({ verdict }: { verdict: Verdict | null }) {
   if (verdict === null) {
     return (
-      <span className={styles.none} aria-label="No verdict">
+      <span className={styles.none} aria-label={t.noVerdict}>
         —
       </span>
     );
@@ -17,7 +18,7 @@ export function VerdictLabel({ verdict }: { verdict: Verdict | null }) {
       <span className={styles.icon} style={{ color: meta.ink }} aria-hidden>
         {meta.icon}
       </span>
-      {verdict}
+      {t.verdict[verdict]}
     </span>
   );
 }

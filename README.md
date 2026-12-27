@@ -294,7 +294,9 @@ copies qarig into the data directory, runs the hub and its local node in the bac
 starts them whenever you log in. `qarig board` prints a login link for the board, `qarig doctor` shows whether
 they run, and `logs/` in the data directory holds their logs. `qarig down` stops them and removes the start at login.
 On Windows it needs `qarig-background.exe` next to `qarig.exe`: `cargo install --path crates/qarig-background
---locked`. Linux: run `qarig up` from a systemd user service of your own.
+--locked`. With `qarig-tray.exe` there as well (`cargo install --path crates/qarig-tray --locked`), an icon next to
+the clock shows whether jobs run, a click opens the board without a login link, and a notification says when a job
+waits for you, for example for a locked screen. Linux: run `qarig up` from a systemd user service of your own.
 
 ### Add another machine
 
