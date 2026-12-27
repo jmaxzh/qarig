@@ -125,7 +125,9 @@ function StateBanner({ job, now, quietAfterS, steps }: { job: JobView; now: numb
         rejection === null
           ? ''
           : t.drawer.lastRejected(rejection.node, rejection.reason, rejection.detail, formatClock(rejection.at));
-      return banner('info', `${t.drawer.queued(waitingText(job))}${rejected}`);
+      const waiting = waitingText(job);
+      const text = job.waitingFor?.reason === 'setup' ? t.drawer.queuedSetup(waiting) : t.drawer.queued(waiting);
+      return banner('info', `${text}${rejected}`);
     }
     case 'lost':
       // The hub gives a reason when it is not the node being offline: a restore, a

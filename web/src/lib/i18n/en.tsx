@@ -398,6 +398,7 @@ export const en = {
       </>
     ),
     queued: (waiting: string) => `${waiting}. Starts automatically when a node can take it.`,
+    queuedSetup: (waiting: string) => `${waiting}. The agent starts when all steps have passed.`,
     lastRejected: (node: string, reason: string, detail: string | null, time: string) =>
       ` Last rejected by ${node} (${reason}${detail === null ? '' : `: ${detail}`}) at ${time}.`,
     lost: (node: string | null) =>

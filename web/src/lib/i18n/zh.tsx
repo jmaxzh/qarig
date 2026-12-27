@@ -356,6 +356,7 @@ export const zh: Messages = {
       </>
     ),
     queued: (waiting) => `${waiting}。有机器能接时会自动开始。`,
+    queuedSetup: (waiting) => `${waiting}。都做完后会自动启动 Agent。`,
     lastRejected: (node, reason, detail, time) =>
       `上次在 ${time} 被${within(node)}拒绝（${reason}${detail === null ? '' : `：${detail}`}）。`,
     lost: (node) => `${node === null ? '所在的机器' : before(node)}一直离线，调度端把任务记为丢失。不知道它最后怎样。`,
