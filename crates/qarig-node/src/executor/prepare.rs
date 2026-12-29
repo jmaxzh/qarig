@@ -2,11 +2,12 @@
 //! ready before the agent may start, and the commit of `launching` with `job_accepted`.
 
 use qarig_protocol::node::limits::MAX_COMMANDS;
-use qarig_runtimes::CommandRuntime;
+use qarig_runtimes::{CommandRuntime, Places};
 
 use super::*;
 use crate::files::{self, Code};
 use crate::fprint::Place;
+use crate::series;
 use crate::worktree::Version;
 
 /// What preparing an attempt produced.
@@ -142,20 +143,22 @@ impl Executor {
         }
         let fork = self.earlier_session(command)?;
         let own_worktree = matches!(command.workspace, WorkspaceSpec::GitWorktree { .. });
-        if !own_worktree && (command.code.is_some() || !command.files.is_empty()) {
+        if !own_worktree && command.code.is_some() {
             return Err(Rejection::new(
                 RejectReason::InvalidRequest,
-                "code and files go only into a worktree of the job's own",
+                "code goes only into a worktree of the job's own",
             ));
         }
         let (working_dir, commit) = self.workspace(command).await?;
         let place = self.place(command, &working_dir).await;
+        let (places, using) = series::open(&self.ctx, command).await?;
         let files = if command.setup.is_none() {
-            files::bring(&self.ctx, command, &working_dir).await?
+            files::bring(&self.ctx, command, &places).await?
         } else {
             // The setup got them, and may have used or changed them.
-            files::brought(command, &working_dir)
+            files::brought(command, &places, &working_dir)
         };
+        drop(using);
         let held = self.held_resources(Some(command.lease_epoch));
         policy::take_resources(config, self.screen_locked(), &command.resources, &held).await?;
 
@@ -212,8 +215,12 @@ impl Executor {
         if !is_command {
             spec.prompt
                 .push_str(&files::instructions(command, files.as_deref()));
+            if command.agent.definition.permissions != Permissions::ReadOnly {
+                spec.prompt.push_str(&series::instructions(&places));
+            }
         }
-        let reports = self.open_reports(command, &mut spec, &place, &dir)?;
+        spec.places = Some(places.clone());
+        let reports = self.open_reports(command, &mut spec, &place, places, &dir)?;
         let plan = runtime
             .prepare(&spec, &dir)
             .await
@@ -250,6 +257,7 @@ impl Executor {
         command: &StartJob,
         spec: &mut JobSpec,
         place: &Place,
+        places: Places,
         dir: &JobDir,
     ) -> Result<Option<report::Registration>, Rejection> {
         if command.checks.is_empty() {
@@ -266,20 +274,13 @@ impl Executor {
             attempt: command.attempt,
             epoch: command.lease_epoch,
         };
-        // Only in a worktree of the job's own: nothing is written into a directory of the
-        // machine's owner.
-        let evidence = match &command.workspace {
-            WorkspaceSpec::GitWorktree { .. } => report::make_evidence_dir(&spec.working_dir, ids)
-                .map_err(|e| tracing::warn!(error = %e, "cannot make a place for evidence"))
-                .ok(),
-            _ => None,
-        };
         let registration = server.register(report::Setup {
             ctx: self.ctx.clone(),
             ids,
             checks: command.checks.clone(),
             working_dir: spec.working_dir.clone(),
             place: place.clone(),
+            places,
             copies: dir.path().join(report::EVIDENCE_DIR_NAME),
             anywhere: command.agent.definition.permissions == Permissions::FullAccess,
             question_wait: question_wait(command),
@@ -293,7 +294,6 @@ impl Executor {
         );
         spec.prompt.push_str(&report::instructions(
             &command.checks,
-            evidence.as_deref(),
             question_wait(command).is_some(),
         ));
         if self.takes_desktop(command) {
@@ -609,6 +609,8 @@ impl Executor {
         let working_dir = prepared.spec.working_dir.to_string_lossy().into_owned();
         let runtime = command.agent.definition.runtime.to_string();
         let marker = prepared.spec.marker.value().to_owned();
+        let save = (!command.save.is_empty())
+            .then(|| serde_json::to_string(&command.save).unwrap_or_else(|_| "[]".into()));
         // The phase is decided under the attempts lock; the commit runs outside it, so
         // heartbeats and stop_job never wait for the database. A stop that arrives in
         // between is seen by the run like any later stop.
@@ -656,7 +658,14 @@ impl Executor {
                             now_ms(),
                             command.job_key.map(|key| key.to_hex())
                         ],
-                    )
+                    )?;
+                    if let Some(save) = &save {
+                        tx.execute(
+                            "INSERT INTO saves (lease_epoch, asked_json) VALUES (?1, ?2)",
+                            params![epoch_i64(ids.epoch), save],
+                        )?;
+                    }
+                    Ok(())
                 }))
             }
         };

@@ -8,6 +8,7 @@
 //! hub, and checks the hub's proof before every request that carries the token.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use qarig_protocol::api::mcp::{
     ContinueJobParams, DEFAULT_RUN_WAIT_S, DispatchJobParams, GetJobStepsParams, GetReportParams,
@@ -15,9 +16,11 @@ use qarig_protocol::api::mcp::{
     RunCommandParams, SendMessageParams, StopJobParams, WaitJobsParams, tools,
 };
 use qarig_protocol::api::{
-    CheckView, DispatchResponse, ListJobsQuery, StepsQuery, WaitRequest, WaitRequestError,
+    CheckView, DispatchResponse, ListJobsQuery, SavedView, StepsQuery, WaitRequest,
+    WaitRequestError,
 };
 use qarig_protocol::domain::{JobFile, LocalCode, WorkspaceSpec};
+use qarig_protocol::ids::JobId;
 use qarig_protocol::steps::truncate_text;
 use rmcp::handler::server::common::{schema_for_empty_input, schema_for_input};
 use rmcp::model::{
@@ -34,6 +37,7 @@ use crate::client::{ApiClient, MESSAGE_TIMEOUT, REQUEST_TIMEOUT, WAIT_MARGIN, qu
 use crate::failure::Failure;
 use crate::identity::Environment;
 use crate::reports;
+use crate::saved;
 use crate::upload::{self, Code};
 
 /// Creates the API client for a call.
@@ -113,6 +117,16 @@ impl QarigMcp {
             }
             _ => return Err(Failure::invalid(Some("job"), "give either job or task")),
         };
+        let view = |check: &Value| serde_json::from_value::<CheckView>(check.clone()).ok();
+        if params.files && params.job.is_some() {
+            let files: Vec<SavedView> =
+                serde_json::from_value(report["saved"].clone()).unwrap_or_default();
+            if let (Some(job), false) = (&params.job, files.is_empty()) {
+                let dir = self.saved_dir(*job);
+                let places = saved::fetch(client, &files, &dir, reports::MAX_FETCHED_BYTES).await?;
+                saved::add_places(&mut report, &places);
+            }
+        }
         let mut lists: Vec<&mut Vec<Value>> = match report.get("jobs").is_some() {
             true => report["jobs"]
                 .as_array_mut()
@@ -122,7 +136,6 @@ impl QarigMcp {
                 .collect(),
             false => report["checks"].as_array_mut().into_iter().collect(),
         };
-        let view = |check: &Value| serde_json::from_value::<CheckView>(check.clone()).ok();
         if params.not_passed {
             for list in &mut lists {
                 list.retain(|check| !view(check).is_some_and(|c| reports::passed(&c)));
@@ -162,6 +175,11 @@ impl QarigMcp {
             report["filesLeftOut"] = left_out.into();
         }
         Ok(report)
+    }
+
+    /// Where the files a command sent back go: they keep their names.
+    fn saved_dir(&self, job: JobId) -> std::path::PathBuf {
+        self.downloads.join(format!("job-{}", job.get()))
     }
 
     /// Runs one tool call. `meta` is the request's `_meta`.
@@ -227,17 +245,34 @@ impl QarigMcp {
             tools::RUN_COMMAND => {
                 let params: RunCommandParams = parse(name, arguments)?;
                 let wait_s = params.wait_s.unwrap_or(DEFAULT_RUN_WAIT_S);
-                let request = params
+                let paths: Vec<std::path::PathBuf> =
+                    params.files.iter().map(std::path::PathBuf::from).collect();
+                let mut request = params
                     .into_request(self.env.mcp_dispatcher(meta))
                     .map_err(|message| Failure::invalid(Some("workspace"), message))?;
+                request.files = upload::files(&client, &paths).await?;
                 let value = client
                     .post(&["api", "v1", "commands"], &request, REQUEST_TIMEOUT)
                     .await?;
                 let job = crate::client::decode::<DispatchResponse>(value)?.job;
                 let wait_s = wait_s.min(qarig_protocol::api::MAX_WAIT_TIMEOUT_S);
+                let until = tokio::time::Instant::now() + Duration::from_secs(wait_s.into());
                 if wait_s > 0
-                    && let Some(view) = crate::commands::jobs::ended(&client, job, wait_s).await?
+                    && let Some(mut view) =
+                        crate::commands::jobs::ended(&client, job, wait_s).await?
                 {
+                    if !request.save.is_empty() {
+                        reports::forget_old(&self.downloads);
+                        // What is still on its way then, `get_report` fetches.
+                        let left = until.saturating_duration_since(tokio::time::Instant::now());
+                        let files = saved::arrived(&client, job, Some(left)).await?;
+                        let dir = self.saved_dir(job);
+                        let places =
+                            saved::fetch(&client, &files, &dir, reports::MAX_FETCHED_BYTES).await?;
+                        view["saved"] = serde_json::to_value(&files)
+                            .map_err(|e| Failure::internal(e.to_string()))?;
+                        saved::add_places(&mut view, &places);
+                    }
                     return Ok(view);
                 }
                 // It goes on; `state` says so.
@@ -445,7 +480,9 @@ pub fn tool_list() -> Vec<Tool> {
              long ones such as a download. To install or build before an agent starts, give dispatch_job `setup`. \
              Returns the job: `untrusted.finalMessage` starts with the exit code, then the end of the \
              output; `verdict` is `passed` for exit code 0. When it is not over after wait_s the state is \
-             still `running`: wait with wait_jobs. A machine without `commands` in list_nodes refuses it. \
+             still `running`: wait with wait_jobs. `files` sends files along, `save` brings files back, `in` \
+             runs the next command where an earlier job ran: no ssh or scp needed. A machine without \
+             `commands` in list_nodes refuses it. \
              It runs as the machine's user without a sandbox: only what the user would let you do there.",
             input(schema_for_input::<RunCommandParams>()),
         )

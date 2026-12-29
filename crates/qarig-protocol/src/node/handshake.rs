@@ -406,6 +406,11 @@ pub struct NodeInfo {
     /// ready (`StartJob.setup`, protocol 1.9). It takes `commands` as well.
     #[serde(default)]
     pub setup: bool,
+    /// Whether every series of jobs gets a directory of its own (protocol 1.10): files go along
+    /// into any workspace, and commands send files back and go on from earlier jobs
+    /// (`StartJob.places`, `StartJob.save`).
+    #[serde(default)]
+    pub series: bool,
 }
 
 /// A repository registered on a node (protocol 1.2).

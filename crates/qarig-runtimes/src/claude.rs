@@ -708,6 +708,8 @@ mod tests {
             timeout: None,
             marker: AttemptMarker::new("n", 2),
             fork: None,
+            places: None,
+            names_places: false,
         };
         let inputs = runtime.fingerprint_inputs(&job);
         assert_eq!(inputs.len(), 12);

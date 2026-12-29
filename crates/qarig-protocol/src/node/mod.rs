@@ -45,8 +45,8 @@ pub use events::{
     InvalidEvent, JobAccepted, JobFinished, JobRejected, JobStarted, KnownEvent,
     MessageResultEvent, NodeEvent, NoticeEvent, NoticeLevel, OtelEvent, OtelRecord, OtelSignal,
     ProcessEnd, QuestionAnsweredEvent, QuestionEvent, RateLimitEvent, RejectHandling, RejectReason,
-    SessionInfoEvent, StepEvent, StreamPosition, TurnEndedEvent, TurnStatus, UnknownEvent,
-    UsageEvent, UsageSummaryEvent, UsageTotalsEvent,
+    SavedFile, SavedFilesEvent, SeriesDirectoryEvent, SessionInfoEvent, StepEvent, StreamPosition,
+    TurnEndedEvent, TurnStatus, UnknownEvent, UsageEvent, UsageSummaryEvent, UsageTotalsEvent,
 };
 pub use handshake::{
     Authenticate, Challenge, Hello, NodeInfo, OsInfo, PauseReason, RejectCode, Rejected, RepoInfo,
@@ -65,7 +65,7 @@ pub const NODE_WS_PATH: &str = "/v1/node";
 pub const DEFAULT_NODE_PORT: u16 = 7601;
 
 /// The protocol version this crate implements.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(1, 9);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(1, 10);
 
 /// Byte and count limits of the node protocol (`docs/protocol.md` §10).
 pub mod limits {
@@ -122,6 +122,15 @@ pub mod limits {
     pub const MAX_EVIDENCE_BYTES: u64 = 256 * 1024 * 1024;
     /// The most evidence of one attempt, all files together.
     pub const MAX_EVIDENCE_BYTES_PER_ATTEMPT: u64 = 512 * 1024 * 1024;
+    /// The most files a command's job sends back (`start_job.save`), those in directories
+    /// counted one by one.
+    pub const MAX_SAVED_FILES: usize = 256;
+    /// The largest of them.
+    pub const MAX_SAVED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+    /// All of them together.
+    pub const MAX_SAVED_BYTES_PER_ATTEMPT: u64 = 16 * 1024 * 1024 * 1024;
+    /// The longest path in `saved_files`.
+    pub const MAX_SAVED_PATH_BYTES: usize = 512;
     /// How long either side waits for the next handshake frame, in seconds.
     pub const HANDSHAKE_TIMEOUT_S: u64 = 10;
     /// The most connections the hub keeps open before they authenticated; further ones

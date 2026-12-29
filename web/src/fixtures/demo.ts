@@ -196,6 +196,8 @@ function job(input: AuthoredJob): DemoJob {
     commit: demoCommit(input.id),
     local: demoLocal(input.id),
     files: demoFiles(input.id),
+    saved: [],
+    series: null,
     state: input.state,
     outcome: input.outcome ?? null,
     nodeOutcome: input.nodeOutcome ?? null,

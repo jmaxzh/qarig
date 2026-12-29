@@ -85,7 +85,7 @@ effort?: Effort | null,
 local?: LocalCode | null, 
 /**
  * Files and directories of the dispatching machine the agent gets, at most 32, each
- * uploaded before (`PUT /api/v1/uploads/{sha256}`). Only for a `git_worktree` workspace.
+ * uploaded before (`PUT /api/v1/uploads/{sha256}`).
  */
 files?: Array<JobFile>, 
 /**

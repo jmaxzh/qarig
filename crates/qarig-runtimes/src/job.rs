@@ -1,6 +1,7 @@
 //! What a runtime is given for an attempt: the [`JobSpec`] and the attempt's
 //! [`JobDir`].
 
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -58,6 +59,77 @@ pub struct JobSpec {
     /// The earlier session this one starts as a copy of; `None`: a new session. The earlier one
     /// stays as it is, so several jobs can go on from it.
     pub fork: Option<Fork>,
+    /// Where the job finds what came along and puts what it makes, outside the working
+    /// directory. The runtime lets an agent that may write the working directory write
+    /// [`Places::out`] as well.
+    pub places: Option<Places>,
+    /// Whether a command names them (`StartJob.places`).
+    pub names_places: bool,
+}
+
+/// The environment variable with [`Places::files`].
+pub const FILES_ENV_VAR: &str = "QARIG_FILES";
+
+/// The environment variable with [`Places::out`].
+pub const OUT_ENV_VAR: &str = "QARIG_OUT";
+
+/// The directories of a job on the node: those of its series, and its own among them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Places {
+    /// The files that came along.
+    pub files: PathBuf,
+    /// What the job makes.
+    pub out: PathBuf,
+    /// What the jobs of the series made, by job.
+    pub outs: BTreeMap<u64, PathBuf>,
+    /// Temporary files of commands.
+    pub temp: PathBuf,
+    /// The directory of the series, which holds all but `temp`.
+    pub root: PathBuf,
+}
+
+impl Places {
+    /// `text` with `{files}`, `{out}` and `{out:N}` replaced by the directories. The error says
+    /// which job made nothing here.
+    pub fn fill(&self, text: &str) -> Result<String, String> {
+        let mut filled = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(at) = rest.find('{') {
+            filled.push_str(&rest[..at]);
+            rest = &rest[at..];
+            let place = rest
+                .find('}')
+                .map(|end| (&rest[1..end], &rest[end + 1..]))
+                .and_then(|(name, after)| {
+                    let dir = match name {
+                        "files" => Ok(&self.files),
+                        "out" => Ok(&self.out),
+                        _ => {
+                            let digits = name.strip_prefix("out:")?;
+                            let job: u64 = digits.parse().ok()?;
+                            self.outs.get(&job).filter(|dir| dir.is_dir()).ok_or_else(|| {
+                                format!(
+                                    "`{{{name}}}`: job {job} left nothing here, or this job does not go on from it"
+                                )
+                            })
+                        }
+                    };
+                    Some((dir, after))
+                });
+            match place {
+                Some((dir, after)) => {
+                    filled.push_str(&dir?.to_string_lossy());
+                    rest = after;
+                }
+                None => {
+                    filled.push('{');
+                    rest = &rest[1..];
+                }
+            }
+        }
+        filled.push_str(rest);
+        Ok(filled)
+    }
 }
 
 /// An earlier session to go on from, as a copy.
@@ -90,6 +162,8 @@ impl JobSpec {
             timeout: command.timeout_s.map(Duration::from_secs),
             marker,
             fork: None,
+            places: None,
+            names_places: command.places,
         }
     }
 
@@ -105,9 +179,14 @@ impl JobSpec {
 
     /// Environment variables every agent process gets, whatever the runtime:
     /// [`JOB_ENV_VAR`] with the job number and [`ATTEMPT_MARKER_ENV_VAR`] with the
-    /// attempt's marker. Runtimes start their plan's environment from this.
+    /// attempt's marker, and [`FILES_ENV_VAR`] and [`OUT_ENV_VAR`] with its places. Runtimes
+    /// start their plan's environment from this.
     pub fn base_env(&self) -> Vec<(String, EnvValue)> {
-        vec![
+        let places = self.places.iter().flat_map(|places| {
+            [(FILES_ENV_VAR, &places.files), (OUT_ENV_VAR, &places.out)]
+                .map(|(name, dir)| (name.to_owned(), literal(dir)))
+        });
+        let mut env = vec![
             (
                 JOB_ENV_VAR.to_owned(),
                 EnvValue::Literal(self.job.get().to_string()),
@@ -116,8 +195,14 @@ impl JobSpec {
                 ATTEMPT_MARKER_ENV_VAR.to_owned(),
                 EnvValue::Literal(self.marker.value().to_owned()),
             ),
-        ]
+        ];
+        env.extend(places);
+        env
     }
+}
+
+fn literal(path: &Path) -> EnvValue {
+    EnvValue::Literal(path.to_string_lossy().into_owned())
 }
 
 /// An OpenTelemetry receiver endpoint on the node, one per attempt, so that data is
@@ -364,6 +449,45 @@ mod tests {
         assert!(dir.resolve(Path::new("config/mcp.json")).is_ok());
         assert!(dir.resolve(Path::new("../escape")).is_err());
         assert!(dir.resolve(Path::new("")).is_err());
+    }
+
+    #[test]
+    fn places_are_named_in_braces() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let earlier = dir.path().join("119");
+        std::fs::create_dir(&earlier).unwrap_or_else(|e| panic!("{e}"));
+        let places = Places {
+            files: "/s/files".into(),
+            out: "/s/out/120".into(),
+            outs: [(119, earlier.clone()), (118, dir.path().join("118"))].into(),
+            temp: "/t".into(),
+            root: "/s".into(),
+        };
+        let fill = |text: &str| places.fill(text);
+        assert_eq!(fill("{files}/a.ps1"), Ok("/s/files/a.ps1".to_owned()));
+        assert_eq!(
+            fill("x={out};{out}"),
+            Ok("x=/s/out/120;/s/out/120".to_owned())
+        );
+        assert_eq!(
+            fill("{out:119}"),
+            Ok(earlier.to_string_lossy().into_owned())
+        );
+        // Another job's, or one whose directory was empty and is gone.
+        assert!(fill("{out:7}").is_err() && fill("{out:118}").is_err());
+        // What only looks like one stays.
+        for text in [
+            "{",
+            "{}",
+            "{ out }",
+            "{out:x}",
+            "${files:-}",
+            "{ {file} }",
+            "awk '{print}'",
+        ] {
+            assert_eq!(fill(text).as_deref(), Ok(text));
+        }
+        assert_eq!(fill("{ {out}"), Ok("{ /s/out/120".to_owned()));
     }
 
     #[test]

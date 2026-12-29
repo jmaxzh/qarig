@@ -391,6 +391,7 @@ impl TestCluster {
         );
         // Not of the machine the test runs on.
         options.screen_lock = qarig_node::ScreenLock::new(|| Some(false));
+        options.temp_dir = cluster.node_data_dir();
         options.hubs_own = true;
         node(&mut options, &cluster.codex_home());
         cluster.node = Some(Node::start(options).await?);

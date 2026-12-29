@@ -10,10 +10,11 @@ use qarig_protocol::api::{
     DispatchResponse, ErrorDetail, ForgetNodeResponse, HubPause, JobActionResponse, JobList,
     JobUntrusted, JobUsage, JobUsageSource, JobView, ListJobsQuery, ListTasksQuery, MessageView,
     MissingRequirement, NodeActionRequest, NodeActionResponse, NodeView, QuestionView, QuotaState,
-    QuotaView, Rejection, RequirementKind, ResourceView, RuntimeView, SendMessageRequest,
-    SetupRequest, SetupView, StepKindList, StepList, StepView, StepsQuery, StopInfo, StopRequest,
-    StorageWarning, StorageWarningKind, TaskCounts, TaskList, TaskView, TunnelState, TunnelView,
-    WaitMode, WaitReason, WaitRequest, WaitResponse, WaitingFor, mcp,
+    QuotaView, Rejection, RequirementKind, ResourceView, RuntimeView, SavedState, SavedView,
+    SendMessageRequest, SeriesView, SetupRequest, SetupView, StepKindList, StepList, StepView,
+    StepsQuery, StopInfo, StopRequest, StorageWarning, StorageWarningKind, TaskCounts, TaskList,
+    TaskView, TunnelState, TunnelView, WaitMode, WaitReason, WaitRequest, WaitResponse, WaitingFor,
+    mcp,
 };
 use qarig_protocol::config::McpCommandRule;
 use qarig_protocol::domain::{
@@ -43,10 +44,10 @@ use qarig_protocol::node::{
     OtelRecord, OtelSignal, OutboxStats, PROTOCOL_VERSION, PauseReason, Probe, ProbeResult,
     ProcessEnd, ProcessIdentity, ProtocolVersion, QuestionAnsweredEvent, QuestionEvent,
     RateLimitEvent, RejectCode, RejectHandling, RejectReason, Rejected, RepoInfo, ResourceInfo,
-    ResourceState, ResourceStatus, RunningAttempt, RuntimeCapabilities, RuntimeInfo,
-    SessionInfoEvent, Software, StartJob, StepEvent, StopJob, StopReason, StreamPosition,
-    TurnEndedEvent, TurnStatus, UsageEvent, UsageSummaryEvent, UsageTotalsEvent, Welcome,
-    decode_frame, encode_frame, limits,
+    ResourceState, ResourceStatus, RunningAttempt, RuntimeCapabilities, RuntimeInfo, SavedFile,
+    SavedFilesEvent, SeriesDirectoryEvent, SessionInfoEvent, Software, StartJob, StepEvent,
+    StopJob, StopReason, StreamPosition, TurnEndedEvent, TurnStatus, UsageEvent, UsageSummaryEvent,
+    UsageTotalsEvent, Welcome, decode_frame, encode_frame, limits,
 };
 use qarig_protocol::steps::{
     FileChangeKind, PlanEntry, PlanEntryStatus, RawSpan, Step, StepKind, StepPayload, ToolKind,
@@ -237,6 +238,7 @@ fn node_info() -> NodeInfo {
         files: true,
         commands: true,
         setup: true,
+        series: true,
     }
 }
 
@@ -463,6 +465,36 @@ fn every_known_event() -> Vec<KnownEvent> {
             message: MessageId::from_uuid(uuid::Uuid::from_u128(7)),
             state: MessageState::Failed,
             detail: Some("the turn had just ended".into()),
+        }),
+        KnownEvent::SavedFiles(SavedFilesEvent {
+            job,
+            attempt,
+            lease_epoch,
+            files: vec![
+                SavedFile {
+                    asked: 0,
+                    path: "shots/a.png".into(),
+                    blob: Some(BlobRef {
+                        sha256: Sha256Digest::of(b"a"),
+                        size: 1,
+                        media_type: Some("image/png".into()),
+                    }),
+                    problem: None,
+                },
+                SavedFile {
+                    asked: 1,
+                    path: "result.json".into(),
+                    blob: None,
+                    problem: Some("it does not exist".into()),
+                },
+            ],
+        }),
+        KnownEvent::SeriesDirectory(SeriesDirectoryEvent {
+            job,
+            attempt,
+            lease_epoch,
+            path: "C:/worktrees/j-1040-6".into(),
+            bytes: 4096,
         }),
         KnownEvent::Notice(NoticeEvent {
             level: NoticeLevel::Warning,
@@ -742,6 +774,8 @@ fn hub_frames_round_trip() {
                 git_ref: None,
                 usage: None,
             }),
+            places: true,
+            save: vec!["{out}/result.json".into()],
         }),
         HubFrame::Message(JobMessage {
             job,
@@ -994,7 +1028,14 @@ fn mcp_command_entries_match_commands_and_argument_prefixes() {
 
 #[test]
 fn version_gating() {
-    assert_eq!(PROTOCOL_VERSION, ProtocolVersion::new(1, 9));
+    assert_eq!(PROTOCOL_VERSION, ProtocolVersion::new(1, 10));
+    for kind in ["saved_files", "series_directory"] {
+        assert_eq!(
+            KnownEvent::version_of(kind),
+            Some(PROTOCOL_VERSION),
+            "{kind}"
+        );
+    }
     let v1_0 = ProtocolVersion::new(1, 0);
     let v1_1 = ProtocolVersion::new(1, 1);
     for kind in ["session_info", "usage_summary", "otel"] {
@@ -1010,6 +1051,8 @@ fn version_gating() {
                 | "question"
                 | "question_answered"
                 | "message_result"
+                | "saved_files"
+                | "series_directory"
         )
     }) {
         assert_eq!(KnownEvent::version_of(kind), Some(v1_0), "{kind}");
@@ -1310,6 +1353,20 @@ fn job_view() -> JobView {
         commit: Some(COMMIT.into()),
         local: Some(local_code(b"code").changes),
         files: vec![job_file()],
+        saved: vec![SavedView {
+            asked: "{out}/shots".into(),
+            path: Some("shots/a.png".into()),
+            sha256: Some(Sha256Digest::of(b"a")),
+            size: Some(1),
+            received: None,
+            state: SavedState::Available,
+            problem: None,
+        }],
+        series: Some(SeriesView {
+            first: JobId::new(1040),
+            path: "C:/worktrees/j-1040-6".into(),
+            bytes: 4096,
+        }),
         state: JobState::Finished,
         outcome: Some(Outcome::Completed),
         node_outcome: None,

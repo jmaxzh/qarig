@@ -6,6 +6,8 @@ import type { JobState } from "./JobState";
 import type { LocalChanges } from "./LocalChanges";
 import type { NodeName } from "./NodeName";
 import type { Outcome } from "./Outcome";
+import type { SavedView } from "./SavedView";
+import type { SeriesView } from "./SeriesView";
 import type { TaskId } from "./TaskId";
 
 /**
@@ -51,4 +53,12 @@ counts: CheckCounts,
 /**
  * The checks: those asked for in their order, then those the agent added.
  */
-checks: Array<CheckView>, };
+checks: Array<CheckView>, 
+/**
+ * The files a command was to send back, as in `JobView.saved`.
+ */
+saved: Array<SavedView>, 
+/**
+ * What is left on the node, as in `JobView.series`.
+ */
+series: SeriesView | null, };

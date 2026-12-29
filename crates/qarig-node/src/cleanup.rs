@@ -30,6 +30,7 @@ use crate::db::{self, DbError};
 use crate::executor::{AttemptIds, Executor};
 use crate::inspect;
 use crate::repos::{Git, GitCommand, GitError, local_refs, object_id};
+use crate::series;
 use crate::store::{NewEvent, epoch_i64, now_ms};
 use crate::worktree::{self, State, Worktree, detached, full_form, remove_tree};
 
@@ -86,6 +87,14 @@ pub(crate) async fn pass(ctx: &Context, executor: &Executor, now: Option<i64>) {
             }
         }
         Err(e) => tracing::error!(error = %e, "cannot read the recorded job directories"),
+    }
+    match series::unused(&ctx.store) {
+        Ok(epochs) => {
+            for epoch in epochs {
+                series::discard_unused(ctx, executor, epoch).await;
+            }
+        }
+        Err(e) => tracing::error!(error = %e, "cannot read the recorded directories of jobs"),
     }
 }
 

@@ -59,6 +59,24 @@
         }
       ]
     },
+    "saved": {
+      "description": "The files a command was to send back, as in `JobView.saved`.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SavedView"
+      }
+    },
+    "series": {
+      "description": "What is left on the node, as in `JobView.series`.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SeriesView"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "state": {
       "description": "The scheduler state.",
       "$ref": "#/$defs/JobState"
@@ -78,7 +96,8 @@
     "title",
     "state",
     "counts",
-    "checks"
+    "checks",
+    "saved"
   ],
   "$defs": {
     "ArtifactName": {
@@ -529,6 +548,122 @@
           "type": "string",
           "const": "lost"
         }
+      ]
+    },
+    "SavedState": {
+      "description": "Whether the hub has a file a command was to send back.",
+      "oneOf": [
+        {
+          "description": "The command has not ended, or the file is on its way.",
+          "type": "string",
+          "const": "pending"
+        },
+        {
+          "description": "The hub has it.",
+          "type": "string",
+          "const": "available"
+        },
+        {
+          "description": "The hub had it and removed it.",
+          "type": "string",
+          "const": "gone"
+        },
+        {
+          "description": "There was nothing to take, or it could not be taken.",
+          "type": "string",
+          "const": "failed"
+        },
+        {
+          "description": "A state this version does not know. Read only; the hub never produces it.",
+          "type": "string",
+          "const": "other"
+        }
+      ]
+    },
+    "SavedView": {
+      "description": "A file a command was to send back (`JobView.saved`).",
+      "type": "object",
+      "properties": {
+        "asked": {
+          "description": "The path asked for; a directory has an entry for each file in it.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Where it goes below the directory the files are written to: names separated by `/`. The\nnames come from the machine. `null` until the node has looked.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "problem": {
+          "description": "Why there is none, for `failed`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "received": {
+          "description": "How many of them have arrived, while it is on its way.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sha256": {
+          "description": "Its digest: `GET /api/v1/files/{sha256}`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256Digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "size": {
+          "description": "Its size in bytes.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "state": {
+          "description": "Whether the hub has it.",
+          "$ref": "#/$defs/SavedState"
+        }
+      },
+      "required": [
+        "asked",
+        "state"
+      ]
+    },
+    "SeriesView": {
+      "description": "What a series of jobs has left in its directory on its node (`JobView.series`).",
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "description": "The bytes in it after the last job that ended.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "first": {
+          "description": "The first job of the series.",
+          "$ref": "#/$defs/JobId"
+        },
+        "path": {
+          "description": "The directory on the node.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "first",
+        "path",
+        "bytes"
       ]
     },
     "Sha256Digest": {

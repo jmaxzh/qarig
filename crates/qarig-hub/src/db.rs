@@ -29,6 +29,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0007_files.sql"),
     include_str!("../migrations/0008_person_needed.sql"),
     include_str!("../migrations/0009_setup.sql"),
+    include_str!("../migrations/0010_series.sql"),
 ];
 
 /// The schema version this build writes and reads.
@@ -272,7 +273,7 @@ mod tests {
         )
         .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(migrate(&mut conn).ok(), Some(SCHEMA_VERSION));
-        assert_eq!(SCHEMA_VERSION, 9);
+        assert_eq!(SCHEMA_VERSION, 10);
         let status: Option<String> = conn
             .query_row("SELECT status FROM rate_limits", [], |row| row.get(0))
             .unwrap_or_else(|e| panic!("{e}"));
@@ -288,6 +289,43 @@ mod tests {
         assert!(conn.execute(source, params![1, "telemetry"]).is_err());
         // Only attempts that exist.
         assert!(conn.execute(source, params![2, "codex_rollout"]).is_err());
+    }
+
+    /// Jobs from before belong to the series of the job they went on from.
+    #[test]
+    fn earlier_jobs_get_their_series() {
+        let mut conn = Connection::open_in_memory().unwrap_or_else(|e| panic!("{e}"));
+        configure(&conn).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(apply(&mut conn, &MIGRATIONS[..9]).ok(), Some(9));
+        let def = "0".repeat(64);
+        conn.execute_batch(&format!(
+            "INSERT INTO tasks (id, created_at_ms) VALUES ('t', 1);
+             INSERT INTO agent_defs (hash, runtime, permissions, verdict_mode, definition_json, first_used_at_ms)
+             VALUES ('{def}', 'codex', 'read-only', 'none', '{{}}', 1);"
+        ))
+        .unwrap_or_else(|e| panic!("{e}"));
+        // 3 went on from 1; 5 from 3, after its setup 4.
+        for (id, from, setup) in [
+            (1, None, None),
+            (2, None, None),
+            (3, Some(1), None),
+            (4, Some(3), None),
+            (5, Some(3), Some(4)),
+        ] {
+            conn.execute(
+                "INSERT INTO jobs (id, task, title, agent, agent_def, runtime, prompt, workspace_json, requires_json,
+                                   state, attempts, queued_at_ms, continues_job, continues_attempt, setup_job)
+                 VALUES (?1, 't', 'x', 'a', ?2, 'codex', 'x', '{}', '{}', 'queued', 0, 1, ?3, ?4, ?5)",
+                rusqlite::params![id, def, from, from.map(|_| 1), setup],
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        }
+        assert_eq!(migrate(&mut conn).ok(), Some(SCHEMA_VERSION));
+        let series: Vec<i64> = conn
+            .prepare("SELECT series FROM jobs ORDER BY id")
+            .and_then(|mut stmt| stmt.query_map([], |r| r.get(0))?.collect())
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(series, [1, 2, 1, 1, 1]);
     }
 
     /// A database of schema 3 (M1b) keeps every attempt and what refers to it, although
@@ -339,7 +377,7 @@ mod tests {
         assert!(key.parse::<qarig_protocol::node::JobKey>().is_ok(), "{key}");
         let mut after = rows(&conn);
         for row in &mut after {
-            for added in ["checks_json", "git_commit"] {
+            for added in ["series_bytes", "series_path", "checks_json", "git_commit"] {
                 assert_eq!(row.pop(), Some((added.to_owned(), "Null".to_owned())));
             }
         }

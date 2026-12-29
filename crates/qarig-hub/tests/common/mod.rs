@@ -331,6 +331,7 @@ pub fn node_info(resources: &[&str]) -> NodeInfo {
         files: true,
         commands: true,
         setup: true,
+        series: true,
     }
 }
 

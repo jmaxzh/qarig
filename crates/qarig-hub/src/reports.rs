@@ -393,6 +393,8 @@ pub(crate) fn job_report(conn: &Connection, job: u64, now: i64) -> Result<JobRep
         outcome: facts.outcome,
         counts,
         checks,
+        saved: crate::saved::views(conn, job)?,
+        series: crate::saved::left(conn, job)?,
     })
 }
 

@@ -243,6 +243,8 @@ pub fn finished_job(id: u64) -> JobView {
         checks: None,
         question: None,
         continues: None,
+        saved: vec![],
+        series: None,
         setup: None,
         setup_for: None,
         attempts: 1,

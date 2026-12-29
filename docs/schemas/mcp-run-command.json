@@ -17,15 +17,43 @@
       "default": null
     },
     "command": {
-      "description": "The program and its arguments, for example `[\"git\", \"log\", \"-1\"]`. No shell reads them;\nfor pipes, variables or several commands name one: `[\"pwsh\", \"-NoProfile\", \"-Command\",\n\"...\"]`, `[\"bash\", \"-c\", \"...\"]`.",
+      "description": "The program and its arguments, for example `[\"git\", \"log\", \"-1\"]`. No shell reads them;\nfor pipes, variables or several commands name one: `[\"pwsh\", \"-NoProfile\", \"-Command\",\n\"...\"]`, `[\"bash\", \"-c\", \"...\"]`. With `files`, `save` or `in`, the machine replaces\n`{files}` by the directory of the files sent along, `{out}` by one for what the command\nmakes, and `{out:N}` by that of the earlier job N (also `QARIG_FILES`, `QARIG_OUT`).",
       "type": "array",
       "items": {
         "type": "string"
       }
     },
+    "files": {
+      "description": "Paths of files and directories on this machine to send along, at most 32.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "string"
+      }
+    },
+    "in": {
+      "description": "An ended job to go on from, instead of `node`, `workspace` and `repo`: on its machine, in\nits directory as it is, with the files it got. For the next round of the same work.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/JobId"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "node": {
-      "description": "The node that runs it (see `list_nodes`: `commands` says whether it does).",
-      "$ref": "#/$defs/NodeName"
+      "description": "The node that runs it (see `list_nodes`: `commands` says whether it does). Not with `in`.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NodeName"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "ref": {
       "description": "With `repo`: the branch, tag or commit to check out in a new worktree.",
@@ -53,6 +81,14 @@
       "default": [],
       "items": {
         "$ref": "#/$defs/ResourceName"
+      }
+    },
+    "save": {
+      "description": "Files and directories to send back when it ended, also when it failed, for example\n`[\"{out}/result.json\"]`. The result's `saved` says where each lies on this machine\n(`localPath`); of a command that takes longer than this call, `get_report` fetches them.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "string"
       }
     },
     "task": {
@@ -110,13 +146,18 @@
   },
   "additionalProperties": false,
   "required": [
-    "node",
     "command"
   ],
   "$defs": {
     "ClientRequestId": {
       "description": "An idempotency key chosen by the client for a dispatch. Dispatching twice with the\nsame key returns the first job.",
       "type": "string"
+    },
+    "JobId": {
+      "description": "A job, assigned by the hub in dispatch order starting at 1. Shown to people as `#N`.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
     },
     "NodeName": {
       "description": "A node's name. Assigned by the hub when the node's token is created; the node never\nchooses its own name on the wire. Generic names such as `win-laptop` or `mac-mini`\nare typical.",

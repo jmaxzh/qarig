@@ -285,7 +285,7 @@ mod tests {
     fn job(id: u64, more: Value) -> BoardEvent {
         let mut job = json!({
             "id": id, "task": "t", "title": format!("Job {id}"), "agent": "tester",
-            "runtime": "codex", "files": [], "state": "running", "attempts": 1,
+            "runtime": "codex", "files": [], "saved": [], "state": "running", "attempts": 1,
             "queuedAt": at(0), "usage": { "source": "none", "reconciled": null },
             "untrusted": { "finalMessageTruncated": false },
         });

@@ -73,7 +73,7 @@ pub struct DispatchRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local: Option<LocalCode>,
     /// Files and directories of the dispatching machine the agent gets, at most 32, each
-    /// uploaded before (`PUT /api/v1/uploads/{sha256}`). Only for a `git_worktree` workspace.
+    /// uploaded before (`PUT /api/v1/uploads/{sha256}`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<JobFile>,
     /// What is done in the job's directory before its agent starts.
@@ -140,13 +140,31 @@ pub const RUN_HASH_DOMAIN: &str = "qarig run v1";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RunRequest {
-    /// The program and its arguments. No shell reads them.
+    /// The program and its arguments. No shell reads them. With `in`, `files` or `save`, the
+    /// node replaces `{files}` by the directory of the files that came along, `{out}` by the one
+    /// for what the command makes, and `{out:N}` by that of job N, which this one goes on from.
     pub command: Vec<String>,
-    /// The node that runs it.
-    pub node: NodeName,
-    /// Where it runs.
-    #[serde(deserialize_with = "WorkspaceSpec::deserialize_strict")]
-    pub workspace: WorkspaceSpec,
+    /// The node that runs it. Needed unless `in` is given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<NodeName>,
+    /// Where it runs. Needed unless `in` is given.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "WorkspaceSpec::deserialize_strict_option"
+    )]
+    pub workspace: Option<WorkspaceSpec>,
+    /// An ended job to go on from: on its node, in its directory as it is, with its files.
+    /// Instead of `node` and `workspace`.
+    #[serde(default, rename = "in", skip_serializing_if = "Option::is_none")]
+    pub in_job: Option<JobId>,
+    /// Files and directories of the dispatching machine that go along, as for a dispatch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<JobFile>,
+    /// Files and directories to send back once the command ended, however it ended, at most 32:
+    /// paths on the node, for example `{out}/result.json`. `JobView.saved` says what became of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub save: Vec<String>,
     /// A short title for the board; defaults to the command.
     #[serde(default)]
     pub title: Option<String>,

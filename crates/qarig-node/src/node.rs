@@ -103,6 +103,8 @@ pub struct NodeOptions {
     /// How often an agent that is missing or logged out is looked for again; a minute. Shorter
     /// only in tests.
     pub look_again: Duration,
+    /// Where commands get their temporary directories: the system's. Another only in tests.
+    pub temp_dir: PathBuf,
 }
 
 impl NodeOptions {
@@ -124,6 +126,7 @@ impl NodeOptions {
             cleanup_interval: cleanup::INTERVAL,
             screen_lock: ScreenLock::default(),
             look_again: crate::connection::UNUSABLE_INTERVAL,
+            temp_dir: std::env::temp_dir(),
         }
     }
 }
@@ -164,6 +167,7 @@ impl Node {
             cleanup_interval,
             screen_lock,
             look_again,
+            temp_dir,
         } = options;
         let url = Url::parse(&hub_url)
             .map_err(|e| NodeError::InvalidOptions(format!("hub_url `{hub_url}`: {e}")))?;
@@ -212,6 +216,7 @@ impl Node {
         let telemetry = config.node.telemetry;
         let mut ctx = Context::new(store.clone(), events, config, data_dir, runtimes, blobs)
             .with_screen_lock(screen_lock)
+            .with_temp_dir(temp_dir)
             .with_commands(hubs_own);
         if telemetry {
             match otlp::Receiver::start(ctx.events.clone(), store, ctx.account_hmac_key.clone())
@@ -230,6 +235,7 @@ impl Node {
         let ctx = Arc::new(ctx);
         let executor = Executor::new(ctx.clone());
         executor.recover().await;
+        executor.put_away_rest().await;
         worktree::end_recorded_git(&ctx.store).await;
         ctx.events.flush().await;
         match ctx.store.claim(token.id().as_str(), hubs_own) {

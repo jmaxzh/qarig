@@ -26,6 +26,11 @@ fn plan(job: &JobCore) -> Option<SetupPlan> {
     serde_json::from_str(&job.prompt).ok()
 }
 
+/// Whether `job` is a setup.
+pub(crate) fn is(job: &JobCore) -> bool {
+    plan(job).is_some()
+}
+
 /// The jobs that wait for the setup `job`.
 pub(crate) fn waiting_on(conn: &Connection, job: u64) -> Result<Vec<u64>, Fail> {
     let mut stmt = conn.prepare_cached(

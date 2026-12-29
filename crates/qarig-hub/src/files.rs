@@ -36,11 +36,10 @@ pub(crate) fn check(
     if local.is_none() && files.is_empty() {
         return Ok(());
     }
-    let field = if local.is_some() { "local" } else { "files" };
-    if !matches!(workspace, WorkspaceSpec::GitWorktree { .. }) {
+    if local.is_some() && !matches!(workspace, WorkspaceSpec::GitWorktree { .. }) {
         return Err(Fail::invalid(
-            Some(field),
-            "code and files go only into a worktree of the job's own: dispatch it with a `repo`",
+            Some("local"),
+            "code goes only into a worktree of the job's own: dispatch it with a `repo`",
         ));
     }
     if let Some(local) = local {

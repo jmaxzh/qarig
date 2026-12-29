@@ -56,6 +56,9 @@ agent's built-in sub-agents are simpler. If you need a hosted service or multi-u
   goes on with the answer (`qarig answer 57 "Use the test account"`). You can tell it something while it works (`qarig message`).
 - **A command without an agent.** `qarig run --node mac-mini --repo my-app -- git log -1` runs it there and brings back the output and
   the exit code, without using any quota, also while an agent works on that machine. The machine's owner has to allow it.
+- **Files in and out, round after round.** `qarig run --node win-laptop --workspace C:/work --file measure.ps1 --save '{out}/r1.json' --out results --
+  pwsh -File '{files}/measure.ps1'` sends the script along and brings the result back, also when the command failed. `qarig run --in 120 ...` runs the
+  next round where job 120 ran, with the same files. Each job's results stay apart, and `qarig status` says what is left on the machine.
 - **Install and build before the agent starts.** `--setup steps.json` runs steps such as `pnpm install` and a build in the job's directory
   first. No model waits for them and the screen stays free; when one fails, the agent is not started and you get the end of its output.
 - **The newest suitable model by itself.** Without a model in the agent's definition, every job takes the newest GPT Sol its
@@ -67,7 +70,7 @@ agent's built-in sub-agents are simpler. If you need a hosted service or multi-u
   has committed. Each execution is attempted at most once; after a crash you see `lost`, never a silent rerun.
 - **Keeps the record.** For every job: the agent's raw output, every step, usage per API request, its own telemetry
   and transcript, and the exact definition it ran with. It stays on your machine, in files and a SQLite database. That
-  includes secrets the agent printed: qarig masks only those it knows (`secrets.toml`). Files go after 30 days, the steps in the database stay.
+  includes secrets the agent printed: qarig masks only those it knows (`secrets.toml`). Files go after 30 days, evidence after a year, the steps in the database stay.
 
 ## What it is not
 

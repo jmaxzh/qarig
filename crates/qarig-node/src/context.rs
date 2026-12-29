@@ -66,6 +66,8 @@ pub(crate) struct Context {
     pub info_due: Notify,
     /// Asks whether the machine's screen is locked.
     pub screen_lock: ScreenLock,
+    /// Where commands get their temporary directories.
+    pub temp_dir: PathBuf,
 }
 
 impl Context {
@@ -101,6 +103,7 @@ impl Context {
             heartbeat_due: Notify::new(),
             info_due: Notify::new(),
             screen_lock: ScreenLock::default(),
+            temp_dir: std::env::temp_dir(),
         }
     }
 
@@ -127,6 +130,12 @@ impl Context {
     /// Asks `screen_lock` instead of the operating system.
     pub fn with_screen_lock(mut self, screen_lock: ScreenLock) -> Self {
         self.screen_lock = screen_lock;
+        self
+    }
+
+    /// Gives commands their temporary directories in `dir`.
+    pub fn with_temp_dir(mut self, dir: PathBuf) -> Self {
+        self.temp_dir = dir;
         self
     }
 

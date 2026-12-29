@@ -164,9 +164,23 @@ impl Runtime for CommandRuntime {
 
     async fn prepare(&self, job: &JobSpec, dir: &JobDir) -> Result<LaunchPlan, RuntimeError> {
         let cwd = qarig_platform::paths::plain(&job.working_dir);
+        let places = job.places.as_ref().filter(|_| job.names_places);
+        let fill = |command: Vec<String>| match places {
+            Some(places) => command
+                .iter()
+                .map(|part| places.fill(part))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(RuntimeError::InvalidPlan),
+            None => Ok(command),
+        };
         let (command, setup) = match work(&job.prompt).map_err(RuntimeError::InvalidPlan)? {
-            Work::Command(command) => (command, None),
-            Work::Setup(plan) => (Vec::new(), Some(plan)),
+            Work::Command(command) => (fill(command)?, None),
+            Work::Setup(mut plan) => {
+                for step in &mut plan.steps {
+                    step.command = fill(std::mem::take(&mut step.command))?;
+                }
+                (Vec::new(), Some(plan))
+            }
         };
         let program = match &setup {
             None => find_program(&command[0], &cwd)
@@ -186,7 +200,11 @@ impl Runtime for CommandRuntime {
             runtime: self.id(),
             program,
             args: command.get(1..).unwrap_or_default().to_vec(),
-            env: job.base_env().into_iter().collect(),
+            env: job
+                .base_env()
+                .into_iter()
+                .chain(job.places.iter().flat_map(|places| temporary(&places.temp)))
+                .collect(),
             mcp_env: Default::default(),
             env_remove: Vec::new(),
             cwd,
@@ -263,6 +281,20 @@ impl Runtime for CommandRuntime {
     async fn collect(&self, _session: &SessionRef) -> Result<Vec<Artifact>, RuntimeError> {
         Ok(Vec::new())
     }
+}
+
+/// The variables programs look for their temporary directory in. An agent keeps its own: its
+/// plugins talk to other programs through files there.
+fn temporary(dir: &Path) -> impl Iterator<Item = (String, EnvValue)> {
+    let mut dir = dir.to_string_lossy().into_owned();
+    if cfg!(target_os = "macos") {
+        // As the system writes it: scripts append names to it.
+        dir.push('/');
+    }
+    ["TMPDIR", "TMP", "TEMP"]
+        .into_iter()
+        .filter(|name| cfg!(windows) || *name == "TMPDIR" || std::env::var_os(name).is_some())
+        .map(move |name| (name.to_owned(), EnvValue::Literal(dir.clone())))
 }
 
 fn no_program(name: &str) -> String {

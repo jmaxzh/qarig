@@ -31,6 +31,8 @@
 //! latest quota snapshots the node holds for the runtime.
 //!
 //! For a `git_worktree` workspace preparing also creates the worktree ([`crate::worktree`]).
+//! Every attempt gets the directories of its series ([`crate::series`]); what a command is to
+//! send back is copied from there or elsewhere after its end (`saves`).
 //! What an attempt that never started left, its worktree included, is removed once its end
 //! is reported, outside the preparation, which a stop drops wherever it is.
 //!
@@ -86,12 +88,14 @@ use crate::otlp::{self, Registration, SessionLink};
 use crate::policy::{self, Rejection};
 use crate::report;
 use crate::secrets::{FileSecrets, SECRETS_FILE_NAME};
+use crate::series;
 use crate::store::{LaunchRow, NewEvent, epoch_i64, now_ms};
 use crate::worktree;
 
 mod collect;
 mod prepare;
 mod recover;
+mod saves;
 
 use prepare::{PrepareEnd, Prepared};
 
@@ -574,6 +578,7 @@ impl Executor {
     /// never started; everything else stays.
     async fn discard_unstarted(&self, epoch: LeaseEpoch) {
         worktree::discard_unused(&self.ctx, epoch).await;
+        series::discard_unused(&self.ctx, self, epoch).await;
         cleanup::discard_job_dir(&self.ctx, self, epoch).await;
     }
 
@@ -964,6 +969,9 @@ impl Executor {
             .exit
             .as_ref()
             .is_none_or(|exit| exit.end != ProcessEnd::NotStarted);
+        let tree_gone = end.tree_gone;
+        // From before the hub can start a job that goes on from this one.
+        let using = self.hold_series(ids.epoch).await;
         self.finish(ids, end).await;
         // A command used no account's quota.
         if command.agent.definition.runtime != RuntimeId::Command {
@@ -971,13 +979,15 @@ impl Executor {
         }
         if !started {
             // Nothing ran, so the hub asks for no files.
-            drop(telemetry);
+            drop((telemetry, using));
             self.discard_unstarted(ids.epoch).await;
             return;
         }
         if let Some(telemetry) = telemetry {
             self.spawn(telemetry.retire_after(otlp::RETIRE_DELAY));
         }
+        let this = Arc::clone(&self);
+        self.spawn(async move { this.put_away(ids, tree_gone, using).await });
         let pending = self
             .attempts()
             .get_mut(&ids.epoch.get())

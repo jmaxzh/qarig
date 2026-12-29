@@ -129,7 +129,7 @@ subdirectory, on the hub's machine and elsewhere.
 ├─ upgrade.json, upgrade-*/  an upgrade that is not decided yet; databases backed up by the latest one
 ├─ tunnels.json              the `ssh` processes of the tunnels, while they run
 ├─ install.lock              only one `install` or `uninstall` at a time
-├─ downloads/                evidence `qarig mcp` fetched for its caller, for a week
+├─ downloads/                evidence and files of commands (`job-<job>/`) `qarig mcp` fetched for its caller, for a week
 ├─ skills/<name>/            skill directories named by agents' `skills`; packed into bundles (below)
 ├─ tray/                     the tray: settings.json, its icon, the window's browser data, its locks
 └─ node/                     the node (qarig_node::layout)
@@ -146,7 +146,7 @@ subdirectory, on the hub's machine and elsewhere.
    │  ├─ evidence/<sha256>   copies of the files the agent showed for its checks
    │  ├─ skills/<name>/      the attempt's skills, unpacked from their bundles
    │  └─ bundles.txt         digests of the bundles the attempt used, one per line
-   └─ worktrees/             git worktrees for jobs, unless `[node] worktree_root` names another place
+   └─ worktrees/             git worktrees for jobs and the directories of series (`j-<job>-<epoch>/`), unless `[node] worktree_root` names another place
 ```
 
 An attempt directory holds, among others, the raw archive `protocol.ndjson` and `otel/otlp.bin`, the telemetry its
@@ -234,6 +234,7 @@ Configuration of M2 ([ADR 0025](adr/0025-m2-multiple-machines.md)).
 | `qarig.toml` | `[agents.<name>] user_plugins` | `false` | run the agent with the node's own Codex plugins; a configuration error unless `runtime = "codex"` and `permissions = "full-access"` |
 | `qarig.toml` | `[nodes.<name>] ssh` | none | the SSH destination the hub keeps a tunnel to: one word that does not start with `-` |
 | `qarig.toml` | `[hub] keep_files_days` | `30` | days the hub keeps the files nodes uploaded for a job after it finished. `0`: for good |
+| `qarig.toml` | `[hub] keep_evidence_days` | `365` | the same for evidence; never shorter than `keep_files_days`. `0`: for good |
 
 A repository's checkout and the worktree root count as `workspace_roots` without being listed there. The files and
 worktrees of a job that is still using them are never removed. The rules for removing are in

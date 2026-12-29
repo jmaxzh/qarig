@@ -38,6 +38,28 @@ const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long fetching a file (at most 256 MiB, over loopback) may take.
 const FILE_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// How long the next part of a large file may take.
+const CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A file being fetched, part by part.
+#[derive(Debug)]
+pub struct Body<'a> {
+    client: &'a ApiClient,
+    response: reqwest::Response,
+}
+
+impl Body<'_> {
+    /// The next part; `None` at the end.
+    pub async fn next(&mut self) -> Result<Option<Vec<u8>>, Failure> {
+        match tokio::time::timeout(CHUNK_TIMEOUT, self.response.chunk()).await {
+            Ok(chunk) => chunk
+                .map(|chunk| chunk.map(Vec::from))
+                .map_err(|e| self.client.transport_error(&e)),
+            Err(_) => Err(Failure::internal("the hub stopped sending the file")),
+        }
+    }
+}
+
 /// A client of the hub's API.
 #[derive(Debug, Clone)]
 pub struct ApiClient {
@@ -143,6 +165,25 @@ impl ApiClient {
         if status.is_success() {
             return Ok(Vec::from(body));
         }
+        Err(error_from_response(status.as_u16(), &body))
+    }
+
+    /// `GET` of a file of any size with the token, once the hub proved itself.
+    pub async fn open<S: AsRef<str>>(&self, path: &[S]) -> Result<Body<'_>, Failure> {
+        self.health().await?;
+        let request = self.http.get(self.url(path, &[])).bearer_auth(&self.token);
+        let response = match tokio::time::timeout(REQUEST_TIMEOUT, request.send()).await {
+            Ok(sent) => sent.map_err(|e| self.transport_error(&e))?,
+            Err(_) => return Err(Failure::internal("the hub did not answer")),
+        };
+        let status = response.status();
+        if status.is_success() {
+            return Ok(Body {
+                client: self,
+                response,
+            });
+        }
+        let body = response.bytes().await.unwrap_or_default();
         Err(error_from_response(status.as_u16(), &body))
     }
 

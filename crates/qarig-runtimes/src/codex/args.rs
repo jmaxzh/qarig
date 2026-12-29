@@ -108,6 +108,9 @@ pub(crate) struct SessionPlan {
     /// The tokens that thread had used.
     #[serde(default)]
     pub fork_usage: Option<TokenCounts>,
+    /// The directory outside the working directory a `workspace-write` job may write.
+    #[serde(default)]
+    pub writable: Option<PathBuf>,
 }
 
 /// A `skill` input item.
@@ -372,6 +375,11 @@ pub(crate) fn build_plan(
     env_remove.sort();
     env_remove.dedup();
 
+    let writable = job
+        .places
+        .as_ref()
+        .filter(|_| definition.permissions == Permissions::WorkspaceWrite)
+        .map(|places| qarig_platform::paths::plain(&places.out));
     let mut args = Vec::new();
     let mut mcp_env = BTreeMap::new();
     for (name, server) in &definition.mcp {
@@ -440,6 +448,7 @@ pub(crate) fn build_plan(
     args.extend(job_isolation_args(
         job.telemetry.as_ref(),
         definition.user_plugins,
+        writable.as_deref(),
     ));
     // Codex's commands get the job id and the attempt marker whatever the user's
     // `shell_environment_policy` keeps (`inherit = "core"`, `include_only`): the node
@@ -494,6 +503,7 @@ pub(crate) fn build_plan(
         effective_config_sha256: user.effective_digest.map(|d| d.to_hex()),
         fork: job.fork.as_ref().map(|f| f.session.session_id.to_string()),
         fork_usage: job.fork.as_ref().and_then(|f| f.usage),
+        writable,
     };
     let plan = LaunchPlan {
         runtime: RuntimeId::Codex,
@@ -587,14 +597,19 @@ fn job_server_args(
 /// that writes only the working directory, without network access, whatever the
 /// user's or a project's `sandbox_workspace_write` says.
 pub(crate) fn isolation_args() -> Vec<String> {
-    job_isolation_args(None, false)
+    job_isolation_args(None, false, None)
 }
 
 /// [`isolation_args`] for a job: with a telemetry endpoint, the log and metric exporters
 /// send OTLP/HTTP protobuf to it and prompts are not logged; traces stay off. With
 /// `user_plugins`, plugins and computer use are on, and which plugins load is the user's
-/// configuration; ChatGPT apps, which include payments, are off in every case.
-fn job_isolation_args(telemetry: Option<&TelemetryEndpoint>, user_plugins: bool) -> Vec<String> {
+/// configuration; ChatGPT apps, which include payments, are off in every case. `writable` is the
+/// one directory a `workspace-write` sandbox writes besides the working directory.
+fn job_isolation_args(
+    telemetry: Option<&TelemetryEndpoint>,
+    user_plugins: bool,
+    writable: Option<&Path>,
+) -> Vec<String> {
     let exporter = |signal: &str| match telemetry {
         Some(endpoint) => format!(
             "{{otlp-http={{endpoint={},protocol=\"binary\"}}}}",
@@ -621,11 +636,15 @@ fn job_isolation_args(telemetry: Option<&TelemetryEndpoint>, user_plugins: bool)
     if telemetry.is_some() {
         push(&mut args, "otel.log_user_prompt", "false".to_owned());
     }
+    let writable = writable.map(|dir| dir.to_string_lossy().into_owned());
     for (key, value) in [
-        ("sandbox_workspace_write.writable_roots", "[]"),
-        ("sandbox_workspace_write.network_access", "false"),
+        (
+            "sandbox_workspace_write.writable_roots",
+            toml_array(writable.iter().map(String::as_str)),
+        ),
+        ("sandbox_workspace_write.network_access", "false".to_owned()),
     ] {
-        push(&mut args, key, value.to_owned());
+        push(&mut args, key, value);
     }
     args
 }
@@ -777,6 +796,8 @@ mod tests {
             timeout: None,
             marker: AttemptMarker::new("node-1", 57),
             fork: None,
+            places: None,
+            names_places: false,
         }
     }
 
@@ -1312,5 +1333,41 @@ mod tests {
             Err(RuntimeError::InvalidPlan(m)) if m.contains("not a regular file")
         ));
         assert!(UserConfig::read(&[dir.path().join("missing.toml")]).is_ok());
+    }
+
+    /// The one directory outside the working directory that a `workspace-write` job may write is
+    /// its own; the check of the sandbox knows it.
+    #[test]
+    fn a_job_that_may_write_may_write_its_own_directory() {
+        let dir = JobDir::new("/jobs/12-1-57");
+        for (permissions, roots) in [
+            (Permissions::ReadOnly, "[]"),
+            (Permissions::WorkspaceWrite, "[\"/s/out/12\"]"),
+            (Permissions::FullAccess, "[]"),
+        ] {
+            let mut definition = definition();
+            definition.permissions = permissions;
+            let mut job = job(definition);
+            job.places = Some(crate::job::Places {
+                files: "/s/files".into(),
+                out: "/s/out/12".into(),
+                outs: Default::default(),
+                temp: "/t".into(),
+                root: "/s".into(),
+            });
+            let user = UserConfig::default();
+            let plan = build_plan(&job, &dir, Path::new("codex"), None, &user, &[])
+                .unwrap_or_else(|e| panic!("{e}"));
+            let expected = format!("sandbox_workspace_write.writable_roots={roots}");
+            assert!(
+                plan.args.contains(&expected),
+                "{permissions:?}: {:?}",
+                plan.args
+            );
+            let session = SessionPlan::from_plan(&plan).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(session.writable.is_some(), roots != "[]");
+            let env = r#"shell_environment_policy.set.QARIG_OUT="/s/out/12""#;
+            assert!(plan.args.iter().any(|arg| arg == env));
+        }
     }
 }

@@ -9,11 +9,13 @@ use qarig_protocol::api::ErrorDetail;
 use qarig_protocol::api::{
     AgentView, AttentionView, ContinueRequest, DispatchRequest, DispatchResponse,
     JobActionResponse, JobList, JobReport, JobView, ListJobsQuery, ListTasksQuery,
-    MAX_WAIT_TIMEOUT_S, MessageView, NodeView, ReviewCheckRequest, RunRequest, SendMessageRequest,
-    SetupRequest, StepList, StepsQuery, StopRequest, TaskList, TaskReport, WaitMode, WaitRequest,
-    WaitResponse,
+    MAX_WAIT_TIMEOUT_S, MessageView, NodeView, ReviewCheckRequest, RunRequest, SavedState,
+    SendMessageRequest, SetupRequest, StepList, StepsQuery, StopRequest, TaskList, TaskReport,
+    WaitMode, WaitRequest, WaitResponse,
 };
-use qarig_protocol::domain::{MessageState, Requirements, SetupStep, Verdict, WorkspaceSpec};
+use qarig_protocol::domain::{
+    JobState, MessageState, Requirements, SetupStep, Verdict, WorkspaceSpec,
+};
 use qarig_protocol::ids::{JobId, TaskId};
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -29,6 +31,7 @@ use crate::failure::Failure;
 use crate::identity::Environment;
 use crate::output::{self, Output};
 use crate::reports;
+use crate::saved;
 use crate::upload::{self, Code};
 
 /// The longest pause between retries of a wait after the hub went away.
@@ -354,14 +357,40 @@ pub async fn report(client: &ApiClient, args: ReportArgs, out: Output) -> Result
             jobs: vec![job],
         }
     };
+    let command = report
+        .jobs
+        .first()
+        .filter(|job| !of_task && job.checks.is_empty() && !job.saved.is_empty());
     let Some(dir) = args.out else {
         return print(out, value, |_: Value| {
+            if let Some(job) = command {
+                return reports::saved_text(job);
+            }
             if report.jobs.iter().all(|job| job.checks.is_empty()) {
-                return "no checks\n".to_owned();
+                let left = report.jobs.iter().map(reports::left_text);
+                return "no checks\n".to_owned() + &left.collect::<String>();
             }
             report.jobs.iter().map(reports::text).collect()
         });
     };
+    if let Some(job) = command {
+        let files = if job.state == JobState::Finished {
+            saved::arrived(client, job.job, None).await?
+        } else {
+            job.saved.clone()
+        };
+        let places = saved::fetch(client, &files, &dir, u64::MAX).await?;
+        if out.json {
+            let mut value = json!({ "saved": files });
+            saved::add_places(&mut value, &places);
+            out.print_json(&value);
+        } else {
+            let (here, missing) = saved::lines(&files, &places);
+            print!("{here}");
+            eprint!("{missing}");
+        }
+        return Ok(0);
+    }
     let checks = report.jobs.iter().flat_map(|job| &job.checks);
     let (fetched, missing) =
         reports::fetch(client, checks, &dir.join("evidence"), u64::MAX).await?;
@@ -536,21 +565,19 @@ pub async fn run(
     let workspace = match (args.repo, args.workspace) {
         (Some(repo), _) => {
             let own = args.git_ref.is_none();
-            WorkspaceSpec::of_repo(repo, args.git_ref, own)
-                .ok_or_else(|| Failure::invalid(Some("ref"), "--ref cannot be used here"))?
+            let spec = WorkspaceSpec::of_repo(repo, args.git_ref, own);
+            Some(spec.ok_or_else(|| Failure::invalid(Some("ref"), "--ref cannot be used here"))?)
         }
-        (None, Some(path)) => WorkspaceSpec::Directory { path },
-        (None, None) => {
-            return Err(Failure::invalid(
-                Some("workspace"),
-                "give --workspace or --repo",
-            ));
-        }
+        (None, Some(path)) => Some(WorkspaceSpec::Directory { path }),
+        (None, None) => None,
     };
     let request = RunRequest {
         command: args.command,
         node: args.node,
         workspace,
+        in_job: args.in_job,
+        files: upload::files(client, &args.files).await?,
+        save: args.save,
         title: args.title,
         task: args.task,
         resources: args.resources,
@@ -567,15 +594,24 @@ pub async fn run(
         });
     }
     let job = decode::<DispatchResponse>(value)?.job;
-    let view = loop {
+    let mut view = loop {
         if let Some(view) = ended(client, job, MAX_WAIT_TIMEOUT_S).await? {
             break view;
         }
     };
     let finished: JobView = decode(view.clone())?;
     if out.json {
+        if let Some(dir) = &args.out {
+            let files = saved::arrived(client, job, None).await?;
+            let places = saved::fetch(client, &files, dir, u64::MAX).await?;
+            view["saved"] =
+                serde_json::to_value(&files).map_err(|e| Failure::internal(e.to_string()))?;
+            saved::add_places(&mut view, &places);
+        }
         out.print_json(&view);
-    } else if let Some(message) = &finished.untrusted.final_message {
+        return Ok(command_exit_code(&finished));
+    }
+    if let Some(message) = &finished.untrusted.final_message {
         println!("{message}");
     } else {
         println!("{}", output::job_line(&finished));
@@ -583,7 +619,34 @@ pub async fn run(
             println!("  {error}");
         }
     }
+    if let Some(dir) = &args.out {
+        fetch_saved(client, job, dir).await;
+    } else if !finished.saved.is_empty() {
+        println!("files: qarig report {} --out DIR", job.get());
+    }
     Ok(command_exit_code(&finished))
+}
+
+/// Fetches what a command sent back and says where it is. Whether that worked does not change how
+/// the command ended.
+async fn fetch_saved(client: &ApiClient, job: JobId, dir: &std::path::Path) {
+    let fetched = async {
+        let files = saved::arrived(client, job, None).await?;
+        let places = saved::fetch(client, &files, dir, u64::MAX).await?;
+        let late = files.iter().any(|file| file.state == SavedState::Pending);
+        Ok::<_, Failure>((saved::lines(&files, &places), late))
+    };
+    let later = format!("fetch them with: qarig report {} --out DIR", job.get());
+    match fetched.await {
+        Ok(((here, missing), late)) => {
+            print!("{here}");
+            eprint!("{missing}");
+            if late {
+                eprintln!("{later}");
+            }
+        }
+        Err(e) => eprintln!("the files were not fetched: {}\n{later}", e.error.message),
+    }
 }
 
 /// Waits at most `timeout_s` for a job's end: its view, if it ended.

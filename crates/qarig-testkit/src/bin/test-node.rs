@@ -84,7 +84,7 @@ async fn run(
         Err(_) => node_config(&workspace),
     };
     let mut options = NodeOptions::new(
-        node_dir,
+        &node_dir,
         hub_url,
         token,
         config,
@@ -92,6 +92,7 @@ async fn run(
     );
     // Not of the machine the test runs on.
     options.screen_lock = qarig_node::ScreenLock::new(|| Some(false));
+    options.temp_dir = node_dir;
     options.hubs_own = true;
     if let Ok(ms) = std::env::var("TEST_NODE_CLEANUP_MS") {
         options.cleanup_interval = std::time::Duration::from_millis(ms.parse()?);

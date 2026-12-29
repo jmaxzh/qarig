@@ -80,7 +80,7 @@ pub use info::{BillingMode, LoginState, QuotaSnapshot, RuntimeInfo};
 pub use io::{
     EventSink, SessionDetails, SessionEvent, SessionExit, SessionIo, StepDraft, TurnEnd, TurnStatus,
 };
-pub use job::{Fork, JobDir, JobSpec, TelemetryEndpoint};
+pub use job::{FILES_ENV_VAR, Fork, JobDir, JobSpec, OUT_ENV_VAR, Places, TelemetryEndpoint};
 pub use plan::{EnvValue, LaunchPlan, PlannedCopy, PlannedFile, SecretSource};
 pub use qarig_protocol::domain::RuntimeId;
 pub use redact::Redactor;

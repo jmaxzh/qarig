@@ -234,15 +234,21 @@ async fn code_that_is_not_pushed_is_tested_and_tested_again() -> TestResult {
     assert_eq!(read("neu ä.txt").as_deref(), Some("new\n"));
     assert_eq!(read("gone.txt"), None);
     assert!(!dir.join("out").exists());
-    let files = dir.join(".qarig").join("files");
+    // Next to the worktree, not in it.
+    let trees = dir.parent().ok_or("no parent")?;
+    let series = format!("j-{}-", first["id"]);
+    let files = std::fs::read_dir(trees)?
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with(&series))
+        .ok_or("no directory")?
+        .path()
+        .join("files");
+    let script = || std::fs::read_to_string(files.join("scripts").join("sub").join("run.sh")).ok();
     assert_eq!(
         std::fs::read(files.join("setup ü.bin"))?,
         std::fs::read(&setup)?
     );
-    assert_eq!(
-        read(".qarig/files/scripts/sub/run.sh").as_deref(),
-        Some("echo 1\n")
-    );
+    assert_eq!(script().as_deref(), Some("echo 1\n"));
     assert_eq!(f.git(&dir, &["status", "--porcelain"])?, "");
     assert_eq!(
         first["local"],
@@ -297,10 +303,7 @@ async fn code_that_is_not_pushed_is_tested_and_tested_again() -> TestResult {
     assert_eq!(second["verdict"], "passed", "{second}");
     assert_eq!(second["workingDirectory"], first["workingDirectory"]);
     assert_eq!(read("a.txt").as_deref(), Some("fixed\n"));
-    assert_eq!(
-        read(".qarig/files/scripts/sub/run.sh").as_deref(),
-        Some("echo 2\n")
-    );
+    assert_eq!(script().as_deref(), Some("echo 2\n"));
     assert!(files.join("setup ü.bin").is_file());
 
     // Going on without new code: still that version, and said so.

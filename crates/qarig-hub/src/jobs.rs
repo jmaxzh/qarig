@@ -27,6 +27,7 @@ use crate::blobs;
 use crate::core::{Core, Effects, Fail};
 use crate::files;
 use crate::reports;
+use crate::saved;
 use crate::sched::{self, Needs, NodeCaps};
 use crate::setup::{self, Since};
 use crate::store::{self, Continues, Ending};
@@ -180,6 +181,7 @@ pub(crate) fn dispatch(core: &Core, request: DispatchRequest) -> Result<Dispatch
     );
     needs.checks = !request.checks.is_empty();
     needs.files = request.local.is_some() || !request.files.is_empty();
+    needs.series = sched::needs_series(&request.workspace, !request.files.is_empty(), false);
     needs.model_listed = request.model.is_some();
     needs.effort_listed = request.effort.is_some();
     needs.setup = before.is_some();
@@ -204,6 +206,7 @@ pub(crate) fn dispatch(core: &Core, request: DispatchRequest) -> Result<Dispatch
             continues: None,
             local: request.local.as_ref(),
             files: &request.files,
+            save: &[],
             before: before.as_ref(),
         },
     )
@@ -242,10 +245,31 @@ pub(crate) fn run(core: &Core, request: &RunRequest) -> Result<Dispatched, Fail>
     if request.timeout_s == Some(0) {
         return refuse("timeoutS", "timeoutS must be at least 1");
     }
+    saved::check(&request.save)?;
+    let place = match (&request.in_job, &request.node, &request.workspace) {
+        (None, Some(node), Some(workspace)) => RunPlace {
+            node: node.to_string(),
+            workspace: workspace.clone(),
+            task: None,
+            continues: None,
+        },
+        (Some(job), None, None) => core.read(|conn| run_in(conn, job.get()))?,
+        (Some(_), ..) => {
+            return refuse(
+                "in",
+                "with `in` the command runs where that job ran, as it is there: leave out `node`, \
+                 `workspace` and `ref`. To test another version, start without `in`",
+            );
+        }
+        (None, None, _) => return refuse("node", "name the node that runs it, or a job with `in`"),
+        (None, _, None) => {
+            return refuse("workspace", "say where it runs, or name a job with `in`");
+        }
+    };
     if let WorkspaceSpec::GitWorktree {
         git_ref: Some(git_ref),
         ..
-    } = &request.workspace
+    } = &place.workspace
         && (git_ref.is_empty() || git_ref.len() > MAX_REF_BYTES)
     {
         return Err(Fail::invalid(
@@ -253,16 +277,24 @@ pub(crate) fn run(core: &Core, request: &RunRequest) -> Result<Dispatched, Fail>
             format!("`ref` must have 1 to {MAX_REF_BYTES} bytes"),
         ));
     }
+    files::check(&place.workspace, None, None, &request.files)?;
     let snapshot = command_snapshot()?;
     let requires = Requirements {
         resources: request.resources.clone(),
         ..Requirements::default()
     };
-    let needs = Needs::new(
+    let mut needs = Needs::new(
         &snapshot.definition,
         requires.clone(),
-        &request.workspace,
-        Some(request.node.as_str()),
+        &place.workspace,
+        Some(&place.node),
+    );
+    needs.files = !request.files.is_empty();
+    needs.continues = place.continues.is_some();
+    needs.series = sched::needs_series(
+        &place.workspace,
+        needs.files,
+        needs.continues || !request.save.is_empty(),
     );
     let title = request
         .title
@@ -276,22 +308,81 @@ pub(crate) fn run(core: &Core, request: &RunRequest) -> Result<Dispatched, Fail>
             contents: &[],
             prompt: &serde_json::to_string(&request.command)?,
             title: Some(&title),
-            task: request.task.as_ref(),
+            task: request.task.as_ref().or(place.task.as_ref()),
             task_title: None,
             dispatcher: &request.dispatcher,
-            workspace: &request.workspace,
+            workspace: &place.workspace,
             requires: &requires,
             timeout_s: request.timeout_s.or(core.config.hub.default_timeout_s),
             checks: &[],
             needs,
             client_request_id: request.client_request_id.as_ref(),
             hash: &hash,
-            continues: None,
+            continues: place.continues,
             local: None,
-            files: &[],
+            files: &request.files,
+            save: &request.save,
             before: None,
         },
     )
+}
+
+/// Where a command runs.
+struct RunPlace {
+    node: String,
+    workspace: WorkspaceSpec,
+    /// The task it joins when it names none.
+    task: Option<TaskId>,
+    continues: Option<Continues>,
+}
+
+/// The place of a command that goes on from an earlier job, of whatever kind and however it
+/// ended: only the directories are taken over, no agent's session.
+fn run_in(conn: &Connection, job: u64) -> Result<RunPlace, Fail> {
+    let earlier = store::job(conn, job)?.ok_or_else(|| Fail::not_found("job", job))?;
+    let conflict = |why: String| {
+        Fail::api(
+            ErrorDetail::Conflict {
+                job: Some(JobId::new(job)),
+            },
+            why,
+        )
+    };
+    if earlier.state != JobState::Finished {
+        return Err(conflict(format!(
+            "job {job} has not ended: wait for it, then go on in its directory"
+        )));
+    }
+    let started: Option<bool> = conn
+        .query_row(
+            "SELECT node_started_at_ms IS NOT NULL FROM attempts WHERE job = ?1 AND attempt = ?2",
+            params![i64_of(job), earlier.attempts],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let attempt = store::attempt(conn, job, earlier.attempts)?.filter(|_| started == Some(true));
+    let Some(attempt) = attempt else {
+        return Err(conflict(match earlier.setup {
+            Some(setup) => {
+                format!("the agent of job {job} never started: go on from its setup, job {setup}")
+            }
+            None => format!("job {job} never started, so it has no directory to go on in"),
+        }));
+    };
+    let workspace = earlier
+        .workspace()
+        .ok_or_else(|| Fail::Other(format!("job {job} has a malformed workspace")))?;
+    Ok(RunPlace {
+        node: attempt.node,
+        workspace,
+        task: Some(TaskId::new(earlier.task)),
+        continues: Some(Continues {
+            job,
+            attempt: attempt.attempt,
+            new_session: true,
+            git_ref: None,
+        }),
+    })
 }
 
 /// The agent name of commands.
@@ -364,6 +455,8 @@ struct NewJob<'a> {
     local: Option<&'a LocalCode>,
     /// The files that go along with it.
     files: &'a [JobFile],
+    /// What a command is to send back.
+    save: &'a [String],
     /// What has to be done in its directory first.
     before: Option<&'a Before>,
 }
@@ -418,6 +511,7 @@ fn create(core: &Core, new: &NewJob<'_>) -> Result<Dispatched, Fail> {
         continues: made.continues.clone(),
         local: made.local.as_ref(),
         files: &made.files,
+        save: &[],
         before: None,
     });
     if let Some(setup) = &setup {
@@ -564,11 +658,19 @@ fn insert(
     let title = new
         .title
         .map_or_else(|| default_title(new.prompt), str::to_owned);
+    // Its setup goes on from the same job as it does.
+    let series = match setup.or(new.continues.as_ref().map(|from| from.job)) {
+        Some(earlier) => store::job(tx, earlier)?.map_or(job_id, |job| job.series),
+        None => job_id,
+    };
+    let save = (!new.save.is_empty())
+        .then(|| serde_json::to_string(new.save))
+        .transpose()?;
     tx.execute(
         "INSERT INTO jobs (id, task, title, agent, agent_def, runtime, model, prompt, workspace_json, requires_json,
                            timeout_s, dispatcher_kind, dispatcher_session, dispatcher_turn, state, queued_at_ms, target_node, job_key,
-                           continues_job, continues_attempt, continues_new_session, continues_ref, setup_job)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 'queued', ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+                           continues_job, continues_attempt, continues_new_session, continues_ref, setup_job, series, save_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 'queued', ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
         params![
             i64_of(job_id),
             task.as_str(),
@@ -591,7 +693,9 @@ fn insert(
             new.continues.as_ref().map(|c| c.attempt),
             new.continues.as_ref().map(|c| c.new_session),
             new.continues.as_ref().and_then(|c| c.git_ref.clone()),
-            setup.map(i64_of)
+            setup.map(i64_of),
+            i64_of(series),
+            save
         ],
     )?;
     reports::store_specs(tx, job_id, new.checks)?;
@@ -716,7 +820,9 @@ pub(crate) fn continue_job(
             Some(id) => conflict(&format!(
                 "the job is the setup of job {id}: continue that one"
             )),
-            None => conflict("a command has nothing to go on from: run it again"),
+            None => conflict(
+                "a command has no agent to go on: run the next one in its directory with `in`",
+            ),
         });
     }
     // A setup of its own; that of a job before it only says what the directory was made ready for.
@@ -976,6 +1082,7 @@ pub(crate) fn continue_job(
     needs.checks = !checks.is_empty();
     needs.continues = true;
     needs.files = local.is_some() || !files.is_empty();
+    needs.series = sched::needs_series(&workspace, !files.is_empty(), false);
     needs.model_listed = request.model.is_some();
     needs.effort_listed = request.effort.is_some();
     needs.setup = before.is_some();
@@ -1006,6 +1113,7 @@ pub(crate) fn continue_job(
             }),
             local: local.as_ref(),
             files: &files,
+            save: &[],
             before: before.as_ref(),
         },
     )
@@ -1103,6 +1211,8 @@ fn check_frame_size(core: &Core, new: &NewJob<'_>) -> Result<(), Fail> {
                 git_ref: None,
             })
         }),
+        places: true,
+        save: new.save.to_vec(),
     });
     match encode_frame(&frame) {
         Ok(_) => Ok(()),

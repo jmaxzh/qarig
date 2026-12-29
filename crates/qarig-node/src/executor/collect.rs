@@ -182,14 +182,15 @@ impl Executor {
         again: bool,
     ) -> FileState {
         let _alone = self.uploading_evidence.lock().await;
-        type Row = (String, String, Option<String>);
+        type Row = (String, String, Option<String>, bool);
         let rows = self.ctx.store.with_conn(|conn| {
             conn.prepare(
-                "SELECT sha256, name, media_type FROM evidence
-                  WHERE lease_epoch = ?1 AND (uploaded = 0 OR ?2) ORDER BY name, sha256",
+                "SELECT sha256, name, media_type, saved FROM evidence
+                  WHERE lease_epoch = ?1 AND (uploaded = 0 OR (?2 AND saved = 0))
+                  ORDER BY name, sha256",
             )?
             .query_map(params![epoch_i64(ids.epoch), again], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             })?
             .collect::<Result<Vec<Row>, _>>()
         });
@@ -201,7 +202,8 @@ impl Executor {
             }
         };
         let mut state = FileState::Uploaded;
-        for (sha256, name, media_type) in rows {
+        let mut done = Vec::new();
+        for (sha256, name, media_type, saved) in rows {
             let copy = dir
                 .path()
                 .join(crate::report::EVIDENCE_DIR_NAME)
@@ -228,6 +230,14 @@ impl Executor {
             });
             if let Err(e) = noted {
                 tracing::error!(error = %e, "cannot record that evidence was uploaded");
+            } else if saved {
+                done.push(copy);
+            }
+        }
+        // The original is where the command made it. Not while another name still needs the copy.
+        if state == FileState::Uploaded {
+            for copy in done {
+                let _ = std::fs::remove_file(copy);
             }
         }
         let any: Result<bool, _> = self.ctx.store.with_conn(|conn| {

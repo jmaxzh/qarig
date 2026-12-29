@@ -478,7 +478,7 @@ async fn an_agent_without_the_tools_is_an_infrastructure_error() -> TestResult {
     cluster.shutdown().await
 }
 
-/// A job may only show what it could read anyway.
+/// A job may only show what it could read anyway, and what it made in the place it was given.
 #[tokio::test]
 async fn evidence_from_elsewhere_needs_full_access() -> TestResult {
     let mut config = hub_config()?;
@@ -496,12 +496,22 @@ async fn evidence_from_elsewhere_needs_full_access() -> TestResult {
             json!({ "evidence": [{ "path": path, "description": "x" }] }),
         )
     };
+    let trees = cluster.node_data_dir().join("worktrees");
+    let own = trees.join("j-1-1").join("out").join("1").join("shot.txt");
+    // What somebody else left in the same root.
+    std::fs::create_dir_all(trees.join("other"))?;
+    let other = trees.join("other").join("x.txt");
+    std::fs::write(&other, "x")?;
     write_fake_codex_script(
         &cluster.codex_home(),
-        json!([[show(&outside), show(&secret), passed("A1"), { "final": "done" }]]),
+        json!([[
+            show(&outside), show(&secret), show(&other), { "write": own, "text": "seen" }, show(&own),
+            { "final": "done" }
+        ]]),
     )?;
     let job = dispatch(&cluster, TEST_AGENT, checks(&["A1"])).await?;
-    cluster.api()?.finished(job).await?;
+    let view = cluster.api()?.finished(job).await?;
+    assert_eq!(view["verdict"], "passed", "{view}");
     let answers = answers(&cluster);
     let text = |n: usize| {
         answers[n]["content"][0]["text"]
@@ -515,6 +525,16 @@ async fn evidence_from_elsewhere_needs_full_access() -> TestResult {
         text(0)
     );
     assert!(text(1).contains("configuration"), "{}", text(1));
+    assert!(
+        text(2).contains("must lie in the working directory"),
+        "{}",
+        text(2)
+    );
+    let report = complete_report(&cluster, job).await?;
+    assert_eq!(
+        report["checks"][0]["evidence"][0]["name"], "shot.txt",
+        "{report}"
+    );
     cluster.shutdown().await
 }
 

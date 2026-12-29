@@ -31,12 +31,13 @@ A decision is changed by adding a new ADR that supersedes the old one, never by 
 | [0024](0024-m1b-hub-hardening.md) | M1b hub hardening: adoption preconditions, pausing every node, a proof for API clients | Amended by 0025 |
 | [0025](0025-m2-multiple-machines.md) | M2: several machines — installing nodes, tunnels, repositories, quotas, restores, cleaning up | Amended by 0029, 0032 |
 | [0026](0026-qarig-real-device-acceptance.md) | The project is called qarig and is made for acceptance on real machines | Accepted |
-| [0027](0027-checks-and-evidence.md) | Checks: results one by one, evidence on the hub, a verdict that follows from them | Amended by 0031 |
+| [0027](0027-checks-and-evidence.md) | Checks: results one by one, evidence on the hub, a verdict that follows from them | Amended by 0031, 0036 |
 | [0028](0028-questions-messages-and-continuing.md) | Questions, messages and continuing: an acceptance run is a conversation | Accepted |
-| [0029](0029-local-code-and-files.md) | Code that is not pushed, and files: what is tested is always a commit | Accepted |
+| [0029](0029-local-code-and-files.md) | Code that is not pushed, and files: what is tested is always a commit | Amended by 0036 |
 | [0030](0030-review-findings.md) | Review findings: what a tested commit may run, and what a full disk or a sleeping hub may cost | Accepted |
 | [0031](0031-models-and-fewer-calls.md) | The newest suitable model, chosen when a job starts; fewer calls around a job | Accepted |
 | [0032](0032-waiting-for-a-person.md) | What only a person can do: the job waits, says so once and starts by itself | Accepted |
-| [0033](0033-commands-without-an-agent.md) | Commands without an agent: a job that is only a program | Accepted |
+| [0033](0033-commands-without-an-agent.md) | Commands without an agent: a job that is only a program | Amended by 0035, 0036 |
 | [0034](0034-tray.md) | A tray program: the board one click away, and what needs a person said once | Accepted |
 | [0035](0035-setup-before-the-agent.md) | A setup before the agent: a job can wait for another one | Accepted |
+| [0036](0036-a-directory-for-a-series-of-jobs.md) | A directory for a series of jobs, files in and out of it, and evidence for a year | Accepted |

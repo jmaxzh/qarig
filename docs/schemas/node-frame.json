@@ -359,6 +359,33 @@
         }
       ]
     },
+    "BlobRef": {
+      "description": "A reference to a blob.",
+      "type": "object",
+      "properties": {
+        "mediaType": {
+          "description": "The media type, if known (for example `application/x-ndjson`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sha256": {
+          "description": "SHA-256 of the content.",
+          "$ref": "#/$defs/Sha256Digest"
+        },
+        "size": {
+          "description": "Size in bytes.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "sha256",
+        "size"
+      ]
+    },
     "BootId": {
       "description": "The operating system's boot identifier on a node. Changes on every reboot; process\nidentities are only comparable within one boot.",
       "type": "string"
@@ -1447,6 +1474,34 @@
           "required": [
             "kind"
           ]
+        },
+        {
+          "description": "The files a command's job was to send back (protocol 1.10).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "saved_files"
+            }
+          },
+          "$ref": "#/$defs/SavedFilesEvent",
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "What a series of jobs has left on the node (protocol 1.10).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "series_directory"
+            }
+          },
+          "$ref": "#/$defs/SeriesDirectoryEvent",
+          "required": [
+            "kind"
+          ]
         }
       ]
     },
@@ -1618,7 +1673,9 @@
                   "check_result",
                   "question",
                   "question_answered",
-                  "message_result"
+                  "message_result",
+                  "saved_files",
+                  "series_directory"
                 ]
               }
             }
@@ -1736,6 +1793,11 @@
           "items": {
             "$ref": "#/$defs/RuntimeInfo"
           }
+        },
+        "series": {
+          "description": "Whether every series of jobs gets a directory of its own (protocol 1.10): files go along\ninto any workspace, and commands send files back and go on from earlier jobs\n(`StartJob.places`, `StartJob.save`).",
+          "type": "boolean",
+          "default": false
         },
         "setup": {
           "description": "Whether the node runs the steps of a setup and starts agents in the directory they made\nready (`StartJob.setup`, protocol 1.9). It takes `commands` as well.",
@@ -2875,11 +2937,117 @@
         "warnings"
       ]
     },
+    "SavedFile": {
+      "description": "A file a command's job sends back, or why there is none.",
+      "type": "object",
+      "properties": {
+        "asked": {
+          "description": "Which entry of `StartJob.save` it belongs to, from 0.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "blob": {
+          "description": "The content.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BlobRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "path": {
+          "description": "Where it goes below the directory they are written to: names separated by `/` (at most\n[`super::limits::MAX_SAVED_PATH_BYTES`]) that mean the same file\non every platform.",
+          "type": "string"
+        },
+        "problem": {
+          "description": "Why there is none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "asked",
+        "path"
+      ]
+    },
+    "SavedFilesEvent": {
+      "description": "The files a command's job was to send back (`StartJob.save`), sent once after its\n`job_finished`. The node has a copy of each and uploads it as a `file` artifact.",
+      "type": "object",
+      "properties": {
+        "attempt": {
+          "description": "The attempt.",
+          "$ref": "#/$defs/AttemptNo"
+        },
+        "files": {
+          "description": "One entry per file, in the order asked for, at most [`super::limits::MAX_SAVED_FILES`];\none without `blob` for each path nothing could be taken from.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SavedFile"
+          }
+        },
+        "job": {
+          "description": "The job.",
+          "$ref": "#/$defs/JobId"
+        },
+        "leaseEpoch": {
+          "description": "The lease epoch of the attempt.",
+          "$ref": "#/$defs/LeaseEpoch"
+        }
+      },
+      "required": [
+        "job",
+        "attempt",
+        "leaseEpoch",
+        "files"
+      ]
+    },
     "Seq": {
       "description": "The sequence number of an event in a node's event stream. Assigned by the node when\nthe event is committed to its outbox; strictly increasing within a stream, starting\nat 1, never reused.",
       "type": "integer",
       "format": "uint64",
       "minimum": 0
+    },
+    "SeriesDirectoryEvent": {
+      "description": "What a series of jobs, each going on where the one before stopped, has left in its directory\non the node. Sent when an attempt has ended.",
+      "type": "object",
+      "properties": {
+        "attempt": {
+          "description": "The attempt.",
+          "$ref": "#/$defs/AttemptNo"
+        },
+        "bytes": {
+          "description": "The bytes in it and in the series' temporary directory; 0 when nothing is left.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "job": {
+          "description": "The job.",
+          "$ref": "#/$defs/JobId"
+        },
+        "leaseEpoch": {
+          "description": "The lease epoch of the attempt.",
+          "$ref": "#/$defs/LeaseEpoch"
+        },
+        "path": {
+          "description": "The directory (at most [`super::limits::MAX_PATH_BYTES`]).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "job",
+        "attempt",
+        "leaseEpoch",
+        "path",
+        "bytes"
+      ]
     },
     "SessionId": {
       "description": "An agent session: a Codex thread id, a Claude Code session id or an ACP session id.\nAlso used for the dispatching orchestrator's session.",

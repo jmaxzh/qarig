@@ -1043,6 +1043,10 @@
           "description": "The lease epoch of this assignment.",
           "$ref": "#/$defs/LeaseEpoch"
         },
+        "places": {
+          "description": "Whether the command, or the steps, name the job's places (protocol 1.10): `{files}` is the\ndirectory with the files that came along, `{out}` the one for what the job makes, and\n`{out:N}` that of job N of the same series. The node puts the paths there.",
+          "type": "boolean"
+        },
         "prompt": {
           "description": "The prompt, passed to the agent on stdin (at most\n[`super::limits::MAX_PROMPT_BYTES`]).",
           "type": "string"
@@ -1061,6 +1065,13 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/ResourceName"
+          }
+        },
+        "save": {
+          "description": "Files and directories to send back once the command ended, however it ended (protocol\n1.10): paths on the node, which may begin with a place. Answered with `saved_files`.",
+          "type": "array",
+          "items": {
+            "type": "string"
           }
         },
         "setup": {

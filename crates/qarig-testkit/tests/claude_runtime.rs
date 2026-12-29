@@ -102,6 +102,8 @@ impl Attempt {
             timeout: None,
             marker: AttemptMarker::new(&test_instance(&dir), lease_epoch.get()),
             fork: None,
+            places: None,
+            names_places: false,
         };
         let job_dir = JobDir::for_attempt(
             &dir.path().join("data"),

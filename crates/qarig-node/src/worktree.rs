@@ -59,15 +59,22 @@ fn claim_root(store: &Store, root: &Path) -> Result<(), Rejection> {
     if marker.is_file() {
         return Ok(());
     }
+    let recorded = store.with_conn(|conn| {
+        conn.prepare(
+            "SELECT path FROM worktrees UNION ALL SELECT path FROM series WHERE emptied = 0",
+        )?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()
+    });
     let recorded =
-        all(store).map_err(|e| temporary(format!("the recorded worktrees cannot be read: {e}")))?;
+        recorded.map_err(|e| temporary(format!("the recorded worktrees cannot be read: {e}")))?;
     let used = recorded
         .iter()
-        .filter_map(|worktree| worktree.path.parent())
+        .filter_map(|path| Path::new(path).parent())
         .any(|parent| paths::is_within(parent, root) && paths::is_within(root, parent));
     if used {
         return Err(temporary(format!(
-            "worktrees are recorded in `{}`, but its file `{ROOT_MARKER}` is missing: the disk may \
+            "worktrees or files of jobs are recorded in `{}`, but its file `{ROOT_MARKER}` is missing: the disk may \
              not be mounted. If they are really gone, create an empty file of that name there",
             root.display()
         )));
@@ -83,6 +90,23 @@ fn claim_root(store: &Store, root: &Path) -> Result<(), Rejection> {
             format!("`{}` cannot be written: {e}", marker.display()),
         )
     })
+}
+
+/// The worktree root, resolved: made and marked when it is used for the first time.
+pub(crate) fn ready_root(ctx: &Context) -> Result<PathBuf, Rejection> {
+    let root = &ctx.worktrees.root;
+    let lasting = |detail: String| Rejection::new(RejectReason::WorkspaceUnavailable, detail);
+    std::fs::create_dir_all(root).map_err(|e| {
+        lasting(format!(
+            "the worktree root `{}` cannot be created: {e}",
+            root.display()
+        ))
+    })?;
+    let resolved = paths::resolve(root)
+        .map_err(|e| lasting(format!("the worktree root `{}`: {e}", root.display())))?;
+    policy::check_worktree_place(&ctx.data_dir, &resolved.join("j"))?;
+    claim_root(&ctx.store, &paths::plain(&resolved))?;
+    Ok(resolved)
 }
 
 /// What the node needs to create, use and remove worktrees.
@@ -294,18 +318,9 @@ pub(crate) async fn create(
     let trees = &ctx.worktrees;
     let checkout = repos::registered(&ctx.config, repo)?;
     let lasting = |detail: String| Rejection::new(RejectReason::WorkspaceUnavailable, detail);
-    std::fs::create_dir_all(&trees.root).map_err(|e| {
-        lasting(format!(
-            "the worktree root `{}` cannot be created: {e}",
-            trees.root.display()
-        ))
-    })?;
-    let root = paths::resolve(&trees.root)
-        .map_err(|e| lasting(format!("the worktree root `{}`: {e}", trees.root.display())))?;
+    let root = ready_root(ctx)?;
     let dir_name = format!("{repo}-{}-{}", command.job.get(), command.lease_epoch.get());
     let resolved = root.join(&dir_name);
-    policy::check_worktree_place(&ctx.data_dir, &resolved)?;
-    claim_root(&ctx.store, &paths::plain(&root))?;
     let path = policy::working_dir_for_programs(&resolved).ok_or_else(|| {
         lasting(format!(
             "worktree `{}`: its path is too long or has no plain form; set a shorter `[node] \

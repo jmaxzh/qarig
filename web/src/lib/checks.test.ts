@@ -7,7 +7,7 @@ const check = (id: string, title: string, more: Partial<CheckView> = {}): CheckV
   review: null, evidence: [], detailsMissing: false, untrustedObservation: null, ...more,
 });
 const report = (job: number, checks: CheckView[], more: Partial<JobReport> = {}): JobReport => ({
-  job, task: 't', title: '', node: null, commit: null, local: null, state: 'finished', outcome: 'completed', checks,
+  job, task: 't', title: '', node: null, commit: null, local: null, state: 'finished', outcome: 'completed', checks, saved: [], series: null,
   counts: { total: 0, reported: 0, passed: 0, failed: 0, failedBefore: 0, blocked: 0, notTested: 0, verdict: null, revision: 0 },
   ...more,
 });
