@@ -34,6 +34,7 @@ mod quota;
 mod report;
 mod repos;
 pub mod secrets;
+mod series;
 mod store;
 #[cfg(test)]
 mod testgit;

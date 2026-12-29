@@ -214,6 +214,9 @@ pub enum RequirementKind {
     Commands,
     /// Steps before the agent starts (`setup`; no node runs a version that can).
     Setup,
+    /// Files in and out of any directory, and commands that go on from an earlier job (the node
+    /// runs a version that cannot).
+    Series,
     /// A kind this version does not know. Read only; the hub never produces it.
     #[serde(other)]
     Other,

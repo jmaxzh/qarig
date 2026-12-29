@@ -31,6 +31,7 @@ mod nodes;
 pub mod pack;
 mod quota;
 mod reports;
+mod saved;
 mod sched;
 mod setup;
 mod startup;

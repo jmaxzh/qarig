@@ -1,6 +1,6 @@
 # Data model
 
-> Schema version 9. The hub's SQLite database is a **public contract** ([ADR 0016](adr/0016-data-model.md),
+> Schema version 10. The hub's SQLite database is a **public contract** ([ADR 0016](adr/0016-data-model.md),
 > [architecture §9](architecture.md#9-data)): analysts query it directly with DuckDB, pandas or Polars, and
 > `qarig reprocess` (planned) rebuilds the derived tables from the raw archive. The schema is defined in
 > [`crates/qarig-hub/migrations/`](../crates/qarig-hub/migrations/); this document explains it.
@@ -36,7 +36,8 @@
   `continues_attempt`, `continues_new_session` and `continues_ref`: the attempt a job goes on from; schema 7
   (`0007_files.sql`) code and files of the dispatching machine: `client_uploads`, `job_files`, `jobs.local_json` and `blobs.from_client`;
   schema 8 (`0008_person_needed.sql`) the kind `person_needed` in `job_attention`; schema 9 (`0009_setup.sql`) `jobs.setup_job`: the
-  job that runs the steps before this one's agent starts.
+  job that runs the steps before this one's agent starts; schema 10 (`0010_series.sql`) `jobs.series` (the first job of those that share a directory; for
+  earlier jobs worked out from what they went on from), `jobs.save_json`, `attempts.series_path` and `series_bytes`, and `saved_files`.
 
 ## 2. Conventions
 
@@ -77,6 +78,7 @@
 | `job_questions` | question of an agent | `text` and `tried` are the agent's. Open while `closed_at_ms` is NULL; `outcome` `answered` or `unanswered`; `waited_ms` does not count towards the timeout ([ADR 0028](adr/0028-questions-messages-and-continuing.md)) |
 | `job_messages` | message to an agent | With `question` the answer to it. `state`: `sent`, `received`, `delivered`, `failed`, `unknown`. Sent once |
 | `job_attention` | reason to wake whoever waits | `question`, `quiet` or `offline`; the ids are the cursor of `wait` |
+| `saved_files` | file a command was to send back | `asked` counts into `jobs.save_json`; `path` was written by the machine. `sha256` names the blob, or `problem` says why there is none ([ADR 0036](adr/0036-a-directory-for-a-series-of-jobs.md)) |
 | `check_reviews` | result changed by whoever checked it | The latest of a check counts. `jobs.reviewed_verdict` is the verdict that follows; `jobs.verdict` stays |
 
 The raw archive (`protocol.ndjson`, format `qarig-raw/1`) is not in the database: it is uploaded as a
@@ -273,5 +275,7 @@ delivery and execution guarantees:
 | `launches` | The launch record of each attempt, keyed by its lease epoch: `launching` is committed together with `job_accepted` before the agent is spawned, the `pid` and `process_start_time` right after; `marker` is the attempt marker in the agent's environment. An attempt found unfinished after a crash is ended (its recorded process tree killed after checking the boot and the start time, or found by its marker when the pid was not recorded yet) and reported `lost`, never started again. `finished_json` keeps the committed `job_finished`, sent again with a new sequence number when a `start_job` for the ended attempt repeats. Never removed with the job directory: it is what keeps the attempt from running again. Schema 3: `job_key` (`start_job.jobKey`, reported with the attempt) and `foreign_attempt` (1 for an attempt of an earlier registration, about which nothing is reported any more). |
 | `job_dirs` | The attempt directories (`jobs/<job>-<attempt>-<lease epoch>/`) and, per kind of file (`raw_output_state`, `transcript_state`, `otel_state`, `evidence_state`), whether it is `pending`, `uploaded` or there was `nothing` to upload. `removed_at_ms` is set when the directory was removed; a `collect` for it is then ignored. `raw_archive_bytes` and `raw_archive_sha256` are not written any more (schema 3). |
 | `evidence` | The files agents showed for checks: digest, name and whether the hub has them. The copies lie in the job directory (`evidence/<sha256>`) |
+| `series`, `series_uses` | The directories of series of jobs, recorded before they exist: `path`, `temp_path`, `emptied` (nothing was in it and it is gone until a job needs it), and the attempts of each with the name of their directory in `out/` (schema 6) |
+| `saves` | What an attempt is to send back, and whether that was reported (schema 6) |
 | `messages` | The ids of the messages for agents the node took (schema 5): one that comes again is ignored |
 | `worktrees` | The git worktrees the node created for `git_worktree` workspaces, by path: the repository's name, the lease epoch of the attempt it was created for, the commit, the git process working on it (pid, start time, boot), its `state`: `creating` (what is there after a crash is unfinished), `ready`, `removing`, and why it was kept when the node last looked (`checked_at_ms`, `kept_reason`). The row is written before the directory exists and deleted after it is gone; a directory without a row is not qarig's and is never removed. An attempt whose launch record has `accepted_at_ms` has used its worktree. |

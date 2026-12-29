@@ -311,7 +311,7 @@ Version 1.5 ([ADR 0029](adr/0029-local-code-and-files.md)) adds code and files o
 - `code.bundle` is a git bundle that holds `commit` as `refs/qarig/snapshot` and builds on the commits `requires`. The node gets those from
   the remote (`workspace_unavailable` when it does not have them), fetches from the bundle into a ref below `refs/qarig/local/` in the registered
   repository, and refuses a bundle that holds another commit (`invalid_request`). It deletes the refs with the worktree.
-- Each file goes to `.qarig/files/<name>` in the worktree, replacing one of that name. A directory comes as an archive under the rules for skill
+- Each file goes to `files/<name>` in the directory of the job's series (before 1.10: `.qarig/files/<name>` in the worktree), replacing one of that name. A directory comes as an archive under the rules for skill
   bundles (§9), without the need for a `SKILL.md`; its entries' modes say which files are programs. A `name` is one plain path component (§9).
 - The node downloads them while it prepares the attempt, goes on with `Range` where a connection broke, and checks size and digest. What the hub does
   not have any more is `invalid_request`, too little room on the disk `disk_full`.
@@ -355,6 +355,21 @@ Version 1.9 ([ADR 0035](adr/0035-setup-before-the-agent.md)), optional for recei
 | `node_info` | `setup`: whether the node runs the steps of a setup and starts agents where they ran. The hub gives both only to such a node (`unsatisfiable_requirements`, `setup`) |
 | `start_job` | with the runtime `command` the `prompt` can also be `{"steps": [{"name", "command", "dir"}], "done": N}`: the node runs the steps after the first `N`, one by one, until one fails. Before each it reports a `plan` step with that one `in_progress` |
 | `start_job` | `setup`: the attempt that ran the job's setup, as `continues` names one. The job runs in its directory as it is; `code` and `files` are only described to the agent |
+
+### 5.10 What 1.10 adds
+
+Version 1.10 ([ADR 0036](adr/0036-a-directory-for-a-series-of-jobs.md)), optional for receivers of 1.9:
+
+| Where | What |
+|---|---|
+| `node_info` | `series`: whether every series of jobs has a directory of its own. Only such a node gets files for a workspace that is not a `git_worktree`, `save`, and a command with `continues` that is not a setup (`unsatisfiable_requirements`, `series`) |
+| `start_job` | `places`: the command names the job's directories: the node replaces `{files}`, `{out}` and `{out:N}`. `save`: paths to send back once the command ended |
+| events | `saved_files`, `series_directory` (§8.3) |
+
+- The node finds the series by the attempt in `setup` or `continues`. It rejects the attempt with `workspace_unavailable` when that series' directory was
+  removed, or when a new one's name is taken by a directory it did not make.
+- The hub starts no job of a series while another of it runs. A node also waits until the files of the attempt before are copied.
+- `saved_files` follows `job_finished`; the files follow as `file` artifacts, and `collect` with `files` asks for those that did not arrive.
 
 ## 6. Node → hub: the outbox
 
@@ -663,6 +678,8 @@ Every event about an attempt carries `job`, `attempt` and `leaseEpoch` (optional
 | `session_info` | lifecycle | 1.1. What the node learnt about the attempt's agent session: `sessionId`, `cliVersion`, `model` (the model that serves the session), `billingMode` (`subscription`, `api`; values of later versions read as `unknown`), `accountHmac` (64 hex: `HMAC-SHA256(welcome.accountHmacKey, account id)`), `envFingerprint` (64 hex: `SHA-256("qarig env fingerprint v1" \|\| 0x00 \|\| canonical(envFingerprintJson))`, §1.1, computed over the whole object also when it is left out), `envFingerprintJson` (an object, ≤ 64 KiB serialised, otherwise left out and `truncated: true`), `activeMcp [{name, status}]`, `truncated`; all but `job`, `attempt`, `leaseEpoch` optional. Sent whenever the node learns something new, possibly several times per attempt: later non-null fields replace earlier ones. Two producers: the attempt's runtime, once its session reported itself (all fields but `accountHmac` when the agent gives no account id, with the environment fingerprint of [architecture §9.6](architecture.md#96-confounders)), and the telemetry receiver (`accountHmac`, below). Every `session_info` carries the attempt's session id once the node knows it. A separate event rather than fields of `job_started`, because Claude Code's `system/init` may arrive only after the first prompt and its account id only with telemetry |
 | `usage_summary` | lifecycle | 1.1. `source` (a usage source), `records` (how many `usage` records of that source the node sent for the attempt), `dropped` (how many it had to drop): the source is complete for the attempt. Sent by the node for `codex_rollout` after it uploaded the attempt's rollout (`collect {transcript}`; the records read from it are committed just before, the `artifact` event just after) and for `otel` when it closes the attempt's telemetry endpoint, if the runtime reads usage from telemetry. Sent again, with the same records, when the hub asks for the transcript again. It overtakes the records (lifecycle before telemetry), so the hub waits until it holds `records` rows, counting `dropped` markers of `usage` events, before it reconciles ([data model §4](data-model.md#4-usage-one-row-per-api-request)) |
 | `check_result` | lifecycle | 1.3. The agent reported a check: `report` (its number in the attempt, from 1; the highest of a check counts), `check` (id), `title` (only for a check the agent added), `status` (`passed`, `failed`, `blocked`, `not_tested`), `baseline` (for `failed`: `passed`, `failed` or `not_compared` in the version before the change), `observation` (≤ 4 KiB), `evidence` (≤ 20 entries `{name, description, sha256, size, mediaType}`), `commit` and `changedFiles` of the working directory. Committed together with the node's record of the files, before the agent gets its answer. The files follow as `artifact` events of kind `file`, also while the attempt runs |
+| `saved_files` | lifecycle | 1.10. What became of `start_job.save`, once, after `job_finished`: `files` `[{asked, path, blob, problem}]`: `asked` the entry (from 0), `path` where it goes (names separated by `/`, ≤ 512 bytes), `blob` as in an artifact, or `problem` when there is none |
+| `series_directory` | lifecycle | 1.10. After the end of an attempt: `path` of its series' directory and the `bytes` left in it and its temporary directory; 0 when nothing is |
 | `question` | lifecycle | 1.4. The agent asked something: `question` (its number in the attempt, from 1), `text`, `tried` (≤ 32 KiB each). One is open at a time |
 | `question_answered` | lifecycle | 1.4. The agent got the answer: `question`, `waitedMs`. The attempt's timeout is that much later. A question that is open when the attempt ends stays unanswered, without an event |
 | `message_result` | lifecycle | 1.4. `message`, `state`: `received` (the node has it), then `delivered` (the agent has it), `failed` (it does not, and will not) or `unknown`; `detail` says why |
@@ -722,7 +739,7 @@ SHA-256 and served over HTTP on the node port, with `Authorization: Bearer <welc
 - Uploads name the attempt they belong to (`kind` is optional). The hub accepts them only if that attempt is assigned
   to the node the token belongs to, and counts the bytes against the job's and the node's budgets (`413 too_large`
   when exceeded, or when the hub's disk is almost full).
-- The hub removes uploaded files some time after the last attempt they belong to ended (`[hub] keep_files_days`, found by
+- The hub removes uploaded files some time after the last attempt they belong to ended (`[hub] keep_files_days`, evidence `keep_evidence_days`, found by
   two looks an hour apart), never within a day of answering `complete` for them. A removed blob counts against no budget, its status is `missing`, a
   download answers `410 expired`, and it can be uploaded again. Skill bundles are not removed.
   Files the dispatching machine sent (`start_job.code`, `start_job.files`) are kept as long after the last job dispatched with them.
@@ -775,6 +792,7 @@ SHA-256 and served over HTTP on the node port, with `Authorization: Bearer <welc
 | Directory workspaces | only under `[policy] workspace_roots` (default: none), never overlapping the node's data directory, qarig's configuration or a runtime's configuration and credentials (`~/.codex`, `~/.claude`); paths are resolved (links, junctions, case) before the check; the agent then runs in, and `job_started.workingDirectory` reports, the plain form (on Windows without the `\\?\` prefix, which `cmd.exe` refuses); a directory whose plain form is longer than Windows programs accept without long path support (257 UTF-16 units) is refused as `workspace_unavailable` |
 | messages, answers and questions | 32 KiB |
 | evidence | 20 files per result, 256 MiB per file, 512 MiB per attempt; `observation` and descriptions 4 KiB |
+| `start_job.save` | 32 paths, 256 files, 2 GiB per file, 16 GiB per attempt |
 
 ## 11. Conformance
 

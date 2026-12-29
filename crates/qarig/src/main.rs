@@ -17,6 +17,7 @@ mod mcp;
 mod output;
 mod program;
 mod reports;
+mod saved;
 mod snapshot;
 mod upload;
 

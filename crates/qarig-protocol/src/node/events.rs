@@ -269,6 +269,10 @@ pub enum KnownEvent {
     QuestionAnswered(QuestionAnsweredEvent),
     /// What became of a message for the agent (protocol 1.4).
     MessageResult(MessageResultEvent),
+    /// The files a command's job was to send back (protocol 1.10).
+    SavedFiles(SavedFilesEvent),
+    /// What a series of jobs has left on the node (protocol 1.10).
+    SeriesDirectory(SeriesDirectoryEvent),
 }
 
 impl KnownEvent {
@@ -293,6 +297,8 @@ impl KnownEvent {
         "question",
         "question_answered",
         "message_result",
+        "saved_files",
+        "series_directory",
     ];
 
     /// The event's `kind`.
@@ -317,6 +323,8 @@ impl KnownEvent {
             Self::Question(_) => "question",
             Self::QuestionAnswered(_) => "question_answered",
             Self::MessageResult(_) => "message_result",
+            Self::SavedFiles(_) => "saved_files",
+            Self::SeriesDirectory(_) => "series_directory",
         }
     }
 
@@ -334,7 +342,9 @@ impl KnownEvent {
             | Self::CheckResult(_)
             | Self::Question(_)
             | Self::QuestionAnswered(_)
-            | Self::MessageResult(_) => EventClass::Lifecycle,
+            | Self::MessageResult(_)
+            | Self::SavedFiles(_)
+            | Self::SeriesDirectory(_) => EventClass::Lifecycle,
             Self::Usage(_)
             | Self::UsageTotals(_)
             | Self::RateLimit(_)
@@ -349,7 +359,9 @@ impl KnownEvent {
         Some(match kind {
             "job_accepted" | "job_rejected" | "job_started" | "artifact" | "job_finished"
             | "dropped" | "session_info" | "usage_summary" | "check_result" | "question"
-            | "question_answered" | "message_result" => EventClass::Lifecycle,
+            | "question_answered" | "message_result" | "saved_files" | "series_directory" => {
+                EventClass::Lifecycle
+            }
             "usage" | "usage_totals" | "rate_limit" | "otel" | "notice" => EventClass::Telemetry,
             "step" | "turn_ended" => EventClass::Output,
             _ => return None,
@@ -359,7 +371,8 @@ impl KnownEvent {
     /// The lowest protocol version that defines `kind` in the form this crate writes, or
     /// `None` for a kind this version does not know: 1.1 for `session_info`,
     /// `usage_summary` and `otel` (whose 1.0 form was a placeholder), 1.3 for `check_result`,
-    /// 1.4 for `question`, `question_answered` and `message_result`,
+    /// 1.4 for `question`, `question_answered` and `message_result`, 1.10 for `saved_files` and
+    /// `series_directory`,
     /// 1.0 for the others.
     /// A node commits an event only when the version it negotiated last defines its kind
     /// (`docs/protocol.md` §5); events already in the outbox are sent as they are.
@@ -368,6 +381,7 @@ impl KnownEvent {
             "session_info" | "usage_summary" | "otel" => Some(ProtocolVersion::new(1, 1)),
             "check_result" => Some(ProtocolVersion::new(1, 3)),
             "question" | "question_answered" | "message_result" => Some(ProtocolVersion::new(1, 4)),
+            "saved_files" | "series_directory" => Some(ProtocolVersion::new(1, 10)),
             _ if Self::KINDS.contains(&kind) => Some(ProtocolVersion::new(1, 0)),
             _ => None,
         }
@@ -823,6 +837,57 @@ pub struct MessageResultEvent {
     /// Why it did not reach the agent.
     #[serde(default)]
     pub detail: Option<String>,
+}
+
+/// The files a command's job was to send back (`StartJob.save`), sent once after its
+/// `job_finished`. The node has a copy of each and uploads it as a `file` artifact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedFilesEvent {
+    /// The job.
+    pub job: JobId,
+    /// The attempt.
+    pub attempt: AttemptNo,
+    /// The lease epoch of the attempt.
+    pub lease_epoch: LeaseEpoch,
+    /// One entry per file, in the order asked for, at most [`super::limits::MAX_SAVED_FILES`];
+    /// one without `blob` for each path nothing could be taken from.
+    pub files: Vec<SavedFile>,
+}
+
+/// A file a command's job sends back, or why there is none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedFile {
+    /// Which entry of `StartJob.save` it belongs to, from 0.
+    pub asked: u32,
+    /// Where it goes below the directory they are written to: names separated by `/` (at most
+    /// [`super::limits::MAX_SAVED_PATH_BYTES`]) that mean the same file
+    /// on every platform.
+    pub path: String,
+    /// The content.
+    #[serde(default)]
+    pub blob: Option<BlobRef>,
+    /// Why there is none.
+    #[serde(default)]
+    pub problem: Option<String>,
+}
+
+/// What a series of jobs, each going on where the one before stopped, has left in its directory
+/// on the node. Sent when an attempt has ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesDirectoryEvent {
+    /// The job.
+    pub job: JobId,
+    /// The attempt.
+    pub attempt: AttemptNo,
+    /// The lease epoch of the attempt.
+    pub lease_epoch: LeaseEpoch,
+    /// The directory (at most [`super::limits::MAX_PATH_BYTES`]).
+    pub path: String,
+    /// The bytes in it and in the series' temporary directory; 0 when nothing is left.
+    pub bytes: u64,
 }
 
 /// The agent reported the result of a check. A check may be reported again: the latest

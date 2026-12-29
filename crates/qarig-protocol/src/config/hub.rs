@@ -74,9 +74,12 @@ pub struct HubSettings {
     /// How long nodes wait after an interrupt before ending the process tree, in seconds.
     pub stop_grace_s: u32,
     /// How many days the hub keeps the files nodes uploaded for a job (raw output,
-    /// transcripts, telemetry) after the job finished; `0` keeps them for good. Steps,
-    /// usage and results stay in the database either way.
+    /// transcripts, telemetry, files a command sent back) after the job finished; `0` keeps
+    /// them for good. Steps, usage and results stay in the database either way.
     pub keep_files_days: u32,
+    /// The same for the files shown as evidence for a check, which nothing can make again; never
+    /// shorter than `keep_files_days`. `0` keeps them for good.
+    pub keep_evidence_days: u32,
 }
 
 impl Default for HubSettings {
@@ -93,6 +96,7 @@ impl Default for HubSettings {
             lost_after_s: 900,
             stop_grace_s: 30,
             keep_files_days: 30,
+            keep_evidence_days: 365,
         }
     }
 }

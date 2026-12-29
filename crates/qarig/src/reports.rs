@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 
 use crate::client::ApiClient;
 use crate::failure::Failure;
-use crate::output::{local_code, wire};
+use crate::output::{bytes_text, local_code, wire};
 
 /// The directory in the data directory the MCP server fetches evidence to.
 pub const DOWNLOADS_DIR_NAME: &str = "downloads";
@@ -116,9 +116,15 @@ pub fn forget_old(dir: &Path) {
             .metadata()
             .and_then(|meta| meta.modified())
             .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > KEEP));
-        if old {
-            let _ = std::fs::remove_file(entry.path());
+        if !old {
+            continue;
         }
+        // What a command sent back is in a directory of its own.
+        let saved = entry.file_name().to_string_lossy().starts_with("job-");
+        let _ = match entry.file_type() {
+            Ok(kind) if kind.is_dir() && saved => std::fs::remove_dir_all(entry.path()),
+            _ => std::fs::remove_file(entry.path()),
+        };
     }
 }
 
@@ -202,7 +208,38 @@ pub fn text(report: &JobReport) -> String {
             }
         }
     }
-    out
+    out + &left_text(report)
+}
+
+/// What the job's series has left on its machine.
+pub fn left_text(report: &JobReport) -> String {
+    match (&report.series, &report.node) {
+        (Some(left), Some(node)) => {
+            format!(
+                "  left on {node}: {} ({})\n",
+                left.path,
+                bytes_text(left.bytes)
+            )
+        }
+        _ => String::new(),
+    }
+}
+
+/// What a command sent back.
+pub fn saved_text(report: &JobReport) -> String {
+    let mut out = format!("{} {}\n  {}\n", report.job, report.title, place(report));
+    for file in &report.saved {
+        let name = file.path.as_deref().unwrap_or(&file.asked);
+        let size = file.size.map(|n| format!(" ({})", bytes_text(n)));
+        let why = file.problem.as_ref().map(|why| format!(": {why}"));
+        out.push_str(&format!(
+            "  {:<9} {name}{}{}\n",
+            wire(&file.state),
+            size.unwrap_or_default(),
+            why.unwrap_or_default()
+        ));
+    }
+    out + &left_text(report)
 }
 
 /// Text an agent wrote, as a Markdown quote that cannot leave it.

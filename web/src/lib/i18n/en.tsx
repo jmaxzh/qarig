@@ -213,6 +213,8 @@ export const en = {
     nodeOffline: (node: string | null) =>
       node === null ? 'Waiting for a node to come online' : `Waiting for ${node} to come online`,
     rejected: (node: string | null) => `Rejected${node === null ? '' : ` by ${node}`} · will be offered again later`,
+    waitingSeries: (heldBy: number | null) =>
+      heldBy === null ? 'Waiting for its directory' : `Waiting for #${heldBy}, which works in the same directory`,
     waiting: 'Waiting',
     setupStarting: 'Waiting for its setup',
     setupStep: (name: string, step: number, steps: number) => `Setting up: ${name} (step ${step} of ${steps})`,

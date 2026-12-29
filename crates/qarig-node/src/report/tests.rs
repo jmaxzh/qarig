@@ -1,14 +1,4 @@
-use qarig_protocol::ids::{AttemptNo, JobId, LeaseEpoch};
-
 use super::*;
-
-fn ids() -> AttemptIds {
-    AttemptIds {
-        job: JobId::new(3),
-        attempt: AttemptNo::FIRST,
-        epoch: LeaseEpoch::new(57),
-    }
-}
 
 fn check(id: &str) -> CheckSpec {
     CheckSpec {
@@ -19,6 +9,14 @@ fn check(id: &str) -> CheckSpec {
 
 /// Known secrets are masked in any file, whatever its encoding; it is kept under the digest of
 /// what was copied.
+fn room(room: u64) -> Limits {
+    Limits {
+        file: MAX_EVIDENCE_BYTES,
+        all: MAX_EVIDENCE_BYTES_PER_ATTEMPT,
+        room,
+    }
+}
+
 #[test]
 fn secrets_are_masked_in_every_file() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
@@ -28,7 +26,8 @@ fn secrets_are_masked_in_every_file() {
     let copied = |name: &str, content: &[u8]| {
         let source = dir.path().join(name);
         std::fs::write(&source, content).unwrap_or_else(|e| panic!("{e}"));
-        let copied = copy(&source, &copies, 4 << 20, &redactor).unwrap_or_else(|e| panic!("{e}"));
+        let copied =
+            copy(&source, &copies, room(4 << 20), &redactor).unwrap_or_else(|e| panic!("{e}"));
         let bytes = std::fs::read(copies.join(copied.sha256.to_hex()));
         let bytes = bytes.unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(Sha256Digest::of(&bytes), copied.sha256);
@@ -73,46 +72,16 @@ fn the_room_for_evidence_is_limited() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let source = dir.path().join("a.bin");
     std::fs::write(&source, [0xff; 100]).unwrap_or_else(|e| panic!("{e}"));
-    let error = copy(&source, dir.path(), 99, &Redactor::default()).err();
-    assert!(error.is_some_and(|e| e.to_string().contains("all evidence of a job")));
-}
-
-/// git sees nothing of the directory, so neither `git add` takes the evidence nor does it
-/// keep the worktree from being removed.
-#[test]
-fn git_ignores_the_evidence_in_a_worktree() {
-    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-    let git = |args: &[&str]| {
-        let output = std::process::Command::new("git")
-            .arg("-C")
-            .arg(dir.path())
-            .args(args)
-            .output()
-            .unwrap_or_else(|e| panic!("{e}"));
-        assert!(output.status.success(), "{args:?}: {output:?}");
-        String::from_utf8_lossy(&output.stdout).into_owned()
-    };
-    git(&["init", "-q"]);
-    let evidence = make_evidence_dir(dir.path(), ids()).unwrap_or_else(|e| panic!("{e}"));
-    assert!(evidence.ends_with(".qarig/evidence/57"));
-    std::fs::write(evidence.join("a.png"), "x").unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(git(&["status", "--porcelain", "--untracked-files=all"]), "");
-    // As cleaning up looks for untracked files.
-    let others = ["ls-files", "--others", "--exclude-per-directory=.gitignore"];
-    assert_eq!(git(&others), "");
+    let error = copy(&source, dir.path(), room(99), &Redactor::default()).err();
+    assert!(error.is_some_and(|e| e.to_string().contains("all files of a job")));
 }
 
 #[test]
 fn the_agent_is_told_what_to_report_and_how() {
-    let text = instructions(
-        &[check("A1"), check("A2")],
-        Some(Path::new("/w/.qarig/evidence/57")),
-        true,
-    );
+    let text = instructions(&[check("A1"), check("A2")], true);
     for part in [
         "- A1: A1 holds\n- A2: A2 holds",
         "tools.mcp__qarig_report__report_checks",
-        "/w/.qarig/evidence/57",
         "`baseline`",
         "tools.mcp__qarig_report__ask",
     ] {

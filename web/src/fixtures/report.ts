@@ -186,6 +186,8 @@ export function demoReport(job: JobView): JobReport {
     outcome: job.outcome,
     counts: demoCounts(job.id, job.state === 'finished') ?? { total: 0, reported: 0, passed: 0, failed: 0, failedBefore: 0, blocked: 0, notTested: 0, verdict: null, revision: 0 },
     checks: (report?.checks ?? []).map(view),
+    saved: [],
+    series: null,
   };
 }
 

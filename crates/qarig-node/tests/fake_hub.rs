@@ -722,6 +722,7 @@ impl Setup {
         );
         // Not of the machine the test runs on.
         options.screen_lock = qarig_node::ScreenLock::new(|| Some(false));
+        options.temp_dir = self.node_dir();
         options.hubs_own = self.hubs_own;
         if let Some(interval) = self.cleanup_interval {
             options.cleanup_interval = interval;
@@ -789,6 +790,8 @@ fn start_job(work: &Path, job: u64, epoch: u64, skills: &[(&str, &[u8])]) -> Val
         code: None,
         files: vec![],
         setup: None,
+        places: false,
+        save: vec![],
     };
     let mut value = serde_json::to_value(command).unwrap_or_default();
     value["type"] = "start_job".into();

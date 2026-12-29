@@ -67,13 +67,14 @@ impl Fixture {
     }
 
     /// The names in the worktree root.
+    /// The worktrees; the jobs' own directories lie next to them.
     fn directories(&self) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(&self.root)
             .map(|entries| {
                 entries
                     .flatten()
                     .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .filter(|name| name != worktree::ROOT_MARKER)
+                    .filter(|name| name != worktree::ROOT_MARKER && !name.starts_with("j-"))
                     .collect()
             })
             .unwrap_or_default();
@@ -715,6 +716,7 @@ async fn a_worktree_in_use_is_not_removed() {
         BlobClient::new(&url),
     );
     ctx.worktrees.git = f.git.runner();
+    ctx.temp_dir = ctx.data_dir.clone();
     let ctx = Arc::new(ctx);
     let executor = Executor::new(ctx.clone());
     let raw = serde_json::to_value(&later).unwrap_or_else(|e| panic!("{e}"));

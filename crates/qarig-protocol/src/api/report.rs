@@ -2,6 +2,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use super::views::{SavedView, SeriesView};
 use crate::domain::{Baseline, CheckStatus, Dispatcher, JobState, LocalChanges, Outcome, Verdict};
 use crate::ids::{ArtifactName, CheckId, JobId, NodeName, TaskId};
 use crate::{Sha256Digest, Timestamp};
@@ -56,6 +57,10 @@ pub struct JobReport {
     pub counts: CheckCounts,
     /// The checks: those asked for in their order, then those the agent added.
     pub checks: Vec<CheckView>,
+    /// The files a command was to send back, as in `JobView.saved`.
+    pub saved: Vec<SavedView>,
+    /// What is left on the node, as in `JobView.series`.
+    pub series: Option<SeriesView>,
 }
 
 /// A check and its latest result.

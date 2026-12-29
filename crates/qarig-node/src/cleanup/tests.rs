@@ -70,6 +70,7 @@ fn fixture_with(configure: impl FnOnce(&mut NodeConfig)) -> Fixture {
         BlobClient::new(&url),
     );
     ctx.worktrees.git = git.runner();
+    ctx.temp_dir = ctx.data_dir.clone();
     let ctx = Arc::new(ctx);
     Fixture {
         executor: Executor::new(ctx.clone()),

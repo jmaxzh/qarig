@@ -48,6 +48,10 @@ pub(crate) struct JobCore {
     pub continues: Option<Continues>,
     /// The job that runs the steps before its agent starts ([`crate::setup`]).
     pub setup: Option<u64>,
+    /// The first job of its series.
+    pub series: u64,
+    /// What a command is to send back.
+    pub save: Vec<String>,
 }
 
 /// The ended attempt a job goes on from.
@@ -63,7 +67,8 @@ pub(crate) struct Continues {
 impl JobCore {
     const COLUMNS: &'static str = "id, task, agent, agent_def, inline_definition, runtime, prompt, \
         workspace_json, requires_json, timeout_s, state, attempts, target_node, job_key, \
-        continues_job, continues_attempt, continues_new_session, continues_ref, setup_job";
+        continues_job, continues_attempt, continues_new_session, continues_ref, setup_job, \
+        coalesce(series, id), save_json";
 
     fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         let state: String = row.get(10)?;
@@ -97,6 +102,11 @@ impl JobCore {
                 _ => None,
             },
             setup: row.get::<_, Option<i64>>(18)?.map(u64_of),
+            series: u64_of(row.get(19)?),
+            save: row
+                .get::<_, Option<String>>(20)?
+                .and_then(|json| serde_json::from_str(&json).ok())
+                .unwrap_or_default(),
         })
     }
 
@@ -208,6 +218,16 @@ pub(crate) fn live_attempts(conn: &Connection, node: &str) -> Result<Vec<Attempt
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([node], AttemptCore::from_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The job that runs in each series that has one.
+pub(crate) fn busy_series(conn: &Connection) -> Result<HashMap<u64, u64>, Fail> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT coalesce(series, id), id FROM jobs
+          WHERE state <> 'finished' AND state <> 'queued'",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((u64_of(r.get(0)?), u64_of(r.get(1)?))))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
@@ -596,6 +616,7 @@ pub(crate) fn start_job_frame(
     let workspace = job
         .workspace()
         .ok_or_else(|| Fail::Other(format!("job {} has a malformed workspace", job.id)))?;
+    let files = crate::files::of_job(conn, job.id)?;
     Ok(HubFrame::StartJob(StartJob {
         job: JobId::new(job.id),
         task: TaskId::new(job.task.clone()),
@@ -619,7 +640,14 @@ pub(crate) fn start_job_frame(
             .map(|from| continue_from(conn, from))
             .transpose()?,
         code: crate::files::code(conn, job.id)?,
-        files: crate::files::of_job(conn, job.id)?,
+        // A plain command gets its arguments as they are, whatever braces are in them.
+        places: job.runtime == RuntimeId::Command.to_string()
+            && (!files.is_empty()
+                || !job.save.is_empty()
+                || job.continues.is_some()
+                || crate::setup::is(job)),
+        save: job.save.clone(),
+        files,
         setup: job.setup.map(|setup| setup_from(conn, setup)).transpose()?,
     }))
 }
@@ -801,7 +829,7 @@ pub(crate) fn uncollected_attempts(
         .collect())
 }
 
-/// The ended attempts of `node` with evidence that has not arrived: job, attempt and lease
+/// The ended attempts of `node` with evidence or files sent back that have not arrived: job, attempt and lease
 /// epoch.
 fn attempts_without_evidence(
     conn: &Connection,
@@ -812,7 +840,9 @@ fn attempts_without_evidence(
         "SELECT a.job, a.attempt, a.lease_epoch FROM attempts a
           WHERE a.node = ?1 AND a.node_outcome IS NOT NULL
             AND coalesce(a.ended_at_ms, a.assigned_at_ms) >= ?2
-            AND EXISTS (SELECT 1 FROM check_evidence e
+            AND EXISTS (SELECT 1 FROM (SELECT job, attempt, sha256 FROM check_evidence
+                                       UNION ALL SELECT job, attempt, sha256 FROM saved_files
+                                                  WHERE sha256 IS NOT NULL) e
                          WHERE e.job = a.job AND e.attempt = a.attempt
                            AND NOT EXISTS (SELECT 1 FROM artifacts f
                                             WHERE f.job = a.job AND f.attempt = a.attempt AND f.kind = 'file'

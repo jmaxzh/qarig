@@ -338,32 +338,36 @@ fn ask_again(core: &Core, now: i64) -> Result<(), Fail> {
 /// between relies on them. Should the hub stop before it commits, the next round finds them
 /// gone and marks them.
 fn remove_expired(core: &Core, after: &str, now: i64) -> Result<Option<String>, Fail> {
-    let days = i64::from(core.config.hub.keep_files_days);
+    let days = core.config.hub.keep_files_days;
     // Kept for good: every end is recent.
-    let cutoff = if days == 0 {
-        i64::MIN
-    } else {
-        now - days * 24 * 3600 * 1000
+    let cutoff_of = |days: u32| match days {
+        0 => i64::MIN,
+        days => now - i64::from(days) * 24 * 3600 * 1000,
     };
+    let cutoff = cutoff_of(days);
+    // Evidence is kept longer: nothing can make it again.
+    let evidence_cutoff = cutoff.min(cutoff_of(core.config.hub.keep_evidence_days));
     core.write(|tx, _| {
         let mut stmt = tx.prepare(
-            "SELECT b.sha256 FROM blobs b
+            "SELECT b.sha256 FROM (
+                    SELECT *, CASE WHEN EXISTS (SELECT 1 FROM check_evidence e WHERE e.sha256 = blobs.sha256)
+                              THEN ?6 ELSE ?3 END AS cutoff FROM blobs) b
               WHERE b.removed_at_ms IS NULL AND b.sha256 > ?1
                 AND (b.from_client = 1 OR (b.node IS NOT NULL AND ?5))
                 AND coalesce(b.held_at_ms, b.created_at_ms) < ?2
                 AND NOT EXISTS (
                     SELECT 1 FROM attempts a
                      WHERE a.job = b.job AND a.attempt = b.attempt
-                       AND (a.ended_at_ms IS NULL OR a.ended_at_ms >= ?3))
+                       AND (a.ended_at_ms IS NULL OR a.ended_at_ms >= b.cutoff))
                 AND NOT EXISTS (
                     SELECT 1 FROM artifacts f
                       JOIN attempts a ON a.job = f.job AND a.attempt = f.attempt
                      WHERE f.sha256 = b.sha256
-                       AND (a.ended_at_ms IS NULL OR a.ended_at_ms >= ?3))
+                       AND (a.ended_at_ms IS NULL OR a.ended_at_ms >= b.cutoff))
                 AND NOT EXISTS (
                     SELECT 1 FROM job_files f JOIN jobs j ON j.id = f.job
                      WHERE f.sha256 = b.sha256
-                       AND (j.finished_at_ms IS NULL OR j.finished_at_ms >= ?3))
+                       AND (j.finished_at_ms IS NULL OR j.finished_at_ms >= b.cutoff))
               ORDER BY b.sha256 LIMIT ?4",
         )?;
         let expired: Vec<String> = stmt
@@ -373,7 +377,8 @@ fn remove_expired(core: &Core, after: &str, now: i64) -> Result<Option<String>, 
                     now - HOLD_MS,
                     cutoff,
                     i64::try_from(REMOVED_PER_BATCH).unwrap_or(i64::MAX),
-                    days > 0
+                    days > 0,
+                    evidence_cutoff
                 ],
                 |r| r.get(0),
             )?
@@ -1313,6 +1318,40 @@ pub(crate) mod tests {
         core.write(|tx, _| store_own(&core.data_dir, tx, &old, b"old"))?;
         round(&core, NOW + 1000 * DAY)?;
         assert!(there(&core, &old));
+        Ok(())
+    }
+
+    /// Evidence stays longer than the other files, never shorter, also when a job had the same
+    /// bytes for another reason.
+    #[test]
+    fn evidence_is_kept_for_a_year() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut core, _dir) = core()?;
+        let log = stored(&core, "a log", 4, &[4])?;
+        let shown = stored(&core, "a screenshot", 4, &[4])?;
+        core.write(|tx, _| {
+            tx.execute_batch(&format!(
+                "INSERT INTO check_results (job, attempt, report, check_id, status, observation, node_at_ms, received_at_ms)
+                 VALUES (4, 1, 1, 'A1', 'passed', 'x', 1, 1);
+                 INSERT INTO check_evidence (job, attempt, report, position, name, description, sha256, size)
+                 VALUES (4, 1, 1, 0, 'a.png', 'x', '{}', 12);",
+                shown.to_hex()
+            ))?;
+            Ok(())
+        })?;
+        round(&core, NOW)?;
+        assert!(!there(&core, &log) && there(&core, &shown));
+        core.config.hub.keep_files_days = 0;
+        round(&core, NOW + 1000 * DAY)?;
+        assert!(there(&core, &shown), "kept for good like the others");
+        core.config.hub.keep_files_days = 30;
+        core.config.hub.keep_evidence_days = 0;
+        round(&core, NOW + 1000 * DAY)?;
+        assert!(there(&core, &shown), "kept for good");
+        core.config.hub.keep_evidence_days = 365;
+        round(&core, NOW + 200 * DAY)?;
+        assert!(there(&core, &shown));
+        round(&core, NOW + 366 * DAY)?;
+        assert!(!there(&core, &shown));
         Ok(())
     }
 

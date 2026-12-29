@@ -182,14 +182,15 @@ impl Executor {
         again: bool,
     ) -> FileState {
         let _alone = self.uploading_evidence.lock().await;
-        type Row = (String, String, Option<String>);
+        type Row = (String, String, Option<String>, bool);
         let rows = self.ctx.store.with_conn(|conn| {
             conn.prepare(
-                "SELECT sha256, name, media_type FROM evidence
-                  WHERE lease_epoch = ?1 AND (uploaded = 0 OR ?2) ORDER BY name, sha256",
+                "SELECT sha256, name, media_type, saved FROM evidence
+                  WHERE lease_epoch = ?1 AND (uploaded = 0 OR (?2 AND saved = 0))
+                  ORDER BY name, sha256",
             )?
             .query_map(params![epoch_i64(ids.epoch), again], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             })?
             .collect::<Result<Vec<Row>, _>>()
         });
@@ -201,7 +202,7 @@ impl Executor {
             }
         };
         let mut state = FileState::Uploaded;
-        for (sha256, name, media_type) in rows {
+        for (sha256, name, media_type, saved) in rows {
             let copy = dir
                 .path()
                 .join(crate::report::EVIDENCE_DIR_NAME)
@@ -219,6 +220,10 @@ impl Executor {
                 state = FileState::Pending;
                 continue;
             }
+            if saved {
+                // It is not uploaded again, so the event has to be safe first.
+                self.ctx.events.flush().await;
+            }
             let noted = self.ctx.store.with_conn(|conn| {
                 conn.execute(
                     "UPDATE evidence SET uploaded = 1
@@ -229,6 +234,10 @@ impl Executor {
             if let Err(e) = noted {
                 tracing::error!(error = %e, "cannot record that evidence was uploaded");
             }
+        }
+        // The original is where the command made it. Not while another name still needs the copy.
+        if state == FileState::Uploaded {
+            self.forget_copies(ids, dir);
         }
         let any: Result<bool, _> = self.ctx.store.with_conn(|conn| {
             conn.query_row(
@@ -241,6 +250,19 @@ impl Executor {
             return FileState::Nothing;
         }
         state
+    }
+
+    /// Deletes the copies of the files an attempt sent back, once the hub has them all.
+    fn forget_copies(&self, ids: AttemptIds, dir: &JobDir) {
+        let sent = self.ctx.store.with_conn(|conn| {
+            conn.prepare("SELECT sha256 FROM evidence WHERE lease_epoch = ?1 AND saved = 1")?
+                .query_map([epoch_i64(ids.epoch)], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()
+        });
+        for sha256 in sent.unwrap_or_default() {
+            let copies = dir.path().join(crate::report::EVIDENCE_DIR_NAME);
+            let _ = std::fs::remove_file(copies.join(sha256));
+        }
     }
 
     /// Uploads the files the runtime returns for the attempt's session, as masked copies,

@@ -238,7 +238,7 @@ away from the job, and when no node is left the job finishes as `infra_error` wi
 `lastActivityAt` is the node time of the latest step. The hub decides quietness: `quietSince` (hub clock) is set when
 a running job has had no activity for `[hub] quiet_after_s`, counting only time while its node is online, and the hub
 sends a `job` event when it changes. `waitingFor` explains why a queued job waits (`resource`, `capacity`, `quota`,
-`node_offline`, `rejected`, `draining`, `screen_locked`, `logged_out`); for `quota`, `resetsAt` says when the node's quota resets, if known.
+`node_offline`, `rejected`, `draining`, `screen_locked`, `logged_out`, `setup`, `series`: the job `heldBy` works in the directory this one goes on in); for `quota`, `resetsAt` says when the node's quota resets, if known.
 
 `targetNode` is the node the dispatch named. `workingDirectory` is where the latest attempt runs on its node, once the
 agent started, and `commit` the commit the node checked out there for a `git_worktree` workspace.
@@ -337,13 +337,34 @@ server do all of this; another client uploads first and then names the digests.
   bytes that do not match are discarded (`invalid_request`). `payload_too_large`: over 2 GiB, or the hub's disk is almost full. A file no job was
   dispatched with is removed after a day, the others `[hub] keep_files_days` after the last job that needed them.
 - **`files`**: at most 32 of `{name, sha256, size, directory, executable}`. A directory is a POSIX `ustar` archive under the rules for skills
-  ([protocol §9](protocol.md#9-blob-endpoint)). The agent finds them in `.qarig/files/` in its worktree, and its prompt says so.
+  ([protocol §9](protocol.md#9-blob-endpoint)). The agent finds them in `QARIG_FILES`, a directory
+  next to its worktree, and its prompt says so. A node before protocol 1.10 takes them only into a worktree.
 - **`local`**: `{commit, requires, bundle, bundleSize, changes}`. The bundle is a git bundle that holds `commit` as `refs/qarig/snapshot` and
   builds on the commits `requires`, which the nodes' remote must have. `changes` is for people: `{base, branch, unpushedCommits,
   changedFiles, changedCount}`, at most 100 names.
 - `JobView.local` and `JobReport.local` are those `changes`, `null` for a job that tests what the remote has; `JobView.files` are the files.
 - `POST /jobs/{job}/continue` takes both too, `local` instead of `ref`. A file with the name of an earlier one replaces it.
 - The CLI and the MCP server send code the remote has as a `ref` with its commit.
+
+### 3.8 Commands: files in and out, going on
+
+`POST /commands` with `RunRequest {command, node, workspace, in, files, save, title, task, resources, timeoutS, clientRequestId, dispatcher}` runs a
+program without an agent ([ADR 0033](adr/0033-commands-without-an-agent.md), [ADR 0036](adr/0036-a-directory-for-a-series-of-jobs.md)).
+
+- **`in`**: an ended job, of whatever kind and outcome, instead of `node` and `workspace`. The command runs on its node, in its directory as it is, with the
+  files it got, and joins its task unless `task` says otherwise. `conflict`: that job has not ended or never started. When the node finds the directory
+  gone, the command ends as `infra_error`. Jobs of one series run one after the other.
+- **`files`** as in §3.7, into any directory.
+- **`save`**: at most 32 paths on the node, relative ones in the working directory; a directory stands for the files in it, 256 in all. They
+  are taken once the command has ended, however it ended: 2 GiB per file, 16 GiB together.
+- With one of the three, the node replaces in `command` and `save` `{files}` by the directory of the files that came along, `{out}` by the one for what this
+  command makes, and `{out:N}` by that of job N of the same series. Without them the braces stay as they are. `${out}` stays in any case: it is a
+  shell's variable. The steps of a setup are always read this way. A program whose own text has these braces gets it from a file, or uses `QARIG_OUT`.
+- `JobView.saved` and `JobReport.saved`: per file `asked`, `path` (where it goes, with `/`), `sha256`, `size`, `received` and `state`: `pending`, `available`
+  (`GET /files/{sha256}`), `gone` or `failed` with the `problem`. The command may have ended before they are all there, and what became of them does
+  not change its outcome. `path` was written by the machine: check it before you create a file from it.
+- `JobView.series` and `JobReport.series`: `{first, path, bytes}`, what the job and those it belongs with have left on the node; `null` when nothing is known to
+  be left.
 
 ## 4. Errors
 
@@ -453,7 +474,7 @@ API types above, serialised as JSON text. Schemas: `schemas/mcp-*.json`.
 | `get_job` | `job` | `JobView` |
 | `get_job_steps` | `job`, `attempt?`, `after_seq?`, `tail?` (≤ 1000), `kinds?`, `limit?` (default 20, or `tail` when given) | `StepList`; text fields cut to 4 KiB (`truncated`) |
 | `dispatch_job` | `agent`, `prompt`, `title?`, `task?`, `task_title?`, `client_request_id?`, `workspace` or `repo` (with `ref?` or `no_worktree?`), `node?`, `requires?`, `timeout_s?`, `checks?`, `model?`, `effort?`, `setup?` (the steps) or `setup_of?`, `setup_timeout_s?`, with `repo` also `local?` instead of `ref`, and `files?` | `DispatchResponse`, with `local` (`changes`, §3.7) or the `commit` tested when `local` was given |
-| `run_command` | `node`, `command`, `workspace` or `repo` (with `ref?`), `resources?`, `timeout_s?`, `wait_s?` (default 60, ≤ 280), `title?`, `task?`, `client_request_id?` | `JobView`; still `running` when it takes longer than `wait_s` |
+| `run_command` | `command`, `node` with `workspace` or `repo` (with `ref?`), or `in`; `files?`, `save?`, `resources?`, `timeout_s?`, `wait_s?` (default 60, ≤ 280), `title?`, `task?`, `client_request_id?` | `JobView`; still `running` when it takes longer than `wait_s` |
 | `wait_jobs` | `jobs?` or `task?`, `mode?` (`any`/`all`), `cursor?`, `timeout_s` (≤ 280) | `WaitResponse`; always with `attention` (§3.4) |
 | `stop_job` | `job`, `reason?` | `JobActionResponse` |
 | `cancel_job` | `job`, `reason?` | `JobActionResponse` |
@@ -502,10 +523,10 @@ parsed too: `invalid_request`, exit 2; `--help` and `--version` still print text
 | `qarig status <job>` | `get_job` | `GET /api/v1/jobs/{job}` |
 | `qarig logs <job> [--tail N] [--kinds K]` | `get_job_steps` | `GET /api/v1/jobs/{job}/steps` |
 | `qarig dispatch` (`--repo R` with `--ref R`, or `--local[=DIR]`; `--file PATH`; `--model M`, `--effort E`; `--setup FILE` or `--setup-of JOB`) | `dispatch_job` | `POST /api/v1/jobs`, before it `PUT /api/v1/uploads/{sha256}` |
-| `qarig run --node N (--repo R [--ref R] \| --workspace DIR) -- <command>` | `run_command` | `POST /api/v1/commands`; ends with the command's exit code |
+| `qarig run (--node N (--repo R [--ref R] \| --workspace DIR) \| --in JOB) [--file PATH] [--save PATH [--out DIR]] -- <command>` | `run_command` | `POST /api/v1/commands`; ends with the command's exit code |
 | `qarig wait [--any \| --all] [--attention[=CURSOR]] <jobs \| --task T>` | `wait_jobs` | `POST /api/v1/wait` |
 | `qarig stop <job>` | `stop_job` | `POST /api/v1/jobs/{job}/stop` |
-| `qarig report <job>` or `--task <task>` (`--out <dir>` writes Markdown and the evidence) | `get_report` | `GET /api/v1/jobs/{job}/report`, `GET /api/v1/tasks/{task}/report` |
+| `qarig report <job>` or `--task <task>` (`--out <dir>` writes Markdown and the evidence, of a command the files it sent back) | `get_report` | `GET /api/v1/jobs/{job}/report`, `GET /api/v1/tasks/{task}/report` |
 | `qarig review <job> <check> <result> --reason <text>` | `review_check` | `POST /api/v1/jobs/{job}/checks/{check}/review` |
 | `qarig answer <job> <text> [--question N]`, `qarig message <job> <text>` | `send_message` | `POST /api/v1/jobs/{job}/messages`; exit code 1 when it did not arrive |
 | `qarig continue <job> --prompt <text> [--ref R \| --local[=DIR]] [--file PATH] [--setup FILE \| --setup-of JOB] [--only unfinished] [--effort E] [--fresh [--agent A] [--model M]]` | `continue_job` | `POST /api/v1/jobs/{job}/continue` |

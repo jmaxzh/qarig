@@ -12,6 +12,8 @@ import type { NodeName } from "./NodeName";
 import type { Outcome } from "./Outcome";
 import type { QuestionView } from "./QuestionView";
 import type { Rejection } from "./Rejection";
+import type { SavedView } from "./SavedView";
+import type { SeriesView } from "./SeriesView";
 import type { SetupView } from "./SetupView";
 import type { StopInfo } from "./StopInfo";
 import type { TaskId } from "./TaskId";
@@ -78,6 +80,15 @@ local: LocalChanges | null,
  * The files it was dispatched with.
  */
 files: Array<JobFile>, 
+/**
+ * The files a command was to send back, in the order asked for.
+ */
+saved: Array<SavedView>, 
+/**
+ * What the job and those it goes on from, or that went on from it, have left on the node;
+ * `null` when nothing is known to be left.
+ */
+series: SeriesView | null, 
 /**
  * The scheduler state.
  */

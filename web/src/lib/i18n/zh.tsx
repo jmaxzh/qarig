@@ -201,6 +201,7 @@ export const zh: Messages = {
     draining: (node) => `${node === null ? '机器' : before(node)}暂停派新任务 · 恢复后就会开始`,
     nodeOffline: (node) => (node === null ? '等机器上线' : `等${within(node)}上线`),
     rejected: (node) => `${node === null ? '机器' : before(node)}没有接这个任务 · 稍后会再试`,
+    waitingSeries: (heldBy) => (heldBy === null ? '等目录空出来' : `等 #${heldBy} 结束 · 它在用同一个目录`),
     waiting: '等待中',
     setupStarting: '等准备步骤开始',
     setupStep: (name, step, steps) => `正在准备：${name}（第 ${step} 步，共 ${steps} 步）`,

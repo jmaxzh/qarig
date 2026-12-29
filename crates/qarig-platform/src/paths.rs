@@ -199,6 +199,12 @@ pub fn portable_name_problem(name: &str) -> Option<&'static str> {
     device.then_some("is a Windows device name")
 }
 
+/// Why `path` is not the relative path of a file, written with `/`, that names the same file on
+/// every platform and never leaves the directory it is joined to; `None` if it is one.
+pub fn relative_path_problem(path: &str) -> Option<&'static str> {
+    path.split('/').find_map(portable_name_problem)
+}
+
 /// Whether `name` is a file name that means the same file on every platform
 /// ([`portable_name_problem`]).
 pub fn is_portable_name(name: &str) -> bool {
@@ -208,6 +214,18 @@ pub fn is_portable_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_relative_path_stays_below_its_directory() {
+        for good in ["a.json", "shots/1/a b.png"] {
+            assert_eq!(relative_path_problem(good), None, "{good}");
+        }
+        for bad in [
+            "", "/etc/x", "../x", "a/../x", "a//b", r"a\..\x", "C:/x", "a/nul", "a/",
+        ] {
+            assert!(relative_path_problem(bad).is_some(), "{bad}");
+        }
+    }
 
     #[test]
     fn plain_drops_the_verbatim_prefix() {

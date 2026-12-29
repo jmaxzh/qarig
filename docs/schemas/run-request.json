@@ -17,7 +17,7 @@
       "default": null
     },
     "command": {
-      "description": "The program and its arguments. No shell reads them.",
+      "description": "The program and its arguments. No shell reads them. With `in`, `files` or `save`, the\nnode replaces `{files}` by the directory of the files that came along, `{out}` by the one\nfor what the command makes, and `{out:N}` by that of job N, which this one goes on from.",
       "type": "array",
       "items": {
         "type": "string"
@@ -27,9 +27,34 @@
       "description": "Who runs it.",
       "$ref": "#/$defs/Dispatcher"
     },
+    "files": {
+      "description": "Files and directories of the dispatching machine that go along, as for a dispatch.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/JobFile"
+      }
+    },
+    "in": {
+      "description": "An ended job to go on from: on its node, in its directory as it is, with its files.\nInstead of `node` and `workspace`.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/JobId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "node": {
-      "description": "The node that runs it.",
-      "$ref": "#/$defs/NodeName"
+      "description": "The node that runs it. Needed unless `in` is given.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NodeName"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "resources": {
       "description": "Exclusive resources it needs, for example `screen`.",
@@ -37,6 +62,13 @@
       "default": [],
       "items": {
         "$ref": "#/$defs/ResourceName"
+      }
+    },
+    "save": {
+      "description": "Files and directories to send back once the command ended, however it ended, at most 32:\npaths on the node, for example `{out}/result.json`. `JobView.saved` says what became of them.",
+      "type": "array",
+      "items": {
+        "type": "string"
       }
     },
     "task": {
@@ -70,15 +102,20 @@
       "default": null
     },
     "workspace": {
-      "description": "Where it runs.",
-      "$ref": "#/$defs/WorkspaceSpec"
+      "description": "Where it runs. Needed unless `in` is given.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/WorkspaceSpec"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "additionalProperties": false,
   "required": [
     "command",
-    "node",
-    "workspace",
     "dispatcher"
   ],
   "$defs": {
@@ -146,6 +183,47 @@
         }
       ]
     },
+    "JobFile": {
+      "description": "A file or directory of the dispatching machine that goes with a job into the job's\nworktree. Its content was uploaded before the dispatch.",
+      "type": "object",
+      "properties": {
+        "directory": {
+          "description": "Whether it is a directory.",
+          "type": "boolean",
+          "default": false
+        },
+        "executable": {
+          "description": "Whether it is a program (Unix; the archive says so of the files of a directory).",
+          "type": "boolean",
+          "default": false
+        },
+        "name": {
+          "description": "Its name: one path component that means the same file on every platform.",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "The digest of the content; of a directory, of its archive (POSIX `ustar`).",
+          "$ref": "#/$defs/Sha256Digest"
+        },
+        "size": {
+          "description": "The size of the content or the archive in bytes.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "name",
+        "sha256",
+        "size"
+      ]
+    },
+    "JobId": {
+      "description": "A job, assigned by the hub in dispatch order starting at 1. Shown to people as `#N`.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
     "NodeName": {
       "description": "A node's name. Assigned by the hub when the node's token is created; the node never\nchooses its own name on the wire. Generic names such as `win-laptop` or `mac-mini`\nare typical.",
       "type": "string"
@@ -163,6 +241,11 @@
     "SessionId": {
       "description": "An agent session: a Codex thread id, a Claude Code session id or an ACP session id.\nAlso used for the dispatching orchestrator's session.",
       "type": "string"
+    },
+    "Sha256Digest": {
+      "description": "A SHA-256 digest as 64 lowercase hexadecimal characters.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
     },
     "TaskId": {
       "description": "A task: one unit of an orchestrator's work that groups jobs. Defaults to the\ndispatching session (`<dispatcher kind>:<session id>`) and can be set explicitly.",

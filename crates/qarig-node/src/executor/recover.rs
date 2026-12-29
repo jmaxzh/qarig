@@ -10,8 +10,9 @@ impl Executor {
     /// Startup recovery: every attempt left in `launching`, `running` or `stopping` by an
     /// earlier run is ended (its recorded process tree killed, or found by its marker) and
     /// reported `lost`. Nothing is started again. Processes of ended attempts that an earlier
-    /// run could not end keep their resources busy, as they did before the restart.
-    pub async fn recover(&self) {
+    /// run could not end keep their resources busy, as they did before the restart. Returns the
+    /// attempts that were lost.
+    pub async fn recover(&self) -> Vec<AttemptIds> {
         match self.ctx.store.left_running() {
             Ok(rows) => {
                 for row in rows.iter().filter(|row| self.may_run(row)) {
@@ -24,10 +25,11 @@ impl Executor {
             Ok(rows) => rows,
             Err(e) => {
                 tracing::error!(error = %e, "cannot read launch records");
-                return;
+                return Vec::new();
             }
         };
         let boot = self.ctx.store.boot_id().as_str().to_owned();
+        let mut lost = Vec::new();
         for row in rows {
             let recorded = self.recorded(&row);
             let tree =
@@ -64,7 +66,9 @@ impl Executor {
                 checks: vec![],
             };
             self.commit_finished(ids, end, None, "lost").await;
+            lost.push(ids);
         }
+        lost
     }
 
     /// Keeps the resources of an ended attempt busy until its processes are gone.

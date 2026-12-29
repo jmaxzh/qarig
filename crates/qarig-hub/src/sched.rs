@@ -91,6 +91,9 @@ pub(crate) struct Needs {
     pub continues: bool,
     /// Whether code or files of the dispatching machine go along with the job.
     pub files: bool,
+    /// Whether it needs the directory of a series: files go somewhere else than into a worktree
+    /// of its own, or a command sends files back or goes on from an earlier job.
+    pub series: bool,
     /// Whether it is a command, not an agent.
     pub command: bool,
     /// Whether steps run before the agent starts, on the same node.
@@ -161,6 +164,7 @@ impl Needs {
             checks: false,
             continues: false,
             files: false,
+            series: false,
             command: def.runtime == RuntimeId::Command,
             setup: false,
             setup_only: false,
@@ -272,6 +276,9 @@ impl Needs {
                 "of the dispatching machine".to_owned(),
             ));
         }
+        if self.series {
+            all.push((RequirementKind::Series, "files in and out".to_owned()));
+        }
         if self.model_listed || self.effort_listed {
             all.push((RequirementKind::Model, self.model_text()));
         }
@@ -331,6 +338,8 @@ fn satisfies(node: &NodeCaps, kind: RequirementKind, value: &str, needs: &Needs)
         RequirementKind::Commands => info.commands,
         // A node of protocol 1.8 would start the agent in a new worktree.
         RequirementKind::Setup => info.setup,
+        // A node of protocol 1.9 would ignore what is to be sent back.
+        RequirementKind::Series => info.series,
         RequirementKind::Model => info
             .runtimes
             .iter()
@@ -825,6 +834,11 @@ pub(crate) fn job_needs(conn: &Connection, job: &JobCore) -> Result<Option<Needs
     }))
 }
 
+/// See [`Needs::series`]: `command` says that a command sends files back or goes on.
+pub(crate) fn needs_series(workspace: &WorkspaceSpec, files: bool, command: bool) -> bool {
+    command || (files && !matches!(workspace, WorkspaceSpec::GitWorktree { .. }))
+}
+
 fn own_needs(conn: &Connection, job: &JobCore) -> Result<Option<Needs>, Fail> {
     let definition_json: String = conn.query_row(
         "SELECT definition_json FROM agent_defs WHERE hash = ?1",
@@ -841,7 +855,16 @@ fn own_needs(conn: &Connection, job: &JobCore) -> Result<Option<Needs>, Fail> {
     needs.checks = !crate::reports::specs(conn, job.id)?.is_empty();
     needs.continues = job.continues.is_some();
     needs.files = crate::files::any(conn, job.id)?;
-    needs.setup = job.setup.is_some();
+    needs.series = needs_series(
+        &workspace,
+        needs.files,
+        !job.save.is_empty()
+            || (needs.command && job.continues.is_some() && !crate::setup::is(job)),
+    );
+    if let Some(setup) = job.setup {
+        needs.setup = true;
+        needs.series |= crate::setup::needs_places(conn, setup)?;
+    }
     Ok(Some(needs))
 }
 
@@ -985,6 +1008,7 @@ pub(crate) fn assign(core: &Core) -> Result<(), Fail> {
         let caps = load_caps(core, tx)?;
         let mut states = node_states(core, tx)?;
         let mut waiting = HashMap::new();
+        let mut busy = store::busy_series(tx)?;
         for job in store::queued_jobs(tx)? {
             let Some(mut needs) = job_needs(tx, &job)? else {
                 continue;
@@ -992,6 +1016,19 @@ pub(crate) fn assign(core: &Core) -> Result<(), Fail> {
             if let Some(setup) = crate::setup::unfinished(tx, &job)? {
                 let wait = waiting_for_setup(tx, setup, &needs, &states, &mut waiting)?;
                 waiting.insert(job.id, wait);
+                continue;
+            }
+            if let Some(other) = busy.get(&job.series) {
+                waiting.insert(
+                    job.id,
+                    WaitingFor {
+                        reason: WaitReason::Series,
+                        resource: None,
+                        node: needs.node.clone().map(NodeName::new),
+                        held_by: Some(JobId::new(*other)),
+                        resets_at: None,
+                    },
+                );
                 continue;
             }
             needs.prefer_listed_model(&caps);
@@ -1057,6 +1094,7 @@ pub(crate) fn assign(core: &Core) -> Result<(), Fail> {
                 continue;
             };
             assign_to(core, tx, fx, &job, &chosen, now)?;
+            busy.insert(job.series, job.id);
             if let Some(state) = states.get_mut(&chosen) {
                 if needs.command || needs.setup_only {
                     state.commands += 1;
@@ -1584,6 +1622,7 @@ mod tests {
             files: true,
             commands: true,
             setup: true,
+            series: true,
         }
     }
 

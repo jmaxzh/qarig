@@ -185,6 +185,8 @@ fn job_view(core: &Core, conn: &Connection, r: JobRow) -> Result<JobView, Fail> 
         local: files::changes(conn, r.id, r.git_commit.as_deref())?,
         commit: r.git_commit,
         files: files::of_job(conn, r.id)?,
+        saved: crate::saved::views(conn, r.id)?,
+        series: crate::saved::left(conn, r.id)?,
         state: r.state,
         outcome: r.outcome,
         node_outcome: r.node_outcome.filter(|o| Some(*o) != r.outcome),

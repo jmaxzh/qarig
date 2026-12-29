@@ -141,6 +141,8 @@ export function waitingText({ waitingFor: wait, setup }: Pick<JobView, 'waitingF
       return text.draining(wait.node);
     case 'setup':
       return setup === null ? text.setupStarting : setupText(setup);
+    case 'series':
+      return text.waitingSeries(wait.heldBy);
     case 'node_offline':
       return text.nodeOffline(wait.node);
     case 'rejected':

@@ -182,7 +182,7 @@ pub struct DispatchJobParams {
     pub client_request_id: Option<ClientRequestId>,
     /// The working directory on the node: `{"kind": "directory", "path": "..."}`. It must
     /// lie under one of the node's allowed workspace roots. Give either this or `repo`.
-    #[serde(default, deserialize_with = "optional_workspace")]
+    #[serde(default, deserialize_with = "WorkspaceSpec::deserialize_strict_option")]
     pub workspace: Option<WorkspaceSpec>,
     /// Instead of `workspace`: a git repository registered on the nodes, by name (never a
     /// path or a URL). The job runs in a new worktree of its own.
@@ -296,14 +296,29 @@ impl DispatchJobParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunCommandParams {
-    /// The node that runs it (see `list_nodes`: `commands` says whether it does).
-    pub node: NodeName,
+    /// The node that runs it (see `list_nodes`: `commands` says whether it does). Not with `in`.
+    #[serde(default)]
+    pub node: Option<NodeName>,
     /// The program and its arguments, for example `["git", "log", "-1"]`. No shell reads them;
     /// for pipes, variables or several commands name one: `["pwsh", "-NoProfile", "-Command",
-    /// "..."]`, `["bash", "-c", "..."]`.
+    /// "..."]`, `["bash", "-c", "..."]`. With `files`, `save` or `in`, the machine replaces
+    /// `{files}` by the directory of the files sent along, `{out}` by one for what the command
+    /// makes, and `{out:N}` by that of the earlier job N (also `QARIG_FILES`, `QARIG_OUT`).
     pub command: Vec<String>,
+    /// An ended job to go on from, instead of `node`, `workspace` and `repo`: on its machine, in
+    /// its directory as it is, with the files it got. For the next round of the same work.
+    #[serde(default, rename = "in")]
+    pub in_job: Option<JobId>,
+    /// Paths of files and directories on this machine to send along, at most 32.
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// Files and directories to send back when it ended, also when it failed, for example
+    /// `["{out}/result.json"]`. The result's `saved` says where each lies on this machine
+    /// (`localPath`); of a command that takes longer than this call, `get_report` fetches them.
+    #[serde(default)]
+    pub save: Vec<String>,
     /// Where it runs, as for `dispatch_job`: this or `repo`.
-    #[serde(default, deserialize_with = "optional_workspace")]
+    #[serde(default, deserialize_with = "WorkspaceSpec::deserialize_strict_option")]
     pub workspace: Option<WorkspaceSpec>,
     /// A git repository registered on the node. The command runs in the node's own checkout as it
     /// is, or with `ref` in a new worktree.
@@ -337,21 +352,28 @@ pub struct RunCommandParams {
 pub const DEFAULT_RUN_WAIT_S: u32 = 60;
 
 impl RunCommandParams {
-    /// The API request; an error says what does not go together.
+    /// The API request, without `files`, whose content is sent first; an error says what does
+    /// not go together.
     pub fn into_request(self, dispatcher: Dispatcher) -> Result<RunRequest, &'static str> {
         let workspace = match (self.workspace, self.repo) {
-            (Some(_), Some(_)) | (None, None) => return Err("give either workspace or repo"),
+            (None, None) if self.git_ref.is_some() => return Err("ref needs repo"),
+            (None, None) if self.in_job.is_some() => None,
+            (Some(_), Some(_)) | (None, None) => return Err("give either workspace, repo or in"),
             (Some(_), None) if self.git_ref.is_some() => return Err("ref needs repo"),
-            (Some(workspace), None) => workspace,
+            (Some(workspace), None) => Some(workspace),
             (None, Some(repo)) => {
                 let own = self.git_ref.is_none();
-                WorkspaceSpec::of_repo(repo, self.git_ref, own).ok_or("ref cannot be used here")?
+                let spec = WorkspaceSpec::of_repo(repo, self.git_ref, own);
+                Some(spec.ok_or("ref cannot be used here")?)
             }
         };
         Ok(RunRequest {
             command: self.command,
             node: self.node,
             workspace,
+            in_job: self.in_job,
+            files: Vec::new(),
+            save: self.save,
             title: self.title,
             task: self.task,
             resources: self.resources,
@@ -360,16 +382,6 @@ impl RunCommandParams {
             dispatcher,
         })
     }
-}
-
-/// [`WorkspaceSpec::deserialize_strict`] for a field that may be missing or `null`.
-fn optional_workspace<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<WorkspaceSpec>, D::Error> {
-    Option::<serde_json::Value>::deserialize(deserializer)?
-        .map(WorkspaceSpec::deserialize_strict)
-        .transpose()
-        .map_err(serde::de::Error::custom)
 }
 
 /// Parameters of `wait_jobs`.

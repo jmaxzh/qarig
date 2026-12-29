@@ -10,7 +10,7 @@
 //!        --mcp-config <job>/config/mcp.json --strict-mcp-config
 //!        [--plugin-dir <job>/plugin]
 //!        [--json-schema '<verdict schema>']
-//!        [--setting-sources user]
+//!        [--setting-sources user [--add-dir <the job's files> <the job's out>]]
 //!        --permission-mode <mode> [--tools <built-in tools>] [--allowedTools mcp__<server>__*,...]
 //!        --settings <job>/config/settings.json
 //! ```
@@ -407,6 +407,15 @@ pub(crate) fn build_plan(
     }
     if confined {
         args.extend(["--setting-sources".to_owned(), "user".to_owned()]);
+        if let Some(places) = &job.places {
+            // The one to read, the other to write: both lie outside the working directory.
+            args.push("--add-dir".to_owned());
+            args.extend([&places.files, &places.out].map(|dir| {
+                qarig_platform::paths::plain(dir)
+                    .to_string_lossy()
+                    .into_owned()
+            }));
+        }
     }
     args.extend(["--permission-mode".to_owned(), mode.to_owned()]);
     if let Some(tools) = tools(definition.permissions, host) {
@@ -441,6 +450,9 @@ pub(crate) fn build_plan(
             "allowUnsandboxedCommands": false,
             "failIfUnavailable": true,
         });
+        if let Some(places) = &job.places {
+            settings["sandbox"]["filesystem"] = json!({ "allowWrite": [places.out] });
+        }
     }
     files.push(PlannedFile {
         path: PathBuf::from(SETTINGS_FILE),
@@ -788,6 +800,8 @@ mod tests {
             timeout: None,
             marker: AttemptMarker::new("0b5c-node", 57),
             fork: None,
+            places: None,
+            names_places: false,
         }
     }
 
@@ -964,6 +978,45 @@ mod tests {
             Some(format!("{READ_ONLY_TOOLS},Edit,Write,NotebookEdit").as_str())
         );
         assert!(settings.get("sandbox").is_none());
+    }
+
+    #[test]
+    fn a_confined_job_may_use_its_own_directories() {
+        let places = crate::job::Places {
+            files: "/s/files".into(),
+            out: "/s/out/12".into(),
+            outs: Default::default(),
+            temp: "/t".into(),
+            root: "/s".into(),
+        };
+        for (permissions, given) in [
+            (Permissions::ReadOnly, true),
+            (Permissions::WorkspaceWrite, true),
+            (Permissions::FullAccess, false),
+        ] {
+            let mut job = job(definition(permissions));
+            job.places = Some(places.clone());
+            let dir = JobDir::new("/jobs/12-1-57");
+            let found = Found {
+                program: Path::new("claude"),
+                version: None,
+                billing: BillingMode::Unknown,
+            };
+            let plan = build_plan(&job, &dir, found, None, Host::Unix, &[])
+                .unwrap_or_else(|e| panic!("{e}"));
+            let at = plan.args.iter().position(|a| a == "--add-dir");
+            assert_eq!(at.is_some(), given, "{permissions:?}");
+            if let Some(at) = at {
+                assert_eq!(plan.args[at + 1..at + 3], ["/s/files", "/s/out/12"]);
+            }
+            let writable = &json_file(&plan, SETTINGS_FILE)["sandbox"]["filesystem"]["allowWrite"];
+            let expected = if permissions == Permissions::WorkspaceWrite {
+                json!(["/s/out/12"])
+            } else {
+                Value::Null
+            };
+            assert_eq!(*writable, expected, "{permissions:?}");
+        }
     }
 
     #[test]

@@ -40,7 +40,7 @@ use qarig_protocol::node::limits::{
     MAX_OBSERVATION_BYTES,
 };
 use qarig_protocol::node::{CheckEvidence, CheckResultEvent, KnownEvent, QuestionEvent};
-use qarig_runtimes::Redactor;
+use qarig_runtimes::{Places, Redactor};
 use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -52,6 +52,7 @@ use crate::context::Context;
 use crate::executor::AttemptIds;
 use crate::fprint;
 use crate::policy;
+use crate::series;
 use crate::store::epoch_i64;
 
 /// The name of the server among the job's MCP servers. An agent definition cannot use it in
@@ -181,6 +182,8 @@ pub(crate) struct Setup {
     pub place: fprint::Place,
     /// Where the copies of the evidence go.
     pub copies: PathBuf,
+    /// The job's place, where evidence may lie as well.
+    pub places: Places,
     /// Whether evidence may lie outside the working directory (`full-access` jobs, which can
     /// read everything anyway).
     pub anywhere: bool,
@@ -300,9 +303,8 @@ impl Drop for Registration {
     }
 }
 
-/// What the agent is told about reporting, added to the job's prompt. `evidence_dir` is
-/// where its files should go, when qarig made a place for them.
-pub(crate) fn instructions(checks: &[CheckSpec], evidence_dir: Option<&Path>, ask: bool) -> String {
+/// What the agent is told about reporting, added to the job's prompt.
+pub(crate) fn instructions(checks: &[CheckSpec], ask: bool) -> String {
     let mut text = String::from("\n\n---\n# Checks\n\nFind out whether each of these holds:\n\n");
     for check in checks {
         text.push_str(&format!("- {}: {}\n", check.id, check.title));
@@ -333,12 +335,6 @@ pub(crate) fn instructions(checks: &[CheckSpec], evidence_dir: Option<&Path>, as
              decide yourself, do not ask.\n",
         );
     }
-    if let Some(dir) = evidence_dir {
-        text.push_str(&format!(
-            "\nSave screenshots and other evidence in `{}`; git ignores that directory.\n",
-            dir.display()
-        ));
-    }
     text
 }
 
@@ -355,14 +351,6 @@ pub(crate) fn reminder(missing: &[CheckId]) -> String {
          otherwise `blocked` or `not_tested` with the reason. Do not test anything further, and do not repeat your report.",
         ids.join(", ")
     )
-}
-
-/// Makes `.qarig/evidence/<lease epoch>/` in a worktree of the job's own. A `.gitignore` in
-/// `.qarig` hides it from git: from `git status` and `git add`, and from the checks before
-/// the worktree is removed.
-pub(crate) fn make_evidence_dir(worktree: &Path, ids: AttemptIds) -> std::io::Result<PathBuf> {
-    let epoch = ids.epoch.get().to_string();
-    crate::files::own_dir(worktree, &[EVIDENCE_DIR_NAME, &epoch])
 }
 
 /// `POST /report/{token}/mcp`: one JSON-RPC message.
@@ -516,9 +504,9 @@ struct AskArgs {
 }
 
 /// A copied file.
-struct Copied {
-    sha256: Sha256Digest,
-    size: u64,
+pub(crate) struct Copied {
+    pub sha256: Sha256Digest,
+    pub size: u64,
 }
 
 impl Session {
@@ -835,9 +823,12 @@ impl Session {
             ));
         }
         let inside = qarig_platform::paths::resolve(&self.setup.working_dir)
-            .is_ok_and(|dir| qarig_platform::paths::is_within(&path, &dir));
+            .is_ok_and(|dir| qarig_platform::paths::is_within(&path, &dir))
+            || series::holds(Some(&self.setup.places), &path);
         if !inside && !self.setup.anywhere {
-            return Err(refused("must lie in the working directory"));
+            return Err(refused(
+                "must lie in the working directory or in the directory you were given",
+            ));
         }
         let name = path
             .file_name()
@@ -853,7 +844,12 @@ impl Session {
         let copies = self.setup.copies.clone();
         let redactor = ctx.redactor().clone();
         let source = path.clone();
-        let copied = tokio::task::spawn_blocking(move || copy(&source, &copies, room, &redactor))
+        let limits = Limits {
+            file: MAX_EVIDENCE_BYTES,
+            all: MAX_EVIDENCE_BYTES_PER_ATTEMPT,
+            room,
+        };
+        let copied = tokio::task::spawn_blocking(move || copy(&source, &copies, limits, &redactor))
             .await
             .map_err(|e| refused(&format!("cannot be copied: {e}")))?
             .map_err(|e| refused(&e.to_string()))?;
@@ -879,7 +875,7 @@ fn status_name(status: CheckStatus) -> &'static str {
     }
 }
 
-fn media_type(name: &str) -> Option<&'static str> {
+pub(crate) fn media_type(name: &str) -> Option<&'static str> {
     let extension = name.rsplit_once('.')?.1.to_ascii_lowercase();
     Some(match extension.as_str() {
         "png" => "image/png",
@@ -905,9 +901,25 @@ pub(crate) fn names_another_machine(path: &Path) -> bool {
     )
 }
 
+/// How much may be copied.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Limits {
+    /// The largest file.
+    pub file: u64,
+    /// All files of an attempt.
+    pub all: u64,
+    /// What is left of that.
+    pub room: u64,
+}
+
 /// Copies `source` to `copies/<sha256>` with the known secrets masked, whatever kind of file it
 /// is: a log need not be valid UTF-8, and Windows writes some as UTF-16.
-fn copy(source: &Path, copies: &Path, room: u64, redactor: &Redactor) -> std::io::Result<Copied> {
+pub(crate) fn copy(
+    source: &Path,
+    copies: &Path,
+    limits: Limits,
+    redactor: &Redactor,
+) -> std::io::Result<Copied> {
     let too_large = |limit: u64, what: &str| {
         std::io::Error::other(format!("is too large: {what} may have {} MiB", limit >> 20))
     };
@@ -918,14 +930,11 @@ fn copy(source: &Path, copies: &Path, room: u64, redactor: &Redactor) -> std::io
         return Err(std::io::Error::other("is not a file"));
     }
     let size = meta.len();
-    if size > MAX_EVIDENCE_BYTES {
-        return Err(too_large(MAX_EVIDENCE_BYTES, "one file"));
+    if size > limits.file {
+        return Err(too_large(limits.file, "one file"));
     }
-    if size > room {
-        return Err(too_large(
-            MAX_EVIDENCE_BYTES_PER_ATTEMPT,
-            "all evidence of a job together",
-        ));
+    if size > limits.room {
+        return Err(too_large(limits.all, "all files of a job together"));
     }
     let mut hash = Sha256::new();
     let mut written = 0u64;

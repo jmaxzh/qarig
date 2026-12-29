@@ -88,6 +88,15 @@ pub struct StartJob {
     /// that say they can (`NodeInfo.setup`) get such a job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<ContinueFrom>,
+    /// Whether the command, or the steps, name the job's places (protocol 1.10): `{files}` is the
+    /// directory with the files that came along, `{out}` the one for what the job makes, and
+    /// `{out:N}` that of job N of the same series. The node puts the paths there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub places: bool,
+    /// Files and directories to send back once the command ended, however it ended (protocol
+    /// 1.10): paths on the node, which may begin with a place. Answered with `saved_files`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub save: Vec<String>,
 }
 
 /// A commit that is not on the repository's remote (protocol 1.5).

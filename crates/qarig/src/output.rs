@@ -174,6 +174,24 @@ pub fn job_detail(job: &JobView) -> String {
     if !job.files.is_empty() {
         let _ = writeln!(out, "  files:     {}", file_names(&job.files));
     }
+    for file in &job.saved {
+        let name = file.path.as_deref().unwrap_or(&file.asked);
+        let why = file.problem.as_ref().map(|why| format!(": {why}"));
+        let _ = writeln!(
+            out,
+            "  saved:     {name} ({}{})",
+            wire(&file.state),
+            why.unwrap_or_default()
+        );
+    }
+    if let Some(left) = &job.series {
+        let _ = writeln!(
+            out,
+            "  left:      {} ({})",
+            left.path,
+            bytes_text(left.bytes)
+        );
+    }
     let _ = writeln!(out, "  state:     {}", wire(&job.state));
     let _ = writeln!(out, "  outcome:   {}", opt(job.outcome.as_ref()));
     if let Some(node_outcome) = &job.node_outcome {
@@ -372,6 +390,21 @@ pub fn local_code(changes: &LocalChanges) -> String {
         }
     }
     text
+}
+
+/// `1.4 GB`.
+pub fn bytes_text(bytes: u64) -> String {
+    let mut size = bytes as f64;
+    for unit in ["bytes", "KB", "MB"] {
+        if size < 1000.0 {
+            return match unit {
+                "bytes" => format!("{bytes} bytes"),
+                _ => format!("{size:.1} {unit}"),
+            };
+        }
+        size /= 1000.0;
+    }
+    format!("{size:.1} GB")
 }
 
 fn file_names(files: &[JobFile]) -> String {

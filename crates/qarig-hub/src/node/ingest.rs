@@ -897,6 +897,35 @@ fn apply(
             }
             Ok(new)
         }
+        KnownEvent::SavedFiles(e) => {
+            // Also of an attempt the hub already ended, like the results of checks.
+            let Some(a) = owned(tx, node, e.job.get(), e.attempt.get(), e.lease_epoch.get())?
+            else {
+                return Ok(false);
+            };
+            let new = crate::saved::store(tx, e)?;
+            if new {
+                fx.job(a.job);
+            }
+            Ok(new)
+        }
+        KnownEvent::SeriesDirectory(e) => {
+            let Some(a) = owned(tx, node, e.job.get(), e.attempt.get(), e.lease_epoch.get())?
+            else {
+                return Ok(false);
+            };
+            tx.execute(
+                "UPDATE attempts SET series_path = ?3, series_bytes = ?4 WHERE job = ?1 AND attempt = ?2",
+                params![
+                    i64_of(a.job),
+                    a.attempt,
+                    truncate_text(&e.path, MAX_PATH_BYTES).0,
+                    i64_of(e.bytes)
+                ],
+            )?;
+            fx.job(a.job);
+            Ok(true)
+        }
         KnownEvent::Question(e) => {
             let Some(a) = owned(tx, node, e.job.get(), e.attempt.get(), e.lease_epoch.get())?
             else {

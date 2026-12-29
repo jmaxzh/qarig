@@ -178,6 +178,16 @@ impl WorkspaceSpec {
             None => Ok(spec),
         }
     }
+
+    /// [`Self::deserialize_strict`] for a field that may be missing or `null`.
+    pub(crate) fn deserialize_strict_option<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Self>, D::Error> {
+        Option::<serde_json::Value>::deserialize(deserializer)?
+            .map(Self::deserialize_strict)
+            .transpose()
+            .map_err(de::Error::custom)
+    }
 }
 
 /// The kind of program that dispatched a job.

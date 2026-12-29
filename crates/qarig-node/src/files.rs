@@ -1,11 +1,11 @@
 //! Code and files of the dispatching machine that go along with a job (ADR 0029): fetched from
-//! the hub's blob endpoint while the attempt is prepared, checked, and put into the job's own
-//! worktree. Files land in its `.qarig/files/`, which git ignores; code is a git bundle the
-//! repository fetches from ([`crate::repos::fetch_local`]).
+//! the hub's blob endpoint while the attempt is prepared, and checked. Files land in the
+//! directory of the job's series ([`crate::series`]); code is a git bundle the repository
+//! fetches from ([`crate::repos::fetch_local`]).
 //!
-//! An earlier job may have used the worktree, and its agent may have put links in place of
-//! directories there. The node, which no sandbox holds back, writes only through directories it
-//! checked ([`own_dir`]) and replaces what is in the way without following it.
+//! An earlier job of the series may have put links in place of directories there. The node,
+//! which no sandbox holds back, writes only through directories it checked ([`real_dir`]) and
+//! replaces what is in the way without following it.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,28 +16,21 @@ use qarig_protocol::Sha256Digest;
 use qarig_protocol::domain::JobFile;
 use qarig_protocol::ids::LeaseEpoch;
 use qarig_protocol::node::{CodeBundle, RejectReason, StartJob};
+use qarig_runtimes::Places;
 
 use crate::blob::{DownloadError, digest_file};
 use crate::bundle::{self, BundleError};
 use crate::context::Context;
 use crate::policy::Rejection;
+use crate::series::INCOMING as INCOMING_DIR_NAME;
 use crate::worktree::remove_tree;
 
-/// The directory of qarig's in a worktree it made for a job; git ignores what is in it.
-pub(crate) const WORKTREE_DIR_NAME: &str = ".qarig";
-
-/// Where files that go along with a job lie in it.
-const FILES_DIR_NAME: &str = "files";
-
-/// Where they are while they arrive.
-const INCOMING_DIR_NAME: &str = "incoming";
-
-/// What the `.gitignore` in [`WORKTREE_DIR_NAME`] says.
-const IGNORE_ALL: &str = "*\n";
+/// Where an earlier version put the files, in the job's worktree.
+const EARLIER_PLACE: [&str; 2] = [".qarig", "files"];
 
 /// `name` in `parent` as a directory that is really there: made if there is none, an error if
 /// something else, such as a link, has its name.
-fn real_dir(parent: &Path, name: &str) -> io::Result<PathBuf> {
+pub(crate) fn real_dir(parent: &Path, name: &str) -> io::Result<PathBuf> {
     let dir = parent.join(name);
     match std::fs::create_dir(&dir) {
         Ok(()) => return Ok(dir),
@@ -51,29 +44,6 @@ fn real_dir(parent: &Path, name: &str) -> io::Result<PathBuf> {
         "`{}` was replaced by something that is not a directory",
         dir.display()
     )))
-}
-
-/// The directory `path` in qarig's own directory of a job's worktree. No program of an earlier
-/// job may run there any more.
-pub(crate) fn own_dir(worktree: &Path, path: &[&str]) -> io::Result<PathBuf> {
-    let own = real_dir(worktree, WORKTREE_DIR_NAME)?;
-    let ignore = own.join(".gitignore");
-    let is_ours = ignore
-        .symlink_metadata()
-        .is_ok_and(|meta| meta.is_file() && meta.len() == IGNORE_ALL.len() as u64)
-        && std::fs::read(&ignore).is_ok_and(|text| text == IGNORE_ALL.as_bytes());
-    if !is_ours {
-        match std::fs::remove_file(&ignore) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => {}
-        }
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&ignore)
-            .and_then(|mut file| io::Write::write_all(&mut file, IGNORE_ALL.as_bytes()))?;
-    }
-    path.iter().try_fold(own, |dir, name| real_dir(&dir, name))
 }
 
 /// Deletes whatever is at `path`, without following a link.
@@ -99,7 +69,7 @@ fn rejection(what: &str, error: &BundleError) -> Rejection {
 }
 
 /// Refuses what would not fit on the disk of `dir`.
-fn check_room(ctx: &Context, dir: &Path, bytes: u64) -> Result<(), Rejection> {
+pub(crate) fn check_room(ctx: &Context, dir: &Path, bytes: u64) -> Result<(), Rejection> {
     let wanted = bytes.saturating_add(ctx.config.node.min_free_disk_bytes);
     match qarig_platform::free_disk_bytes(dir) {
         Ok(free) if free < wanted => Err(Rejection::new(
@@ -176,12 +146,12 @@ pub(crate) fn forget_incoming(node_dir: &Path) -> io::Result<()> {
     }
 }
 
-/// Puts the files that go along with a job into its worktree; returns the directory they are
-/// in. One with the name of a file of an earlier job there replaces it.
+/// Puts the files that go along with a job into the directory of its series and returns it. One
+/// with the name of a file of an earlier job there replaces it.
 pub(crate) async fn bring(
     ctx: &Context,
     command: &StartJob,
-    worktree: &Path,
+    places: &Places,
 ) -> Result<Option<PathBuf>, Rejection> {
     if command.files.is_empty() {
         return Ok(None);
@@ -206,20 +176,15 @@ pub(crate) async fn bring(
         .iter()
         .map(|file| file.size.saturating_mul(1 + u64::from(file.directory)))
         .fold(0, u64::saturating_add);
-    check_room(ctx, worktree, bytes)?;
-    let unavailable = |e: io::Error| {
-        rejection(
-            &format!("`{}`", worktree.join(WORKTREE_DIR_NAME).display()),
-            &BundleError::Io(e),
-        )
-    };
-    let own = own_dir(worktree, &[]).map_err(unavailable)?;
+    check_room(ctx, &places.root, bytes)?;
+    let unavailable =
+        |e: io::Error| rejection(&format!("`{}`", places.root.display()), &BundleError::Io(e));
     // Left by a job that was stopped here.
-    clear(&own.join(INCOMING_DIR_NAME))
+    clear(&places.root.join(INCOMING_DIR_NAME))
         .await
         .map_err(unavailable)?;
-    let incoming = real_dir(&own, INCOMING_DIR_NAME).map_err(unavailable)?;
-    let files = real_dir(&own, FILES_DIR_NAME).map_err(unavailable)?;
+    let incoming = real_dir(&places.root, INCOMING_DIR_NAME).map_err(unavailable)?;
+    let files = places.files.clone();
     for file in &command.files {
         bring_one(ctx, file, &incoming, &files)
             .await
@@ -229,9 +194,15 @@ pub(crate) async fn bring(
     Ok(Some(files))
 }
 
-/// Where the files are that a job's setup got.
-pub(crate) fn brought(command: &StartJob, worktree: &Path) -> Option<PathBuf> {
-    (!command.files.is_empty()).then(|| worktree.join(WORKTREE_DIR_NAME).join(FILES_DIR_NAME))
+/// Where the files are that a job's setup got, maybe from an earlier version of the node.
+pub(crate) fn brought(command: &StartJob, places: &Places, worktree: &Path) -> Option<PathBuf> {
+    let name = &command.files.first()?.name;
+    let earlier = EARLIER_PLACE
+        .iter()
+        .fold(worktree.to_path_buf(), |dir, name| dir.join(name));
+    let moved = places.files.join(name).symlink_metadata().is_err()
+        && earlier.join(name).symlink_metadata().is_ok();
+    Some(if moved { earlier } else { places.files.clone() })
 }
 
 async fn bring_one(
@@ -307,46 +278,28 @@ mod tests {
     }
 
     #[test]
-    fn qarigs_directory_is_made_once_and_ignored() -> io::Result<()> {
+    fn a_directory_is_made_once_and_never_through_something_else() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         for _ in 0..2 {
-            let made = own_dir(dir.path(), &["evidence", "7"])?;
-            assert_eq!(made, dir.path().join(".qarig").join("evidence").join("7"));
-            assert!(made.is_dir());
+            assert_eq!(real_dir(dir.path(), "files")?, dir.path().join("files"));
         }
-        let ignore = dir.path().join(".qarig").join(".gitignore");
-        assert_eq!(std::fs::read_to_string(&ignore)?, "*\n");
-        std::fs::write(&ignore, "")?;
-        own_dir(dir.path(), &[])?;
-        assert_eq!(std::fs::read_to_string(&ignore)?, "*\n");
+        std::fs::write(dir.path().join("out"), "x")?;
+        assert!(real_dir(dir.path(), "out").is_err());
         Ok(())
     }
 
-    #[test]
-    fn a_file_in_place_of_a_directory_is_refused() -> io::Result<()> {
-        let dir = tempfile::tempdir()?;
-        std::fs::write(dir.path().join(".qarig"), "x")?;
-        assert!(own_dir(dir.path(), &[]).is_err());
-        Ok(())
-    }
-
-    /// What an earlier agent left there does not lead the node out of the worktree.
+    /// What an earlier job left there does not lead the node elsewhere.
     #[cfg(unix)]
     #[tokio::test]
     async fn links_are_not_followed() -> io::Result<()> {
         let (dir, outside) = (tempfile::tempdir()?, tempfile::tempdir()?);
         let victim = outside.path().join("victim");
         std::fs::write(&victim, "mine")?;
-        link(outside.path(), &dir.path().join(".qarig"));
-        assert!(own_dir(dir.path(), &[]).is_err());
-        std::fs::remove_file(dir.path().join(".qarig"))?;
-
-        std::fs::create_dir(dir.path().join(".qarig"))?;
-        link(&victim, &dir.path().join(".qarig").join(".gitignore"));
-        link(outside.path(), &dir.path().join(".qarig").join("files"));
-        assert!(own_dir(dir.path(), &["files"]).is_err());
-        clear(&dir.path().join(".qarig").join("files")).await?;
-        own_dir(dir.path(), &["files"])?;
+        let files = dir.path().join("files");
+        link(outside.path(), &files);
+        assert!(real_dir(dir.path(), "files").is_err());
+        clear(&files).await?;
+        real_dir(dir.path(), "files")?;
         assert_eq!(std::fs::read_to_string(&victim)?, "mine");
         Ok(())
     }

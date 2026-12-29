@@ -378,6 +378,7 @@ fn harness_parts(
         BlobClient::new(&url),
     );
     ctx.worktrees.git = crate::testgit::TestGit::new(dir.path()).runner();
+    ctx.temp_dir = ctx.data_dir.clone();
     (ctx, runtime, work, dir)
 }
 
@@ -480,6 +481,8 @@ fn start_job_in(work: &Path, job: u64, epoch: u64, permissions: Permissions) -> 
         code: None,
         files: vec![],
         setup: None,
+        places: false,
+        save: vec![],
     }
 }
 
@@ -612,6 +615,7 @@ fn stop(job: u64, epoch: u64) -> StopJob {
     }
 }
 
+mod places;
 mod worktrees;
 
 #[tokio::test]

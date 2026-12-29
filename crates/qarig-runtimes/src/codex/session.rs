@@ -298,7 +298,10 @@ async fn establish(
                 settings.thread_method()
             ))
         })?;
-    check_sandbox(&started["sandbox"], &settings.sandbox, &settings.cwd)?;
+    let writable: Vec<&Path> = std::iter::once(settings.cwd.as_path())
+        .chain(settings.writable.as_deref())
+        .collect();
+    check_sandbox(&started["sandbox"], &settings.sandbox, &writable)?;
     let text = |value: &Value| value.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
     Ok(Established {
         thread_id: thread_id.to_owned(),
@@ -310,11 +313,11 @@ async fn establish(
 
 /// Refuses the job when the sandbox `thread/start` reports is wider than the one asked
 /// for (`requested`, a sandbox mode): a stronger kind, network access, or a writable root
-/// outside the working directory. A Codex that reports no sandbox is not checked.
+/// outside `writable`, the working directory and the job's own. A Codex that reports no sandbox is not checked.
 pub(crate) fn check_sandbox(
     sandbox: &Value,
     requested: &str,
-    cwd: &Path,
+    writable: &[&Path],
 ) -> Result<(), RuntimeError> {
     if !sandbox.is_object() {
         return Ok(());
@@ -342,7 +345,10 @@ pub(crate) fn check_sandbox(
     if sandbox["networkAccess"] == Value::Bool(true) {
         return widened("network access is enabled".to_owned());
     }
-    let cwd_resolved = qarig_platform::paths::resolve(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let writable: Vec<PathBuf> = writable
+        .iter()
+        .map(|dir| qarig_platform::paths::resolve(dir).unwrap_or_else(|_| dir.to_path_buf()))
+        .collect();
     let roots = sandbox["writableRoots"]
         .as_array()
         .map(Vec::as_slice)
@@ -351,11 +357,14 @@ pub(crate) fn check_sandbox(
         let Some(root) = root.as_str() else {
             return widened(format!("unreadable writable root {root}"));
         };
-        let inside = qarig_platform::paths::resolve(Path::new(root))
-            .is_ok_and(|root| qarig_platform::paths::is_within(&root, &cwd_resolved));
+        let inside = qarig_platform::paths::resolve(Path::new(root)).is_ok_and(|root| {
+            writable
+                .iter()
+                .any(|dir| qarig_platform::paths::is_within(&root, dir))
+        });
         if !inside {
             return widened(format!(
-                "writable root `{root}` is outside the working directory"
+                "writable root `{root}` is outside the working directory and the job's own"
             ));
         }
     }
@@ -1095,7 +1104,11 @@ mod tests {
         std::fs::create_dir_all(cwd.join("out")).unwrap_or_else(|e| panic!("{e}"));
         let inner = cwd.join("out").to_string_lossy().into_owned();
         let outer = work.path().to_string_lossy().into_owned();
-        let check = |sandbox: Value, requested: &str| check_sandbox(&sandbox, requested, &cwd);
+        let own = work.path().join("job");
+        std::fs::create_dir(&own).unwrap_or_else(|e| panic!("{e}"));
+        let given = own.to_string_lossy().into_owned();
+        let check =
+            |sandbox: Value, requested: &str| check_sandbox(&sandbox, requested, &[&cwd, &own]);
         let refused = |result: Result<(), RuntimeError>| {
             matches!(result, Err(RuntimeError::SandboxWidened(_)))
         };
@@ -1110,7 +1123,7 @@ mod tests {
         );
         assert!(
             check(
-                json!({"type": "workspaceWrite", "writableRoots": [inner]}),
+                json!({"type": "workspaceWrite", "writableRoots": [inner, given]}),
                 "workspace-write"
             )
             .is_ok()

@@ -44,7 +44,7 @@
       ]
     },
     "files": {
-      "description": "Files and directories of the dispatching machine the agent gets, at most 32, each\nuploaded before (`PUT /api/v1/uploads/{sha256}`). Only for a `git_worktree` workspace.",
+      "description": "Files and directories of the dispatching machine the agent gets, at most 32, each\nuploaded before (`PUT /api/v1/uploads/{sha256}`).",
       "type": "array",
       "items": {
         "$ref": "#/$defs/JobFile"

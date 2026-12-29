@@ -336,11 +336,32 @@ pub struct SetupArgs {
 
 /// `run`.
 #[derive(Debug, Args)]
-#[command(group = clap::ArgGroup::new("place").required(true).args(["workspace", "repo"]))]
+#[command(group = clap::ArgGroup::new("place").required(true).args(["workspace", "repo", "in_job"]))]
 pub struct RunCommandArgs {
     /// The machine (see `status --nodes`).
-    #[arg(long, value_name = "NAME")]
-    pub node: NodeName,
+    #[arg(
+        long,
+        value_name = "NAME",
+        required_unless_present = "in_job",
+        conflicts_with = "in_job"
+    )]
+    pub node: Option<NodeName>,
+    /// Go on from this ended job: on its machine, in its directory as it is, with the files it got.
+    #[arg(long = "in", value_name = "JOB", conflicts_with = "git_ref")]
+    pub in_job: Option<JobId>,
+    /// A file or directory of this machine to send along (repeatable). The command finds it in
+    /// `{files}`, also `QARIG_FILES`.
+    #[arg(long = "file", value_name = "PATH")]
+    pub files: Vec<PathBuf>,
+    /// A file or directory to send back when the command has ended, also when it failed
+    /// (repeatable), for example '{out}/result.json' (quoted for PowerShell): `{out}`, also `QARIG_OUT`, is a directory for
+    /// what it makes. `{out:12}` is that of job 12, which this one goes on from.
+    #[arg(long, value_name = "PATH")]
+    pub save: Vec<String>,
+    /// Write the files sent back into this directory, over files of the same names. Without it, fetch them later with
+    /// `qarig report JOB --out DIR`.
+    #[arg(long, value_name = "DIR", requires = "save", conflicts_with = "detach")]
+    pub out: Option<PathBuf>,
     /// The directory on that machine it runs in, under one of its `workspace_roots`.
     #[arg(long, short, value_name = "DIR")]
     pub workspace: Option<String>,
@@ -386,7 +407,8 @@ pub struct ReportArgs {
     /// Every job of this task that has checks.
     #[arg(long)]
     pub task: Option<TaskId>,
-    /// Write `report.md` and the evidence into this directory.
+    /// Write `report.md` and the evidence into this directory; of a command, the files it sent
+    /// back.
     #[arg(long, value_name = "DIR")]
     pub out: Option<PathBuf>,
 }

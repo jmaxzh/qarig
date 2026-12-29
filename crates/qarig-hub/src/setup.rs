@@ -26,6 +26,29 @@ fn plan(job: &JobCore) -> Option<SetupPlan> {
     serde_json::from_str(&job.prompt).ok()
 }
 
+/// Whether `job` is a setup.
+pub(crate) fn is(job: &JobCore) -> bool {
+    plan(job).is_some()
+}
+
+/// Whether steps name the places of their job, which older nodes do not know.
+pub(crate) fn names_places(steps: &[SetupStep]) -> bool {
+    steps.iter().flat_map(|step| &step.command).any(|part| {
+        ["{files}", "{out}", "{out:"]
+            .iter()
+            .any(|place| part.contains(place))
+    })
+}
+
+/// [`names_places`] of the setup with this id.
+pub(crate) fn needs_places(conn: &Connection, setup: u64) -> Result<bool, Fail> {
+    let setup = store::job(conn, setup)?;
+    Ok(setup
+        .as_ref()
+        .and_then(plan)
+        .is_some_and(|plan| names_places(&plan.steps)))
+}
+
 /// The jobs that wait for the setup `job`.
 pub(crate) fn waiting_on(conn: &Connection, job: u64) -> Result<Vec<u64>, Fail> {
     let mut stmt = conn.prepare_cached(
@@ -475,6 +498,17 @@ mod tests {
         assert_eq!(before.still_done(&steps(&["install"])), 0);
         assert_eq!(before.still_done(&steps(&["install", "build"])), 1);
         assert_eq!(earlier(&["install"], 0).still_done(&steps(&["install"])), 0);
+    }
+
+    #[test]
+    fn steps_that_name_places_need_a_node_that_knows_them() {
+        let with = |part: &str| {
+            let mut steps = steps(&["install", "unpack"]);
+            steps[1].command.push(part.to_owned());
+            names_places(&steps)
+        };
+        assert!(with("{files}/a.zip") && with("x={out}") && with("{out:12}/a"));
+        assert!(!with("files") && !with("{ out }"));
     }
 
     #[test]

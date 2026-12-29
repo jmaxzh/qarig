@@ -112,7 +112,7 @@ How a definition is applied per job (items marked *spike* are verified before im
 | Session id | from `thread/start` | chosen up front with `--session-id` (UUID v5 of the node instance and the lease epoch) | `sessionId` |
 | Verdict | `turn/start.outputSchema` | `--json-schema` (`structured_output` in the result message) | last message in a fixed format |
 | Usage | per request: the rollout's `token_usage_record` lines (read after the job); total: the protocol's token totals; telemetry for cross-checking | per request: the `claude_code.api_request` telemetry events, keyed by `request_id`; total: the `result` message's `modelUsage`; transcripts are uploaded, not parsed ([ADR 0023](adr/0023-m1b-claude-code-telemetry-and-usage.md)) | `usage_update` (context only); per request from the agent's own telemetry where it has it |
-| Permissions | `approvalPolicy`, `sandbox`; `-c sandbox_workspace_write.writable_roots=[]` and `.network_access=false`, so the user's or a project's configuration cannot widen `workspace-write`; the sandbox `thread/start` reports is checked | `--permission-mode` and an allow-list of built-in tools (`--tools`), [ADR 0023](adr/0023-m1b-claude-code-telemetry-and-usage.md): `dontAsk` with reading, planning and subagent tools; `acceptEdits` adds file edits, and Bash in Claude Code's sandbox on macOS and Linux (none on native Windows, which has no sandbox); `bypassPermissions` for `full-access`; no network tools below it; `system/init` is checked; a `workspace-write` job is refused (`policy_denied`) when settings Claude Code knows (managed, user, the workspace's project and local) list `permissions.additionalDirectories` or allow file edits outside the workspace | permission requests answered per definition |
+| Permissions | `approvalPolicy`, `sandbox`; `-c sandbox_workspace_write.writable_roots=[<the job's own directory>]` and `.network_access=false`, so the user's or a project's configuration cannot widen `workspace-write`; the sandbox `thread/start` reports is checked | `--permission-mode` and an allow-list of built-in tools (`--tools`), [ADR 0023](adr/0023-m1b-claude-code-telemetry-and-usage.md): `dontAsk` with reading, planning and subagent tools; `acceptEdits` adds file edits, and Bash in Claude Code's sandbox on macOS and Linux (none on native Windows, which has no sandbox); `bypassPermissions` for `full-access`; no network tools below it; `system/init` is checked; a `workspace-write` job is refused (`policy_denied`) when settings Claude Code knows (managed, user, the workspace's project and local) list `permissions.additionalDirectories` or allow file edits outside the workspace | permission requests answered per definition |
 
 - Each job gets its own directory. Codex runs one app-server process per job and keeps the machine's normal login.
 - Skills reach the node as bundles (blobs the hub packs from `skills/<name>/` in its data directory). The node fetches
@@ -129,6 +129,9 @@ How a definition is applied per job (items marked *spike* are verified before im
   the worktree and, for code that was sent along with a job, refs below `refs/qarig/local/` that go with the worktree, nothing else. Fetching and creating run one at a time per repository and may take 15 minutes. A
   worktree of a job whose agent never started is removed at once; a later job can run in any other one by its path
   while it is there. When worktrees go is in §9.7.
+- **The directory of a series** ([ADR 0036](adr/0036-a-directory-for-a-series-of-jobs.md)). A job and those that go on from it share
+  `<worktree_root>/j-<first job>-<lease epoch>/`, wherever they work: `files/` holds what came along, `out/<job>/` what each job
+  makes. Jobs find them in `QARIG_FILES` and `QARIG_OUT`. They run one at a time. Commands get a temporary directory of the series as well.
 - After start, the node checks `mcpServerStatus/list` and refuses to run the job if any MCP server other than the job's
   own is active. Without the switches above, a ChatGPT-logged-in Codex loads its apps connector (about 300 tools,
   including payment and deployment tools) into every job. Codex 0.180 also lists switched-off servers (the desktop
@@ -509,7 +512,8 @@ digest. Plain text is hashed with known secret values masked. Credential files (
   `user.id`, `user.account_id`, `user.account_uuid`, `organization.id`, `enduser.*`) never leave it, whatever a runtime
   allows; in the uploaded telemetry archive their values are masked. Accounts are stored as HMACs with a
   per-installation key, computed on the node. Known secret values are replaced before data leaves the node. Files
-  are removed by age: the hub's copies of raw output, transcripts and telemetry after `[hub] keep_files_days` (30), job
+  are removed by age: the hub's copies of raw output, transcripts, telemetry and files commands sent back after `[hub] keep_files_days` (30), evidence after
+  `[hub] keep_evidence_days` (365), job
   directories on the nodes after `[node] keep_job_dirs_days` (7) once the hub has their files, or after two weeks
   without, with a notice on the job. Database rows stay until `qarig purge` (planned) deletes them by age or job.
 - **Worktrees** are removed `[node] keep_worktrees_days` (7) after the last job in them ended, and only when nothing in
@@ -531,6 +535,7 @@ digest. Plain text is hashed with known secret values masked. Credential files (
   worktrees on a disk that is not there. Only directories recorded in `node.db` are touched. A file
   `.qarig-worktrees` marks the worktree root: without it the node takes the root's disk to be away, forgets nothing
   and creates nothing there.
+- **The directories of series** are not removed yet, apart from empty ones and those of jobs that never started.
 - **Ages.** The node looks when it starts and every hour, the hub every hour. Something is old only when two looks an hour
   apart both find it old, so a system clock that jumps ahead for a moment removes nothing. The first look after a start
   removes nothing for its age.
