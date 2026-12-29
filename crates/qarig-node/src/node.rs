@@ -234,8 +234,7 @@ impl Node {
         }
         let ctx = Arc::new(ctx);
         let executor = Executor::new(ctx.clone());
-        executor.recover().await;
-        executor.put_away_rest().await;
+        let lost = executor.recover().await;
         worktree::end_recorded_git(&ctx.store).await;
         ctx.events.flush().await;
         match ctx.store.claim(token.id().as_str(), hubs_own) {
@@ -248,6 +247,8 @@ impl Node {
             // Sending them under another identity is what must not happen.
             Err(e) => return Err(e.into()),
         }
+        // Only now is it known whose hub hears of it.
+        executor.put_away_rest(lost).await;
         // Before any attempt is prepared, so no bundle is in use yet.
         match bundle::prune(&ctx.data_dir) {
             Ok(0) => {}

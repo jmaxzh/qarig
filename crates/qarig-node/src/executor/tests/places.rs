@@ -193,7 +193,7 @@ async fn files_are_sent_back_after_a_restart_too() {
     });
     undo.unwrap_or_else(|e| panic!("{e}"));
     let next = Executor::new(h.ctx.clone());
-    next.put_away_rest().await;
+    next.put_away_rest(Vec::new()).await;
     let again: Vec<SavedFile> =
         serde_json::from_value(saved().await[0]["files"].clone()).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(again, files);
@@ -237,4 +237,29 @@ async fn commands_get_a_temporary_directory_of_their_own() {
     h.send(&h.start_job(8, 4)).await;
     h.settle().await;
     assert_eq!(trees(&h), [""; 0]);
+}
+
+/// With its disk away nothing is known of a directory: it does not count as empty.
+#[tokio::test]
+async fn a_directory_whose_disk_is_away_is_not_taken_for_empty() {
+    let h = commands();
+    h.send(&write(&h, 7, 3, "{out}/r.ini")).await;
+    h.settle().await;
+    let (root, away) = (h.ctx.worktrees.root.clone(), h.ctx.data_dir.join("away"));
+    std::fs::rename(&root, &away).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::create_dir(&root).unwrap_or_else(|e| panic!("{e}"));
+    series::tidy(&h.ctx, &h.executor, LeaseEpoch::new(3));
+    h.send(&after(write(&h, 8, 4, "{out}/r.ini"), 7, 3)).await;
+    h.settle().await;
+    let rejected = h.of_kind("job_rejected");
+    assert_eq!(rejected[0]["reason"], "repo_unavailable", "{rejected:?}");
+    assert_eq!(std::fs::read_dir(&root).map(Iterator::count).ok(), Some(0));
+
+    std::fs::remove_dir(&root).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::rename(&away, &root).unwrap_or_else(|e| panic!("{e}"));
+    h.send(&after(write(&h, 8, 5, "{out}/r.ini"), 7, 3)).await;
+    h.settle().await;
+    let out = root.join("j-7-3").join("out");
+    assert_eq!(round(&out.join("7").join("r.ini")), "[a]\n\tround = 3\n");
+    assert!(out.join("8").join("r.ini").is_file());
 }

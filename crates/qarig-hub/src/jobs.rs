@@ -185,6 +185,9 @@ pub(crate) fn dispatch(core: &Core, request: DispatchRequest) -> Result<Dispatch
     needs.model_listed = request.model.is_some();
     needs.effort_listed = request.effort.is_some();
     needs.setup = before.is_some();
+    if let Some(Before::New(made)) = &before {
+        needs.series |= setup::names_places(&made.steps);
+    }
     create(
         core,
         &NewJob {
@@ -1086,6 +1089,9 @@ pub(crate) fn continue_job(
     needs.model_listed = request.model.is_some();
     needs.effort_listed = request.effort.is_some();
     needs.setup = before.is_some();
+    if let Some(Before::New(made)) = &before {
+        needs.series |= setup::names_places(&made.steps);
+    }
     create(
         core,
         &NewJob {

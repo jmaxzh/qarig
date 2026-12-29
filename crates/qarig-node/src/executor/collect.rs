@@ -202,7 +202,6 @@ impl Executor {
             }
         };
         let mut state = FileState::Uploaded;
-        let mut done = Vec::new();
         for (sha256, name, media_type, saved) in rows {
             let copy = dir
                 .path()
@@ -221,6 +220,10 @@ impl Executor {
                 state = FileState::Pending;
                 continue;
             }
+            if saved {
+                // It is not uploaded again, so the event has to be safe first.
+                self.ctx.events.flush().await;
+            }
             let noted = self.ctx.store.with_conn(|conn| {
                 conn.execute(
                     "UPDATE evidence SET uploaded = 1
@@ -230,15 +233,11 @@ impl Executor {
             });
             if let Err(e) = noted {
                 tracing::error!(error = %e, "cannot record that evidence was uploaded");
-            } else if saved {
-                done.push(copy);
             }
         }
         // The original is where the command made it. Not while another name still needs the copy.
         if state == FileState::Uploaded {
-            for copy in done {
-                let _ = std::fs::remove_file(copy);
-            }
+            self.forget_copies(ids, dir);
         }
         let any: Result<bool, _> = self.ctx.store.with_conn(|conn| {
             conn.query_row(
@@ -251,6 +250,19 @@ impl Executor {
             return FileState::Nothing;
         }
         state
+    }
+
+    /// Deletes the copies of the files an attempt sent back, once the hub has them all.
+    fn forget_copies(&self, ids: AttemptIds, dir: &JobDir) {
+        let sent = self.ctx.store.with_conn(|conn| {
+            conn.prepare("SELECT sha256 FROM evidence WHERE lease_epoch = ?1 AND saved = 1")?
+                .query_map([epoch_i64(ids.epoch)], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()
+        });
+        for sha256 in sent.unwrap_or_default() {
+            let copies = dir.path().join(crate::report::EVIDENCE_DIR_NAME);
+            let _ = std::fs::remove_file(copies.join(sha256));
+        }
     }
 
     /// Uploads the files the runtime returns for the attempt's session, as masked copies,

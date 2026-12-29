@@ -354,11 +354,11 @@ pub struct RunCommandArgs {
     #[arg(long = "file", value_name = "PATH")]
     pub files: Vec<PathBuf>,
     /// A file or directory to send back when the command has ended, also when it failed
-    /// (repeatable), for example `{out}/result.json`: `{out}`, also `QARIG_OUT`, is a directory for
+    /// (repeatable), for example '{out}/result.json' (quoted for PowerShell): `{out}`, also `QARIG_OUT`, is a directory for
     /// what it makes. `{out:12}` is that of job 12, which this one goes on from.
     #[arg(long, value_name = "PATH")]
     pub save: Vec<String>,
-    /// Write the files sent back into this directory. Without it, fetch them later with
+    /// Write the files sent back into this directory, over files of the same names. Without it, fetch them later with
     /// `qarig report JOB --out DIR`.
     #[arg(long, value_name = "DIR", requires = "save", conflicts_with = "detach")]
     pub out: Option<PathBuf>,

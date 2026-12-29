@@ -170,6 +170,19 @@ async fn files_go_along_and_come_back_round_after_round() -> TestResult {
         "{shown}"
     );
 
+    // Where the files cannot be written, the result of the command counts all the same.
+    std::fs::write(f.here.path().join("taken"), "")?;
+    let full = f
+        .cli(&[
+            "--json", "run", "--in", "3", "--save", "{files}", "--out", "taken", "--", "git",
+            "config", "--get", "no.such",
+        ])
+        .await?;
+    assert_eq!(full.status.code(), Some(1), "{}", text(&full.stderr));
+    let view: Value = serde_json::from_slice(&full.stdout)?;
+    assert_eq!(view["verdict"], "failed", "{view}");
+    assert!(view["saved"][0]["notFetched"].is_string(), "{view}");
+
     // A version, a machine or a second place do not go with `--in`.
     for more in [["--ref", "main"], ["--node", "local"], ["--workspace", "x"]] {
         let args = [

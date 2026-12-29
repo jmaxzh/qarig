@@ -123,7 +123,7 @@ impl QarigMcp {
                 serde_json::from_value(report["saved"].clone()).unwrap_or_default();
             if let (Some(job), false) = (&params.job, files.is_empty()) {
                 let dir = self.saved_dir(*job);
-                let places = saved::fetch(client, &files, &dir, reports::MAX_FETCHED_BYTES).await?;
+                let places = saved::fetch(client, &files, &dir, reports::MAX_FETCHED_BYTES).await;
                 saved::add_places(&mut report, &places);
             }
         }
@@ -265,13 +265,9 @@ impl QarigMcp {
                         reports::forget_old(&self.downloads);
                         // What is still on its way then, `get_report` fetches.
                         let left = until.saturating_duration_since(tokio::time::Instant::now());
-                        let files = saved::arrived(&client, job, Some(left)).await?;
                         let dir = self.saved_dir(job);
-                        let places =
-                            saved::fetch(&client, &files, &dir, reports::MAX_FETCHED_BYTES).await?;
-                        view["saved"] = serde_json::to_value(&files)
-                            .map_err(|e| Failure::internal(e.to_string()))?;
-                        saved::add_places(&mut view, &places);
+                        let most = reports::MAX_FETCHED_BYTES;
+                        saved::add_to(&mut view, &client, job, &dir, Some(left), most).await;
                     }
                     return Ok(view);
                 }

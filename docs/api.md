@@ -358,7 +358,8 @@ program without an agent ([ADR 0033](adr/0033-commands-without-an-agent.md), [AD
 - **`save`**: at most 32 paths on the node, relative ones in the working directory; a directory stands for the files in it, 256 in all. They
   are taken once the command has ended, however it ended: 2 GiB per file, 16 GiB together.
 - With one of the three, the node replaces in `command` and `save` `{files}` by the directory of the files that came along, `{out}` by the one for what this
-  command makes, and `{out:N}` by that of job N of the same series. Without them the braces stay as they are.
+  command makes, and `{out:N}` by that of job N of the same series. Without them the braces stay as they are. `${out}` stays in any case: it is a
+  shell's variable. The steps of a setup are always read this way. A program whose own text has these braces gets it from a file, or uses `QARIG_OUT`.
 - `JobView.saved` and `JobReport.saved`: per file `asked`, `path` (where it goes, with `/`), `sha256`, `size`, `received` and `state`: `pending`, `available`
   (`GET /files/{sha256}`), `gone` or `failed` with the `problem`. The command may have ended before they are all there, and what became of them does
   not change its outcome. `path` was written by the machine: check it before you create a file from it.

@@ -160,14 +160,18 @@ pub(crate) async fn open(
             .map_err(unreadable)?
             .is_none_or(|now| now.emptied);
     let there = series.path.symlink_metadata().is_ok();
-    if fresh && there {
-        return Err(Rejection::new(
-            RejectReason::WorkspaceUnavailable,
-            format!(
-                "`{}` exists, and this node did not create it",
-                series.path.display()
-            ),
-        ));
+    if fresh {
+        for dir in [&series.path, &series.temp] {
+            if !gone(dir) {
+                return Err(Rejection::new(
+                    RejectReason::WorkspaceUnavailable,
+                    format!(
+                        "`{}` exists, and this node did not create it",
+                        dir.display()
+                    ),
+                ));
+            }
+        }
     }
     let made_here = series.id == epoch;
     if !there && !emptied && !worktree::root_is_there(&series.path) {
@@ -299,10 +303,19 @@ fn split(path: &Path) -> io::Result<(&Path, &str)> {
 
 /// Removes, after an attempt ended, those of its directories nothing is in. Only empty ones can
 /// go this way. The caller holds the lock.
-pub(crate) fn tidy(ctx: &Context, epoch: LeaseEpoch) {
+pub(crate) fn tidy(ctx: &Context, executor: &Executor, epoch: LeaseEpoch) {
     let Ok(Some(places)) = places(&ctx.store, epoch) else {
         return;
     };
+    // While its disk is away, nothing says what is in it.
+    if !worktree::root_is_there(&places.root) {
+        return;
+    }
+    // Another job of the series may be about to use the others.
+    if others_active(ctx, executor, epoch) {
+        let _ = std::fs::remove_dir(&places.out);
+        return;
+    }
     for dir in [
         &places.temp,
         &places.out,
@@ -326,6 +339,24 @@ pub(crate) fn tidy(ctx: &Context, epoch: LeaseEpoch) {
     if let Err(e) = noted {
         tracing::error!(error = %e, "cannot record that a directory without content was removed");
     }
+}
+
+/// Whether another attempt of the series is being prepared or runs. A hub before protocol 1.10
+/// does not keep them apart. What cannot be read counts as one.
+fn others_active(ctx: &Context, executor: &Executor, epoch: LeaseEpoch) -> bool {
+    let others: Result<Vec<i64>, DbError> = ctx.store.with_conn(|conn| {
+        conn.prepare(
+            "SELECT o.lease_epoch FROM series_uses u JOIN series_uses o ON o.series = u.series
+              WHERE u.lease_epoch = ?1 AND o.lease_epoch <> ?1",
+        )?
+        .query_map([epoch_i64(epoch)], |row| row.get(0))?
+        .collect()
+    });
+    others.map_or(true, |others| {
+        others.into_iter().any(|other| {
+            executor.is_active(LeaseEpoch::new(u64::try_from(other).unwrap_or_default()))
+        })
+    })
 }
 
 fn gone(path: &Path) -> bool {
@@ -415,7 +446,7 @@ pub(crate) async fn discard_unused(ctx: &Context, executor: &Executor, epoch: Le
     if started {
         return;
     }
-    tidy(ctx, epoch);
+    tidy(ctx, executor, epoch);
     let forget = if others {
         "DELETE FROM series_uses WHERE lease_epoch = ?1"
     } else {

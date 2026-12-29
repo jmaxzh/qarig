@@ -100,6 +100,8 @@ impl Places {
             let place = rest
                 .find('}')
                 .map(|end| (&rest[1..end], &rest[end + 1..]))
+                // `${out}` is a shell's variable.
+                .filter(|_| !filled.ends_with('$'))
                 .and_then(|(name, after)| {
                     let dir = match name {
                         "files" => Ok(&self.files),
@@ -482,6 +484,7 @@ mod tests {
             "{ out }",
             "{out:x}",
             "${files:-}",
+            "${out}",
             "{ {file} }",
             "awk '{print}'",
         ] {

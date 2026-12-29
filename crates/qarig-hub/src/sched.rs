@@ -861,7 +861,10 @@ fn own_needs(conn: &Connection, job: &JobCore) -> Result<Option<Needs>, Fail> {
         !job.save.is_empty()
             || (needs.command && job.continues.is_some() && !crate::setup::is(job)),
     );
-    needs.setup = job.setup.is_some();
+    if let Some(setup) = job.setup {
+        needs.setup = true;
+        needs.series |= crate::setup::needs_places(conn, setup)?;
+    }
     Ok(Some(needs))
 }
 

@@ -149,6 +149,10 @@ impl Executor {
                 "code goes only into a worktree of the job's own",
             ));
         }
+        if let Some(from) = command.setup.as_ref().or(command.continues.as_ref()) {
+            // What it sends back is copied before another version is checked out.
+            drop(self.hold_series(from.lease_epoch).await);
+        }
         let (working_dir, commit) = self.workspace(command).await?;
         let place = self.place(command, &working_dir).await;
         let (places, using) = series::open(&self.ctx, command).await?;

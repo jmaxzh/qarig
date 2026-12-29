@@ -642,7 +642,10 @@ pub(crate) fn start_job_frame(
         code: crate::files::code(conn, job.id)?,
         // A plain command gets its arguments as they are, whatever braces are in them.
         places: job.runtime == RuntimeId::Command.to_string()
-            && (!files.is_empty() || !job.save.is_empty() || job.continues.is_some()),
+            && (!files.is_empty()
+                || !job.save.is_empty()
+                || job.continues.is_some()
+                || crate::setup::is(job)),
         save: job.save.clone(),
         files,
         setup: job.setup.map(|setup| setup_from(conn, setup)).transpose()?,

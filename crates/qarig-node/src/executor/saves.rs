@@ -32,6 +32,8 @@ struct Found {
     /// Where it goes, with `/`.
     path: String,
     size: u64,
+    /// Why it cannot be taken.
+    problem: Option<String>,
 }
 
 impl Executor {
@@ -50,7 +52,7 @@ impl Executor {
     ) {
         let saved = self.send_back(ids).await;
         if tree_gone {
-            series::tidy(&self.ctx, ids.epoch);
+            series::tidy(&self.ctx, self, ids.epoch);
         }
         drop(using);
         series::say_what_is_left(&self.ctx, ids).await;
@@ -61,13 +63,15 @@ impl Executor {
         }
     }
 
-    /// Goes on with what an earlier run of the node did not get to.
-    pub async fn put_away_rest(self: &Arc<Self>) {
+    /// Goes on with what an earlier run of the node did not get to: files to send back, and what
+    /// the attempts it lost have left.
+    pub async fn put_away_rest(self: &Arc<Self>, mut rest: Vec<AttemptIds>) {
         let rows: Result<Vec<(i64, i64, u32)>, _> = self.ctx.store.with_conn(|conn| {
             conn.prepare(
                 "SELECT s.lease_epoch, l.job, l.attempt FROM saves s
                    JOIN launches l ON l.lease_epoch = s.lease_epoch
                   WHERE s.done = 0 AND l.ended_at_ms IS NOT NULL
+                    AND l.foreign_attempt = 0
                     AND coalesce(l.process_end, '') <> 'not_started'",
             )?
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
@@ -87,11 +91,32 @@ impl Executor {
                 attempt: AttemptNo::new(attempt),
                 epoch: LeaseEpoch::new(number(epoch)),
             };
+            if !rest.contains(&ids) {
+                rest.push(ids);
+            }
+        }
+        for ids in rest {
+            if self.is_foreign(ids.epoch) {
+                continue;
+            }
             // Before a job can go on from it.
             let using = self.hold_series(ids.epoch).await;
             let this = Arc::clone(self);
             self.spawn(async move { this.put_away(ids, false, using).await });
         }
+    }
+
+    /// Whether an attempt belongs to an earlier registration of the node, whose hub no longer
+    /// hears of it.
+    fn is_foreign(&self, epoch: LeaseEpoch) -> bool {
+        let foreign = self.ctx.store.with_conn(|conn| {
+            conn.query_row(
+                "SELECT foreign_attempt FROM launches WHERE lease_epoch = ?1",
+                [epoch_i64(epoch)],
+                |row| row.get(0),
+            )
+        });
+        matches!(foreign, Ok(true))
     }
 
     fn asked(&self, epoch: LeaseEpoch) -> Result<Option<Asked>, crate::db::DbError> {
@@ -213,6 +238,9 @@ fn take(ctx: &Context, asked: &Asked, copies: &Path) -> Vec<SavedFile> {
         left = left.saturating_sub(found.len());
         for file in found {
             let mut one = || -> Result<BlobRef, String> {
+                if let Some(problem) = &file.problem {
+                    return Err(problem.clone());
+                }
                 if !names.insert(file.path.to_lowercase()) {
                     return Err("another file goes to the same place".to_owned());
                 }
@@ -291,6 +319,7 @@ fn find(
             source: resolved,
             path: base,
             size: meta.len(),
+            problem: None,
         });
     } else if meta.is_dir() {
         let mut pending = vec![(resolved, base)];
@@ -309,12 +338,15 @@ fn find(
                     .map_err(|e| format!("it cannot be read: {e}"))?;
                 if kind.is_dir() {
                     pending.push((entry.path(), path));
-                } else if kind.is_file() {
+                } else {
+                    let file = kind.is_file();
                     found.push(Found {
                         asked: index,
                         source: entry.path(),
                         path,
                         size: entry.metadata().map_or(0, |meta| meta.len()),
+                        problem: (!file)
+                            .then(|| "it is a link or no file: name it itself".to_owned()),
                     });
                 }
                 if found.len() > most {
@@ -331,14 +363,12 @@ fn find(
     } else {
         return Err("it is neither a file nor a directory".to_owned());
     }
-    for file in &found {
+    for file in &mut found {
         if let Some(why) = qarig_platform::paths::relative_path_problem(&file.path) {
-            return Err(format!("the name of `{}` {why}", file.path.escape_debug()));
-        }
-        if file.path.len() > MAX_SAVED_PATH_BYTES {
-            return Err(format!(
-                "the path of `{}` in it is longer than {MAX_SAVED_PATH_BYTES} bytes",
-                file.path
+            file.problem = Some(format!("its name {why}"));
+        } else if file.path.len() > MAX_SAVED_PATH_BYTES {
+            file.problem = Some(format!(
+                "its path is longer than {MAX_SAVED_PATH_BYTES} bytes"
             ));
         }
     }

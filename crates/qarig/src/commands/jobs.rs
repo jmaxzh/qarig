@@ -379,7 +379,7 @@ pub async fn report(client: &ApiClient, args: ReportArgs, out: Output) -> Result
         } else {
             job.saved.clone()
         };
-        let places = saved::fetch(client, &files, &dir, u64::MAX).await?;
+        let places = saved::fetch(client, &files, &dir, u64::MAX).await;
         if out.json {
             let mut value = json!({ "saved": files });
             saved::add_places(&mut value, &places);
@@ -602,11 +602,7 @@ pub async fn run(
     let finished: JobView = decode(view.clone())?;
     if out.json {
         if let Some(dir) = &args.out {
-            let files = saved::arrived(client, job, None).await?;
-            let places = saved::fetch(client, &files, dir, u64::MAX).await?;
-            view["saved"] =
-                serde_json::to_value(&files).map_err(|e| Failure::internal(e.to_string()))?;
-            saved::add_places(&mut view, &places);
+            saved::add_to(&mut view, client, job, dir, None, u64::MAX).await;
         }
         out.print_json(&view);
         return Ok(command_exit_code(&finished));
@@ -632,7 +628,7 @@ pub async fn run(
 async fn fetch_saved(client: &ApiClient, job: JobId, dir: &std::path::Path) {
     let fetched = async {
         let files = saved::arrived(client, job, None).await?;
-        let places = saved::fetch(client, &files, dir, u64::MAX).await?;
+        let places = saved::fetch(client, &files, dir, u64::MAX).await;
         let late = files.iter().any(|file| file.state == SavedState::Pending);
         Ok::<_, Failure>((saved::lines(&files, &places), late))
     };

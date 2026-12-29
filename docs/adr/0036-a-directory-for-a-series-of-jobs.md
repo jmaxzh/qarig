@@ -30,10 +30,11 @@ moves a file for about every second command, and so went back to `ssh` and `scp`
   - `--in` takes any ended job that started: a command, a setup, an agent's job. It never starts elsewhere instead, and takes no `--ref`: another
     version is another start.
 - **`{files}`, `{out}` and `{out:N}`** in a command stand for the paths, which the caller cannot know. Only in a command that uses one of the three
-  options: in any other the braces are its own. `QARIG_FILES` and `QARIG_OUT` say the same to every job.
+  options, and in the steps of a setup: in any other the braces are its own. `${out}` stays, since it is a shell's variable. `QARIG_FILES` and `QARIG_OUT` say the same to every job.
 - **The jobs of a series run one at a time.** The hub holds the others back (`waitingFor.reason = series`).
 - **An agent is told one thing**: what it makes goes there, and what it changes in the machine's settings it changes back. With `workspace-write` its
-  own `out` is the one directory it may write besides its working directory.
+  own `out` is the one directory Codex may write besides its working directory. Claude Code has one list of further directories to read and
+  write, so it may write `files/` too, as it could when they were in the worktree.
 - **Evidence is kept for a year** (`[hub] keep_evidence_days`), other files for 30 days as before. Nothing can make evidence again, and it is small.
 
 ## Consequences
@@ -44,6 +45,8 @@ moves a file for about every second command, and so went back to `ssh` and `scp`
 - **Nothing in these directories is removed yet**, except empty ones and those of jobs that never started. `status` and `report` say where they are and how
   large. Removing them by age needs a question to the hub first (does a waiting job need them?) and comes next.
 - An agent with full access and a command can still write anywhere on the machine. The directory gives what they make a home; it does not stop them.
+- Files sent back and evidence count towards what one node may have on the hub (64 GiB). Whoever sends back many large files reaches it before they expire
+  after 30 days; the board says so. A limit that removes the least used of them comes with removing by age.
 - A saved file is stored twice for a moment: the node copies it before the next job can change it, and deletes the copy once the hub has it.
 
 ## Alternatives considered
