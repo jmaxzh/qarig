@@ -89,7 +89,9 @@ async fn a_job_number_given_out_twice_does_not_find_the_earlier_ones_files() {
     );
     let places = series::places(&h.ctx.store, LeaseEpoch::new(11));
     let places = places.ok().flatten().unwrap_or_else(|| panic!("no places"));
-    assert_eq!(places.outs.get(&8), Some(&out.join("8-11")));
+    let again = places.outs.get(&8).unwrap_or_else(|| panic!("no out"));
+    assert!(again.ends_with("j-7-3/out/8-11"), "{}", again.display());
+    assert_eq!(round(&again.join("r.ini")), "[a]\n\tround = 11\n");
 }
 
 /// A directory nobody recorded is somebody else's.

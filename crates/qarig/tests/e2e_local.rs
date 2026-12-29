@@ -235,14 +235,7 @@ async fn code_that_is_not_pushed_is_tested_and_tested_again() -> TestResult {
     assert_eq!(read("gone.txt"), None);
     assert!(!dir.join("out").exists());
     // Next to the worktree, not in it.
-    let trees = dir.parent().ok_or("no parent")?;
-    let series = format!("j-{}-", first["id"]);
-    let files = std::fs::read_dir(trees)?
-        .flatten()
-        .find(|e| e.file_name().to_string_lossy().starts_with(&series))
-        .ok_or("no directory")?
-        .path()
-        .join("files");
+    let files = files_of(&first)?;
     let script = || std::fs::read_to_string(files.join("scripts").join("sub").join("run.sh")).ok();
     assert_eq!(
         std::fs::read(files.join("setup ü.bin"))?,
@@ -339,23 +332,51 @@ async fn code_that_is_not_pushed_is_tested_and_tested_again() -> TestResult {
     f.cluster.shutdown().await
 }
 
+/// The directory of what came along with a job that started a series: next to its worktree.
+fn files_of(first: &Value) -> TestResult<PathBuf> {
+    let worktree = Path::new(first["workingDirectory"].as_str().unwrap_or_default());
+    let series = format!("j-{}-", first["id"]);
+    let dir = std::fs::read_dir(worktree.parent().ok_or("no parent")?)?
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with(&series))
+        .ok_or("no directory")?;
+    Ok(dir.path().join("files"))
+}
+
+/// A link to a directory that needs no privilege to make.
+fn link(target: &Path, at: &Path) -> TestResult {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, at)?;
+    #[cfg(windows)]
+    {
+        let made = Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .args([at, target])
+            .output()?;
+        assert!(made.status.success(), "{made:?}");
+    }
+    Ok(())
+}
+
 /// An agent that worked in a directory cannot make the node write elsewhere the next time.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_link_an_agent_left_is_not_followed() -> TestResult {
     let f = Fixture::start().await?;
     let mut node = f.node().await?;
-    let run = [
-        "dispatch", "--agent", TEST_AGENT, "--prompt", "x", "--repo", "app",
-    ];
-    let first = f.finished(&f.cli(&run)??).await?;
-    let dir = PathBuf::from(first["workingDirectory"].as_str().unwrap_or_default());
-    let outside = f.base.join("outside");
-    std::fs::create_dir(&outside)?;
-    std::os::unix::fs::symlink(&outside, dir.join(".qarig"))?;
     let file = f.base.join("tool");
     std::fs::write(&file, "x")?;
-    let (earlier, file) = (first["id"].to_string(), arg(&file));
+    let file = arg(&file);
+    let run = [
+        "dispatch", "--agent", TEST_AGENT, "--prompt", "x", "--repo", "app", "--file", &file,
+    ];
+    let first = f.finished(&f.cli(&run)??).await?;
+    let files = files_of(&first)?;
+    assert!(files.join("tool").is_file());
+    let outside = f.base.join("outside");
+    std::fs::create_dir(&outside)?;
+    std::fs::rename(&files, f.base.join("moved"))?;
+    link(&outside, &files)?;
+    let earlier = first["id"].to_string();
     let go_on = ["continue", &earlier, "--prompt", "x", "--file", &file];
     let second = f.finished(&f.cli(&go_on)??).await?;
     assert_eq!(second["outcome"], "infra_error", "{second}");

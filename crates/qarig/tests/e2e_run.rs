@@ -40,6 +40,8 @@ impl Fixture {
         cluster.node_online().await?;
         let work = cluster.workspace().join("repo");
         std::fs::create_dir_all(&work)?;
+        // As the node names it: the temporary directory may be behind a link or a short name.
+        let work = qarig_platform::paths::plain(&qarig_platform::paths::resolve(&work)?);
         Ok(Self {
             work: work.to_string_lossy().into_owned(),
             cluster,
