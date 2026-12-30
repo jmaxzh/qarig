@@ -380,8 +380,8 @@ async fn a_job_in_a_repository_runs_on_the_node_it_names() -> TestResult {
 }
 
 /// A job ran and finished after the backup was taken; the restored hub ends it as `lost`.
-/// Its worktree belongs to the node, which knows that an agent used it: it stays until it is
-/// old enough and holds nothing to lose, like any other, also when a person names it.
+/// The hub has no record that the node ran it, so its worktree does not go for its age. A person
+/// may name it, and then it goes once it holds nothing to lose.
 #[tokio::test]
 async fn the_worktree_of_a_job_lost_in_a_restore_stays_until_it_may_go() -> TestResult {
     let mut f = Fixture::start(|_, _| Ok(())).await?;
@@ -390,6 +390,13 @@ async fn the_worktree_of_a_job_lost_in_a_restore_stays_until_it_may_go() -> Test
     let mut node = f.spawn_node()?;
     f.cluster.node_online().await?;
     node.stop(stop)?;
+    // While the hub still counts it as online it would assign the job, and the backup have that.
+    let api = f.cluster.api()?;
+    eventually(PATIENCE, || async {
+        let nodes = api.get("/api/v1/nodes").await.ok()?;
+        (nodes[0]["online"] == false).then_some(())
+    })
+    .await?;
     let job = f.dispatch(json!({})).await?;
     f.cluster.stop_hub(true).await?;
     let backup = f.base.join("backup");
@@ -452,38 +459,36 @@ async fn the_worktree_of_a_job_lost_in_a_restore_stays_until_it_may_go() -> Test
     })
     .await?
     .reason;
-    assert!(reason.contains("untracked"), "{reason}");
-    let left: TestResult<Value> = async {
-        let path = json!({ "path": dir.to_string_lossy() });
-        let api = f.cluster.api()?;
-        let listed = |nodes: Value| -> Option<Value> {
-            let kept = nodes[0]["storage"]["kept"].as_array()?.clone();
-            Some(
-                kept.into_iter()
-                    .find(|kept| kept["path"] == path["path"])
-                    .unwrap_or(Value::Null),
-            )
-        };
-        eventually(PATIENCE, || async {
-            let dir = listed(api.get("/api/v1/nodes").await.ok()?)?;
-            (!dir.is_null()).then_some(())
-        })
-        .await?;
-        let (status, body) = api.post("/api/v1/nodes/local/remove-dir", &path).await?;
-        assert_eq!(status, 200, "{body}");
-        let left = eventually(PATIENCE, || async {
-            let dir = listed(api.get("/api/v1/nodes").await.ok()?)?;
-            (dir["removing"] != true).then_some(dir)
-        });
-        left.await
-    }
-    .await;
-    let left = left?;
+    assert!(reason.contains("has no record of job"), "{reason}");
+    let api = f.cluster.api()?;
+    let path = json!({ "path": dir.to_string_lossy() });
+    // As the board shows it; null when it is not listed.
+    let listed = || async {
+        let nodes = api.get("/api/v1/nodes").await.ok()?;
+        let kept = nodes[0]["storage"]["kept"].as_array()?;
+        let found = kept.iter().find(|kept| kept["path"] == path["path"]);
+        Some(found.cloned().unwrap_or(Value::Null))
+    };
+    eventually(PATIENCE, || async {
+        listed().await.filter(|dir| !dir.is_null())
+    })
+    .await?;
+    let (status, body) = api.post("/api/v1/nodes/local/remove-dir", &path).await?;
+    assert_eq!(status, 200, "{body}");
+    let left = eventually(PATIENCE, || async {
+        listed().await.filter(|dir| dir["removing"] != true)
+    })
+    .await?;
     let refused = left["refused"].as_str().unwrap_or_default();
     assert!(refused.contains("untracked"), "{left}");
     assert!(dir.join("notes.txt").is_file());
 
+    // With nothing to lose in it, it still does not go by itself.
     std::fs::remove_file(dir.join("notes.txt"))?;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(dir.is_dir());
+    let (status, body) = api.post("/api/v1/nodes/local/remove-dir", &path).await?;
+    assert_eq!(status, 200, "{body}");
     eventually(PATIENCE, || async { (!dir.exists()).then_some(()) }).await?;
     node.stop(stop)?;
     f.cluster.shutdown().await
