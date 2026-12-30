@@ -203,6 +203,7 @@ fn merge(into: &mut Effects, from: Effects) {
     into.nodes.extend(from.nodes);
     into.steps.extend(from.steps);
     into.frames.extend(from.frames);
+    into.let_go.extend(from.let_go);
     into.wake |= from.wake;
     into.kick |= from.kick;
 }
@@ -851,6 +852,9 @@ fn apply(
                 error: e.error.clone(),
             };
             finish_attempt(core, tx, fx, &a, outcome, &ending, now)?;
+            if e.tree_gone {
+                fx.let_go.push((node.to_owned(), a.job));
+            }
             Ok(true)
         }
         KnownEvent::Notice(e) => {

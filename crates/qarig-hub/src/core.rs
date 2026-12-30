@@ -120,6 +120,8 @@ pub(crate) struct Effects {
     pub nodes: BTreeSet<String>,
     /// New steps.
     pub steps: Vec<(u64, u32, u64)>,
+    /// Jobs that ended on a node with all their processes gone ([`NodeLive::let_go`]).
+    pub let_go: Vec<(String, u64)>,
     /// Frames to send to nodes.
     pub frames: Vec<(String, HubFrame)>,
     /// A job finished or needs attention: wake waiters.
@@ -308,6 +310,18 @@ impl NodeLive {
         changed
     }
 
+    /// Forgets that `job` holds resources: it ended and its processes are gone. The next
+    /// heartbeat would say so too, but a job that waits for them should not have to. Whether
+    /// they are free the node looks up itself when it is given the next job.
+    pub(crate) fn let_go(&mut self, job: u64) {
+        for status in &mut self.resources {
+            if status.state == ResourceState::Held && status.held_by.map(JobId::get) == Some(job) {
+                status.state = ResourceState::Unknown;
+                status.held_by = None;
+            }
+        }
+    }
+
     /// Takes the resource states of a probe result.
     pub(crate) fn take_probed_resources(&mut self, probed: Vec<ResourceStatus>) {
         for status in probed {
@@ -478,6 +492,14 @@ impl Core {
     /// Applies effects that need no order between transactions; [`Self::write`] has
     /// queued the frames already.
     pub(crate) fn apply(&self, fx: Effects) {
+        if !fx.let_go.is_empty() {
+            let mut live = self.live();
+            for (node, job) in &fx.let_go {
+                if let Some(node) = live.get_mut(node) {
+                    node.let_go(*job);
+                }
+            }
+        }
         for job in fx.jobs {
             self.publish(Change::Job(job));
         }
@@ -615,6 +637,30 @@ mod tests {
         node.resources
             .first()
             .map(|r| (r.state, r.held_by.map(JobId::get)))
+    }
+
+    #[test]
+    fn a_job_that_ended_lets_go_only_of_what_it_held() {
+        let mut node = NodeLive::default();
+        for (held, after) in [
+            // Another job's, or processes that still run: only the node can say when.
+            (
+                (ResourceState::Held, Some(8)),
+                (ResourceState::Held, Some(8)),
+            ),
+            (
+                (ResourceState::Busy, Some(7)),
+                (ResourceState::Busy, Some(7)),
+            ),
+            (
+                (ResourceState::Held, Some(7)),
+                (ResourceState::Unknown, None),
+            ),
+        ] {
+            node.resources = vec![status(held.0, held.1)];
+            node.let_go(7);
+            assert_eq!(state(&node), Some(after));
+        }
     }
 
     #[test]
