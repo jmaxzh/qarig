@@ -37,8 +37,8 @@
 - **一块屏幕同时只给一个任务**：任务写明需要什么（`screen`、`phone`、`platform = "macos"`），设备没空就排队。你自己在用某个设备时，可以用一条自己的检查命令告诉节点（[怎么配](#屏幕和手机)）。
 - **逐项给结论，证据能直接打开**：派活时列出要验哪几项（`--check "A1=关掉标签页再打开，不用重新登录"`）。agent 每测完一项就上报一次，附上截图和日志，失败的还要说明旧版是不是也这样。证据会传回你的机器，在看板上看，或用 `qarig report 57 --out 报告` 导出。总判定按逐项结论算：嘴上说"全部通过"、却漏了两项，不会算通过。
 - **先问你，不直接放弃**：agent 缺账号或者拿不准时，会问你或者派活的 agent，拿到答复接着做（`qarig answer 57 "用测试账号"`）。任务在跑时也可以补一句话（`qarig message`）。
-- **不经过 agent 直接跑命令**：`qarig run --node mac-mini --repo my-app -- git log -1` 在那台机器上执行，带回输出和退出码，不耗额度；那台机器上有 agent 在干活时也能用。要那台机器的主人放行。
-- **文件带过去、结果取回来，一轮接一轮**：`qarig run --node win-laptop --workspace C:/work --file measure.ps1 --save '{out}/r1.json' --out 结果 -- pwsh -File '{files}/measure.ps1'` 把脚本带过去，跑完把结果取回来，命令失败也照样取。下一轮用 `qarig run --in 120 ...`，在任务 120 的机器和目录里接着跑，文件不用重送。每个任务的结果分开放，`qarig status` 会说明那台机器上还留着什么。
+- **不经过 agent 直接跑命令**：`qarig run --node mac-mini --repo my-app -- git log -1` 在那台机器上执行，带回输出和退出码，不耗额度；那台机器上有 agent 在干活时也能用。要那台机器的主人放行。要用管道或一次跑几条命令时，用 `--shell -- 'git log | sort'`，交给那台机器自己的 shell 执行：Windows 上是 PowerShell，其他系统是 `sh`。
+- **文件带过去、结果取回来，一轮接一轮**：`qarig run --node win-laptop --workspace C:/work --file measure.ps1 --save '{out}/r1.json' --out 结果 -- powershell -ExecutionPolicy Bypass -File '{files}/measure.ps1'` 把脚本带过去，跑完把结果取回来，命令失败也照样取。下一轮用 `qarig run --in 120 ...`，在任务 120 的机器和目录里接着跑，文件不用重送。每个任务的结果分开放，`qarig status` 会说明那台机器上还留着什么。
 - **先装依赖、构建，再启动 agent**：`--setup 步骤.json` 先在任务的目录里跑 `pnpm install`、构建这类步骤。这段时间没有模型在旁边等，屏幕也留给别的任务用；有一步失败就不启动 agent，直接带回那一步输出的末尾。
 - **模型自动取最新**：不写模型时，每个任务开始时现取那台机器上最新的 GPT Sol（Claude 用 Sonnet），不用 Codex 默认的最贵那个。派活时可以用 `--effort high` 调推理强度，或者用 `--model` 指定模型。
 - **改完接着验**：`qarig continue 57 --ref fix/login --only unfinished --prompt "cookie 现在会保留了"`，在同一台机器、同一个目录里，由记得上一轮的 agent 只验上次没通过的几项。
@@ -148,6 +148,8 @@ qarig dispatch --agent coder --repo my-repo --ref feature/login --prompt "Fix th
   ```
 
   Codex 每次调用这些工具都要你批准。在没人批准的场合（比如 `codex exec`），要在这一节里加上 `default_tools_approval_mode = "approve"` 预先批准，否则调用会失败。Codex 启动 MCP 服务时只传给它少数几个环境变量：如果设置了 `QARIG_HOME`，也要写进这一节，比如 `env = { QARIG_HOME = 'D:\qarig' }`。
+
+- 用命令行的 agent：`qarig skill --install claude`（或 `codex`）给它装一份技能，写明什么时候用、怎么用，以及这些机器上的活要经过 qarig 而不是直接 SSH，否则两个会话会在同一台机器上互相干扰。`qarig up --install` 会让它保持最新。
 
 任务在看板上按派出它的 Codex 对话线程或 Claude Code 会话归组。在 qarig 运行的任务里，命令行和 MCP 服务会拒绝再派任务，免得 agent 误派。
 

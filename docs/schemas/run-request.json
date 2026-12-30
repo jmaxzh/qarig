@@ -71,6 +71,10 @@
         "type": "string"
       }
     },
+    "shell": {
+      "description": "Whether `command` is one string, a script for the shell the node's system always has:\nWindows PowerShell on Windows, `sh` elsewhere.",
+      "type": "boolean"
+    },
     "task": {
       "description": "The task to join, as for a dispatch.",
       "anyOf": [

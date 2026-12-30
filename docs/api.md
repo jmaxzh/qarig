@@ -193,7 +193,7 @@ warning in `node_info`, and `qarig doctor` shows it.
 
 ### 3.1.1 Commands
 
-`RunRequest {command, node, workspace, title, task, resources, timeoutS, clientRequestId, dispatcher}` runs `command`, a program and its
+`RunRequest {command, shell, node, workspace, title, task, resources, timeoutS, clientRequestId, dispatcher}` runs `command`, a program and its
 arguments, on `node`, without an agent ([ADR 0033](adr/0033-commands-without-an-agent.md)). It is a job with the agent `command`:
 `untrusted.finalMessage` starts with the exit code, followed by the end of the output (at most 32 KiB), and `verdict` is `passed` for exit
 code 0. The node's owner must allow it (`[policy] allow_commands`, on the hub's own machine `allow_commands_on_hub` too), otherwise it
@@ -349,9 +349,12 @@ server do all of this; another client uploads first and then names the digests.
 
 ### 3.8 Commands: files in and out, going on
 
-`POST /commands` with `RunRequest {command, node, workspace, in, files, save, title, task, resources, timeoutS, clientRequestId, dispatcher}` runs a
+`POST /commands` with `RunRequest {command, shell, node, workspace, in, files, save, title, task, resources, timeoutS, clientRequestId, dispatcher}` runs a
 program without an agent ([ADR 0033](adr/0033-commands-without-an-agent.md), [ADR 0036](adr/0036-a-directory-for-a-series-of-jobs.md)).
 
+- **`shell`**: `command` is one string, a script for the shell the node's system always has: Windows PowerShell 5.1 on Windows, `sh` elsewhere
+  ([ADR 0038](adr/0038-what-an-agent-is-told.md)). The job's exit code is that of the script's last command. Windows PowerShell does not
+  see a program fail inside `( )`, `& { }` or a function: end such a script with `exit $LASTEXITCODE`. Without `shell` no shell reads `command`.
 - **`in`**: an ended job, of whatever kind and outcome, instead of `node` and `workspace`. The command runs on its node, in its directory as it is, with the
   files it got, and joins its task unless `task` says otherwise. `conflict`: that job has not ended or never started. When the node finds the directory
   gone, the command ends as `infra_error`. Jobs of one series run one after the other.
@@ -475,7 +478,7 @@ API types above, serialised as JSON text. Schemas: `schemas/mcp-*.json`.
 | `get_job` | `job` | `JobView` |
 | `get_job_steps` | `job`, `attempt?`, `after_seq?`, `tail?` (≤ 1000), `kinds?`, `limit?` (default 20, or `tail` when given) | `StepList`; text fields cut to 4 KiB (`truncated`) |
 | `dispatch_job` | `agent`, `prompt`, `title?`, `task?`, `task_title?`, `client_request_id?`, `workspace` or `repo` (with `ref?` or `no_worktree?`), `node?`, `requires?`, `timeout_s?`, `checks?`, `model?`, `effort?`, `setup?` (the steps) or `setup_of?`, `setup_timeout_s?`, with `repo` also `local?` instead of `ref`, and `files?` | `DispatchResponse`, with `local` (`changes`, §3.7) or the `commit` tested when `local` was given |
-| `run_command` | `command`, `node` with `workspace` or `repo` (with `ref?`), or `in`; `files?`, `save?`, `resources?`, `timeout_s?`, `wait_s?` (default 60, ≤ 280), `title?`, `task?`, `client_request_id?` | `JobView`; still `running` when it takes longer than `wait_s` |
+| `run_command` | `command`, `shell?`, `node` with `workspace` or `repo` (with `ref?`), or `in`; `files?`, `save?`, `resources?`, `timeout_s?`, `wait_s?` (default 60, ≤ 280), `title?`, `task?`, `client_request_id?` | `JobView`; still `running` when it takes longer than `wait_s` |
 | `wait_jobs` | `jobs?` or `task?`, `mode?` (`any`/`all`), `cursor?`, `timeout_s` (≤ 280) | `WaitResponse`; always with `attention` (§3.4) |
 | `stop_job` | `job`, `reason?` | `JobActionResponse` |
 | `cancel_job` | `job`, `reason?` | `JobActionResponse` |
@@ -524,7 +527,7 @@ parsed too: `invalid_request`, exit 2; `--help` and `--version` still print text
 | `qarig status <job>` | `get_job` | `GET /api/v1/jobs/{job}` |
 | `qarig logs <job> [--tail N] [--kinds K]` | `get_job_steps` | `GET /api/v1/jobs/{job}/steps` |
 | `qarig dispatch` (`--repo R` with `--ref R`, or `--local[=DIR]`; `--file PATH`; `--model M`, `--effort E`; `--setup FILE` or `--setup-of JOB`) | `dispatch_job` | `POST /api/v1/jobs`, before it `PUT /api/v1/uploads/{sha256}` |
-| `qarig run (--node N (--repo R [--ref R] \| --workspace DIR) \| --in JOB) [--file PATH] [--save PATH [--out DIR]] -- <command>` | `run_command` | `POST /api/v1/commands`; ends with the command's exit code |
+| `qarig run (--node N (--repo R [--ref R] \| --workspace DIR) \| --in JOB) [--file PATH] [--save PATH [--out DIR]] (-- <command> \| --shell -- <script>)` | `run_command` | `POST /api/v1/commands`; ends with the command's exit code |
 | `qarig wait [--any \| --all] [--attention[=CURSOR]] <jobs \| --task T>` | `wait_jobs` | `POST /api/v1/wait` |
 | `qarig stop <job>` | `stop_job` | `POST /api/v1/jobs/{job}/stop` |
 | `qarig report <job>` or `--task <task>` (`--out <dir>` writes Markdown and the evidence, of a command the files it sent back) | `get_report` | `GET /api/v1/jobs/{job}/report`, `GET /api/v1/tasks/{task}/report` |
@@ -556,6 +559,7 @@ parsed too: `invalid_request`, exit 2; `--help` and `--version` still print text
   meanwhile.
 - `up --after-restore` is for the first start after a restore from a backup (protocol §7.1).
 - `status` (job lists) and `logs` print the API's pages; `--before` and `--after-seq` fetch the next ones.
+- `skill [--install claude\|codex] [--dir <dir>] [--force]` prints or writes the skill for agents that use the CLI; it needs no hub.
 - `node install [--token-file <file>|-] [--force]`, `node uninstall [--force]`, `up --install [--force]` and
   `down [--force]` work on this machine and not through the API ([development.md §4.4](development.md#44-in-the-background)).
   They fail with `conflict` (exit 4) while jobs are being prepared or run on this machine (unless `--force`; for the hub,

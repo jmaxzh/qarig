@@ -666,6 +666,9 @@ pub async fn install(
         .install(&files, token.as_ref(), args.force)
         .await?;
     let tray = program == BackgroundProgram::Hub && tray::install(home).await;
+    if program == BackgroundProgram::Hub {
+        super::skill::refresh();
+    }
     let name = program.name();
     if out.json {
         out.print_json(&json!({

@@ -35,10 +35,11 @@ A decision is changed by adding a new ADR that supersedes the old one, never by 
 | [0028](0028-questions-messages-and-continuing.md) | Questions, messages and continuing: an acceptance run is a conversation | Accepted |
 | [0029](0029-local-code-and-files.md) | Code that is not pushed, and files: what is tested is always a commit | Amended by 0036, 0037 |
 | [0030](0030-review-findings.md) | Review findings: what a tested commit may run, and what a full disk or a sleeping hub may cost | Accepted |
-| [0031](0031-models-and-fewer-calls.md) | The newest suitable model, chosen when a job starts; fewer calls around a job | Accepted |
+| [0031](0031-models-and-fewer-calls.md) | The newest suitable model, chosen when a job starts; fewer calls around a job | Amended by 0038 |
 | [0032](0032-waiting-for-a-person.md) | What only a person can do: the job waits, says so once and starts by itself | Accepted |
-| [0033](0033-commands-without-an-agent.md) | Commands without an agent: a job that is only a program | Amended by 0035, 0036 |
+| [0033](0033-commands-without-an-agent.md) | Commands without an agent: a job that is only a program | Amended by 0035, 0036, 0038 |
 | [0034](0034-tray.md) | A tray program: the board one click away, and what needs a person said once | Accepted |
 | [0035](0035-setup-before-the-agent.md) | A setup before the agent: a job can wait for another one | Accepted |
 | [0036](0036-a-directory-for-a-series-of-jobs.md) | A directory for a series of jobs, files in and out of it, and evidence for a year | Amended by 0037 |
 | [0037](0037-removing-what-jobs-left.md) | Removing what jobs left: by age, and only with the hub's word | Accepted |
+| [0038](0038-what-an-agent-is-told.md) | What an agent is told: work goes through qarig, and the machine picks its shell | Accepted |

@@ -19,8 +19,8 @@ pub struct SetupStep {
     /// What it does, in a few words, for example `install the dependencies`.
     pub name: String,
     /// The program and its arguments, for example `["pnpm", "install"]`. No shell reads them;
-    /// for pipes or variables name one: `["pwsh", "-NoProfile", "-Command", "..."]`. Every step
-    /// is a process of its own: what it sets in its environment is gone afterwards, and what it
+    /// for pipes or variables name one: `["powershell", "-NoProfile", "-Command", "..."]` on
+    /// Windows, `["sh", "-c", "..."]` elsewhere. Every step is a process of its own: what it sets in its environment is gone afterwards, and what it
     /// leaves running is ended.
     pub command: Vec<String>,
     /// Where it runs: a directory in the job's, for example `apps/web`. Default: the job's

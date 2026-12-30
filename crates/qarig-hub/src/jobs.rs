@@ -30,6 +30,7 @@ use crate::reports;
 use crate::saved;
 use crate::sched::{self, Needs, NodeCaps};
 use crate::setup::{self, Since};
+use crate::shell;
 use crate::store::{self, Continues, Ending};
 use crate::util::{cut, enum_str, i64_of, now_ms, u64_of};
 use crate::views;
@@ -281,6 +282,16 @@ pub(crate) fn run(core: &Core, request: &RunRequest) -> Result<Dispatched, Fail>
         ));
     }
     files::check(&place.workspace, None, None, &request.files)?;
+    let command = match request.command.as_slice() {
+        [script] if request.shell => core.read(|conn| shell::command(conn, &place.node, script))?,
+        _ if request.shell => {
+            return refuse(
+                "command",
+                "with `shell`, `command` is one string: the whole script",
+            );
+        }
+        given => given.to_vec(),
+    };
     let snapshot = command_snapshot()?;
     let requires = Requirements {
         resources: request.resources.clone(),
@@ -309,7 +320,7 @@ pub(crate) fn run(core: &Core, request: &RunRequest) -> Result<Dispatched, Fail>
             snapshot: &snapshot,
             bundles: Vec::new(),
             contents: &[],
-            prompt: &serde_json::to_string(&request.command)?,
+            prompt: &serde_json::to_string(&command)?,
             title: Some(&title),
             task: request.task.as_ref().or(place.task.as_ref()),
             task_title: None,

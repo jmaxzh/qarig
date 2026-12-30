@@ -573,6 +573,7 @@ pub async fn run(
     };
     let request = RunRequest {
         command: args.command,
+        shell: args.shell,
         node: args.node,
         workspace,
         in_job: args.in_job,

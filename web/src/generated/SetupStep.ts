@@ -11,8 +11,8 @@ export type SetupStep = {
 name: string, 
 /**
  * The program and its arguments, for example `["pnpm", "install"]`. No shell reads them;
- * for pipes or variables name one: `["pwsh", "-NoProfile", "-Command", "..."]`. Every step
- * is a process of its own: what it sets in its environment is gone afterwards, and what it
+ * for pipes or variables name one: `["powershell", "-NoProfile", "-Command", "..."]` on
+ * Windows, `["sh", "-c", "..."]` elsewhere. Every step is a process of its own: what it sets in its environment is gone afterwards, and what it
  * leaves running is ended.
  */
 command: Array<string>, 

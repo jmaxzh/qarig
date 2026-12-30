@@ -35,6 +35,7 @@ mod reports;
 mod saved;
 mod sched;
 mod setup;
+mod shell;
 mod startup;
 mod store;
 mod tunnel;
