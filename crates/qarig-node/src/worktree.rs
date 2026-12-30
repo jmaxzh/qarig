@@ -305,12 +305,14 @@ impl<'a> Version<'a> {
                 base: spec.base.to_ascii_lowercase(),
                 branch: spec.branch.clone(),
                 known: spec.requires.clone(),
+                unfinished: false,
             },
             Self::Default | Self::Ref(_) => Given {
                 commit: commit.to_owned(),
                 base: commit.to_owned(),
                 branch: None,
                 known: vec![commit.to_owned()],
+                unfinished: false,
             },
         }
     }
@@ -427,6 +429,13 @@ pub(crate) async fn switch(
     };
     if matches!(version, Version::Default) {
         if let Some(given) = &worktree.given {
+            if given.unfinished {
+                return Err(lasting(
+                    "other code was on its way into it and did not arrive as a whole: send your code \
+                     along (`local`), which puts it right"
+                        .to_owned(),
+                ));
+            }
             // Whatever is there is what the job goes on with.
             return Ok(given.commit.clone());
         }
@@ -557,17 +566,47 @@ async fn replace(
             let before = code::adopt(ctx, &place, &commit, owner)
                 .await
                 .map_err(refused)?;
-            // From here on it is no worktree of the registered repository, also after a crash.
+            // From here on it is no worktree of the registered repository, also after a crash. What
+            // earlier jobs changed in it is not said in their name.
+            say_nothing_of(&ctx.store, &row.path).map_err(not_recorded)?;
             record_given(&ctx.store, row.epoch, &before).map_err(not_recorded)?;
             forget_record(&ctx.worktrees.git, checkout, &row.path).await;
             before
         }
     };
-    code::replace(ctx, &place, &before, &given, &pins, owner)
+    code::keep(ctx, &place, &before, None)
         .await
-        .map_err(refused)?;
+        .map_err(|why| {
+            refused(format!(
+                "what is there cannot be kept, so nothing was replaced: {why}"
+            ))
+        })?;
+    let on_its_way = Given {
+        unfinished: true,
+        ..before.clone()
+    };
+    record_given(&ctx.store, row.epoch, &on_its_way).map_err(not_recorded)?;
+    if let Err(broken) = code::replace(ctx, &place, &given, &pins, owner).await {
+        if broken.untouched {
+            record_given(&ctx.store, row.epoch, &before).map_err(not_recorded)?;
+        }
+        return Err(refused(broken.why));
+    }
     record_given(&ctx.store, row.epoch, &given).map_err(not_recorded)?;
     Ok(given.commit)
+}
+
+/// Notes that nothing is to be said of what the jobs so far changed in the directory `path`.
+fn say_nothing_of(store: &Store, path: &Path) -> Result<(), DbError> {
+    store
+        .with_conn(|conn| {
+            conn.execute(
+                "UPDATE launches SET changes_said = 1
+                  WHERE substr(working_dir, 1, length(?1)) = ?1",
+                [path.to_string_lossy()],
+            )
+        })
+        .map(drop)
 }
 
 fn record_given(store: &Store, epoch: LeaseEpoch, given: &Given) -> Result<(), DbError> {

@@ -246,7 +246,10 @@ pub fn apply(
     let new = stage.join("new");
     let written = contents(&top, &own, &own_temp, &changes, &new)
         .and_then(|()| replace(&top, &stage, &changes, &stamps, job));
-    let _ = std::fs::remove_dir_all(&stage);
+    // What could not be put back is there and nowhere else.
+    if written.is_ok() || !holds_files(&stage.join("old")) {
+        let _ = std::fs::remove_dir_all(&stage);
+    }
     written?;
     applied.written = changes.into_iter().map(|change| change.path).collect();
     Ok(applied)
@@ -396,6 +399,8 @@ fn replace(
         let place = top.join(&change.path);
         if put {
             let _ = std::fs::remove_file(&place);
+            // A file may have been where there is a directory now.
+            remove_empty(top, &change.path);
         }
         if moved && let Err(e) = move_file(&old.join(&change.path), &place) {
             lost.push(format!("`{}`: {e}", change.path));
@@ -405,11 +410,23 @@ fn replace(
         failure.error.message.push_str(". Everything is as it was");
     } else {
         failure.error.message.push_str(&format!(
-            ". These could not be put back, the copy named by `qarig apply` has them: {}",
+            ". These could not be put back; they are in `{}`: {}",
+            old.display(),
             lost.join("; ")
         ));
     }
     Err(failure)
+}
+
+fn holds_files(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| match entry.file_type() {
+            Ok(kind) if kind.is_dir() => holds_files(&entry.path()),
+            _ => true,
+        })
 }
 
 fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {

@@ -625,21 +625,24 @@ impl Executor {
         }
         // Other code brings its own directories.
         let there = dir.is_dir() || (switch && command.code.is_some());
-        if !now.is_some_and(|now| now.used && now.state == worktree::State::Ready) || !there {
+        let Some(found) =
+            now.filter(|now| now.used && now.state == worktree::State::Ready && there)
+        else {
             return Err(removed());
-        }
-        if self.uses(&dir) {
+        };
+        // All of it, also when the earlier job ran in a part of it.
+        if self.uses(&found.path) {
             return Err(later(format!(
                 "another job works in the worktree of job {}",
                 from.job
             )));
         }
-        if let Some(job) = self.left_running(&dir).map_err(unreadable)? {
+        if let Some(job) = self.left_running(&found.path).map_err(unreadable)? {
             return Err(later(format!(
                 "processes of job {job} may still run in the worktree"
             )));
         }
-        note_dir(&dir);
+        note_dir(&found.path);
         let code = if switch {
             self.code(command).await?
         } else {

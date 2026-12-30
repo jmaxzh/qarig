@@ -5,9 +5,9 @@ use std::collections::BTreeSet;
 
 use qarig_protocol::Sha256Digest;
 use qarig_protocol::domain::{ChangeKind, SNAPSHOT_REF};
-use qarig_protocol::ids::LeaseEpoch;
-use qarig_protocol::node::CodeBundle;
+use qarig_protocol::ids::{AttemptNo, JobId, LeaseEpoch};
 use qarig_protocol::node::blob::BlobRef;
+use qarig_protocol::node::{CodeBundle, ContinueFrom};
 
 use super::*;
 use crate::code::{self, Changes};
@@ -425,17 +425,15 @@ async fn code_that_would_overwrite_what_cannot_be_kept_is_refused() {
         .await
         .unwrap_or_else(|e| panic!("{e}"));
 
-    // Its repository led elsewhere: the branches there are not the job's.
+    assert!(!f.row(7).given.is_some_and(|given| given.unfinished));
+
+    // Its repository led elsewhere: what is there is not the job's, but its files are still kept.
     let own = dir.join(".git");
     std::fs::rename(&own, dir.with_file_name("away")).unwrap_or_else(|e| panic!("{e}"));
     put(
         &own,
         &format!("gitdir: {}\n", f.repo.app.join(".git").display()),
     );
-    let why = f.switch(&row, 10, &second).await.unwrap_err();
-    assert!(why.contains(".git"), "{why}");
-    // Without one, its files are still kept.
-    std::fs::remove_file(&own).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(
         f.switch(&row, 11, &second).await,
         Ok(second.spec.commit.clone())
@@ -521,6 +519,178 @@ async fn a_repository_that_leads_elsewhere_is_not_read() {
     assert_eq!(f.keep(&row).await.map(|kept| kept.count), Ok(1));
 }
 
+/// What was kept once can be told from what is there later, whatever a job did to its repository in between.
+#[tokio::test]
+async fn a_job_that_deletes_its_repository_does_not_spoil_the_directory() {
+    let f = fixture(Script::Complete);
+    let mine = f.mine();
+    let row = f.given(7, &f.sent(&mine, "one")).await;
+    let dir = &row.path;
+    put(dir.join("a.txt"), "committed there\n");
+    f.git.run(dir, &["commit", "--quiet", "-am", "theirs"]);
+    f.keep(&row).await.unwrap_or_else(|e| panic!("{e}"));
+    crate::worktree::remove_tree(&dir.join(".git"), Duration::from_secs(5))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    put(dir.join("later.txt"), "later\n");
+    let kept = f.keep(&row).await.unwrap_or_else(|e| panic!("{e}"));
+    let (restored, _) = f.restored(&kept.bundle.unwrap_or_else(|| panic!("nothing kept")).0);
+    let show = |what: &str| f.git.run(&restored, &["show", what]);
+    assert_eq!(show("refs/kept/now:later.txt"), "later");
+    assert_eq!(show("refs/kept/now:a.txt"), "committed there");
+    let second = f.sent(&mine, "two");
+    f.switch(&row, 8, &second)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(status(&f, dir), status(&f, &mine.dir));
+}
+
+/// Commits nothing leads to any more are kept as well, and settings that name other places change nothing.
+#[tokio::test]
+async fn commits_that_were_reset_away_are_kept() {
+    let f = fixture(Script::Complete);
+    let row = f.given(7, &f.sent(&f.mine(), "one")).await;
+    let dir = &row.path;
+    f.git.run(dir, &["stash", "--quiet", "--include-untracked"]);
+    f.git.run(dir, &["stash", "pop", "--quiet"]);
+    assert_eq!(f.keep(&row).await, Ok(Changes::default()));
+    let first = f.git.commit(dir, "lost.txt", "lost\n");
+    f.git
+        .run(dir, &["commit", "--quiet", "--amend", "-m", "other"]);
+    f.git.run(dir, &["reset", "--quiet", "HEAD~1"]);
+    std::fs::remove_file(dir.join("lost.txt")).unwrap_or_else(|e| panic!("{e}"));
+    f.git
+        .run(dir, &["config", "core.worktree", "/no/such/place"]);
+    let kept = f.keep(&row).await.unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(kept.count, 0, "{kept:?}");
+    let (restored, refs) = f.restored(&kept.bundle.unwrap_or_else(|| panic!("nothing kept")).0);
+    assert!(refs.contains("log/0") && refs.contains("log/1"), "{refs:?}");
+    let logged: Vec<String> = ["refs/kept/log/0", "refs/kept/log/1"]
+        .map(|name| f.git.run(&restored, &["rev-parse", name]))
+        .into();
+    assert!(logged.contains(&first), "{logged:?}");
+}
+
+/// Rules of the machine's owner for where pushes go are longer than ours, and still none gets out.
+#[tokio::test]
+async fn the_owners_push_rules_open_no_way_out() {
+    let f = fixture(Script::Complete);
+    let row = f.given(7, &f.sent(&f.mine(), "one")).await;
+    let remote = f.repo.app.with_file_name("o.git");
+    let remote = remote.to_string_lossy().replace('\\', "/");
+    f.git.configure(&format!(
+        "[url \"{remote}\"]\n\tpushInsteadOf = https://example.test/app.git\n"
+    ));
+    let before = remote_refs(&f);
+    f.git.run(
+        &row.path,
+        &["remote", "add", "other", "https://example.test/app.git"],
+    );
+    let pushes: [&[&str]; 3] = [
+        &["push", "https://example.test/app.git", "HEAD:refs/heads/x"],
+        &["push", "other", "HEAD:refs/heads/x"],
+        &["push", "origin", "HEAD:refs/heads/x"],
+    ];
+    for push in pushes {
+        let said = fails(&f, &row.path, push);
+        assert!(
+            said.contains("test machines do not push"),
+            "{push:?}: {said}"
+        );
+    }
+    assert_eq!(remote_refs(&f), before);
+}
+
+/// Broken off anywhere between two versions, or on the way to a repository of its own: no job runs in
+/// it, and the next code puts it right.
+#[tokio::test]
+async fn code_that_did_not_arrive_as_a_whole_is_not_worked_with() {
+    let f = fixture(Script::Complete);
+    let mine = f.mine();
+    // A worktree whose `.git` still leads to the registered repository.
+    f.run(&f.job(7, None)).await;
+    let row = f.row(7);
+    f.sql(&format!(
+        "UPDATE worktrees SET given_json = '{{\"commit\":\"{0}\",\"base\":\"{0}\",\"branch\":null,\"known\":[\"{0}\"],\"unfinished\":true}}'",
+        f.repo.main
+    ));
+    let default = async || {
+        let using = f.h.ctx.worktrees.dirs.lock(&row.path).await;
+        let command = f.job(8, None);
+        worktree::switch(&f.h.ctx, &command, &f.row(7), using, Version::Default)
+            .await
+            .map_err(|e| e.detail)
+    };
+    let why = default().await.unwrap_err();
+    assert!(why.contains("did not arrive as a whole"), "{why}");
+    // The node's own git directory was made before.
+    let home = f.h.ctx.data_dir.join("code/7");
+    std::fs::create_dir_all(&home).unwrap_or_else(|e| panic!("{e}"));
+    f.git.run(&home, &["init", "--quiet"]);
+    let objects = f.repo.app.join(".git/objects");
+    put(
+        home.join(".git/objects/info/alternates"),
+        &format!("{}\n", objects.to_string_lossy().replace('\\', "/")),
+    );
+    // Left by a git that was ended.
+    put(home.join(".git/index.lock"), "");
+    put(row.path.join("a.txt"), "half\n");
+    let code = f.sent(&mine, "one");
+    f.switch(&row, 9, &code)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(status(&f, &row.path), status(&f, &mine.dir));
+    assert!(row.path.join(".git").is_dir());
+    assert_eq!(default().await, Ok(code.spec.commit.clone()));
+    let (restored, _) = f.restored(&f.kept()[0]);
+    assert_eq!(
+        f.git.run(&restored, &["show", "refs/kept/now:a.txt"]),
+        "half"
+    );
+}
+
+/// A job in another part of the same directory counts: its files would be replaced under it.
+#[tokio::test]
+async fn a_directory_is_in_use_as_a_whole() {
+    let f = fixture(Script::Hang);
+    let mine = f.mine();
+    let code = f.sent(&mine, "one");
+    let command = f.job(7, None);
+    let repo = RepoName::new("app");
+    let made = worktree::create(&f.h.ctx, &command, &repo, Version::Local(&code), |_| {})
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    // The first job ran in `sub`, another one works in `other`.
+    f.ended(7, &made.path.join("sub"));
+    let other = made.path.join("other");
+    std::fs::create_dir(&other).unwrap_or_else(|e| panic!("{e}"));
+    let path = other.to_string_lossy().into_owned();
+    let hanging = StartJob {
+        workspace: WorkspaceSpec::Directory { path },
+        ..f.h.start_job(8, 8)
+    };
+    f.h.send(&hanging).await;
+    f.h.wait_for_phase(8, AttemptPhase::Running).await;
+    let next = StartJob {
+        continues: Some(ContinueFrom {
+            job: JobId::new(7),
+            attempt: AttemptNo::FIRST,
+            lease_epoch: LeaseEpoch::new(7),
+            job_key: None,
+            new_session: true,
+            git_ref: None,
+            usage: None,
+        }),
+        ..f.job(9, None)
+    };
+    f.h.send(&next).await;
+    until("the rejection", || !f.h.of_kind("job_rejected").is_empty()).await;
+    let (_, why) = f.rejection();
+    assert!(why.contains("another job works"), "{why}");
+    f.h.executor.stop_job(&stop(8, 8)).await;
+    f.h.settle().await;
+}
+
 /// A worktree of a branch gets a repository of its own when other code comes.
 #[tokio::test]
 async fn a_worktree_becomes_a_directory_of_its_own() {
@@ -542,6 +712,11 @@ async fn a_worktree_becomes_a_directory_of_its_own() {
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(status(&f, &row.path), status(&f, &mine.dir));
     assert_eq!(text(row.path.join("out/dep")), "installed\n");
+    // Nothing is said of it in the name of the job that ran there before.
+    assert_eq!(f.h.of_kind("code_changes").len(), 0);
+    f.h.executor.put_away_rest(Vec::new()).await;
+    f.h.settle().await;
+    assert_eq!(f.h.of_kind("code_changes").len(), 0);
     let (restored, _) = f.restored(&f.kept()[0]);
     assert_eq!(
         f.git.run(&restored, &["show", "refs/kept/now:left.txt"]),

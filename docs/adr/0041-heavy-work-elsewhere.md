@@ -27,7 +27,7 @@ place for this. It shares branches, stashes and settings with the repository of 
 - **Code that comes along gets a repository of its own**, for commands and agents alike. It borrows the objects of the registered one. It is on the commit
   and the branch the code was on, and what was not committed there is not committed here.
 - **Nothing can be pushed from it.** Test machines have no reason to push. Every push address leads to a place whose name says so, which is what git prints.
-  There is no switch. Fetching works. Whoever reads a command's output is told that only the push failed, and to suggest to the user to split a
+  A hook refuses what rules of the machine's owner lead elsewhere. There is no switch. Fetching works. Whoever reads a command's output is told that only the push failed, and to suggest to the user to split a
   script that tests and pushes in one go.
 - **What changed comes back.** After each job in such a directory the node says which files differ from what was sent. `qarig apply JOB` or
   `run --apply` writes them into the checkout.
@@ -35,8 +35,9 @@ place for this. It shares branches, stashes and settings with the repository of 
 **Nothing is lost**
 
 - **Nothing is replaced or removed that was not kept first**, on either side, whoever changed it and whenever. The node packs every file git does not ignore, the
-  branches, commits and stashes made there into a git bundle in its data directory. It stays 30 days (`[node] keep_code_days`), also when the directory
+  branches, commits and stashes made there, also commits that only a log still names, into a git bundle in its data directory. It stays 30 days (`[node] keep_code_days`), also when the directory
   goes. The hub has a copy for convenience, never the only one.
+- **Code that arrived only in part is not worked with.** When a replacement breaks off, only new code may go there next.
 - What cannot be kept is not replaced: a repository inside, more than 2 GiB, an ignored file in the way of a new one.
 - **The node never trusts the repository a job had.** A job can name programs for git to run in it. The node has a git directory of its own for each such directory,
   finds changes and checks out with it, and makes the job's anew each time.
@@ -58,10 +59,13 @@ place for this. It shares branches, stashes and settings with the repository of 
 
 - Protocol 1.13 (`start_job.subdirectory`, `code.branch`, `node_info.codeChanges`, the event `code_changes`), hub schema 14, node schema 8. A command with code needs
   such a node; agents with code still run on older ones, in a worktree as before.
-- The first round is slow: a new directory with everything installed. How much later rounds cost depends on the size of the repository.
+- The first round is slow: a new directory with everything installed. A later one took 6 seconds more than the command itself with 5,000 files and 7 with 20,000,
+  hub and node on one busy Windows machine: about 70 times git is started to look, keep and replace. That is little for tests that run for minutes, and
+  much for a command that takes a second.
 - A checkout stays here for editing. What is saved is what gets installed and built.
 - A directory with changes goes after its week like the others; until now it stayed for good.
 - Jobs with a `ref` still share the owner's repository.
+- A script that sets `core.hooksPath` or pushes with `--no-verify`, to an address the owner's own git rules lead elsewhere, still gets out where the machine is logged in. It takes all three.
 - What does not go through qarig is not moved, and what is on the disk already stays.
 - Copies of code are not masked: with secrets replaced they would be broken. They may hold what `--local` may hold.
 - Whether a file is a program and symbolic links cannot be written on Windows; they are listed.

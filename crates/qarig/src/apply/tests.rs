@@ -271,6 +271,9 @@ fn what_was_written_is_put_back_when_the_rest_cannot_be() -> TestResult {
         }
         let _ = std::fs::remove_file(there.join("d/e"));
         put(there.join("e/new"), "theirs\n");
+        // A directory where a file was.
+        let _ = std::fs::remove_file(there.join("a"));
+        put(there.join("a/x"), "theirs\n");
     });
     // Another program has it open so that nobody can move it; elsewhere, its directory is closed.
     #[cfg(windows)]
