@@ -123,7 +123,7 @@ describe('sentences in Chinese', () => {
     expect(waitingText({ waitingFor, setup })).toBe('正在准备：build（第 2 步，共 3 步）');
     expect(jobTitle({ title: 'Try it (setup)', setupFor: 8, repairFor: null })).toBe('Try it（准备）');
     expect(jobTitle({ title: 'Try it (setup)', setupFor: null, repairFor: null })).toBe('Try it (setup)');
-    expect(waitingText({ waitingFor, setup: { ...setup, repairing: true } })).toBe('“build”没成功，agent 正在修环境');
+    expect(waitingText({ waitingFor, setup: { ...setup, repairing: true } })).toBe('“build”没成功，Agent 正在修环境');
     expect(jobTitle({ title: 'Try it (repair)', setupFor: null, repairFor: 8 })).toBe('Try it（修环境）');
   });
 

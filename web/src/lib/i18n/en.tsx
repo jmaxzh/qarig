@@ -373,7 +373,7 @@ export const en = {
     sameSession: 'its agent remembers it',
     setup: 'Setup',
     setupFor: 'Setup for',
-    repairs: 'Repaired by',
+    repairs: 'Repairs',
     repairFor: 'Repairs the environment for',
     setupPassed: (steps: number) => `${steps} ${plural(steps, 'step', 'steps')} passed`,
     setupFailed: (name: string, step: number, steps: number) => `ended at ${name} (step ${step} of ${steps})`,
