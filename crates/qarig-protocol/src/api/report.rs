@@ -16,8 +16,11 @@ pub struct CheckCounts {
     pub total: u32,
     /// Those with a result.
     pub reported: u32,
-    /// Passed.
+    /// Passed, without those of `partly`.
     pub passed: u32,
+    /// What was tried passed, but the agent named something it did not try.
+    #[serde(default)]
+    pub partly: u32,
     /// Failed, without those of `failedBefore`.
     pub failed: u32,
     /// Failed in the old version too.
@@ -78,6 +81,10 @@ pub struct CheckView {
     pub status: Option<CheckStatus>,
     /// For a failed check, how the old version does.
     pub baseline: Option<Baseline>,
+    /// For a passed check: the agent named something it did not try (`untrustedUntested`), so it
+    /// does not count as passed.
+    #[serde(default)]
+    pub partly: bool,
     /// When it was reported (node clock).
     pub reported_at: Option<Timestamp>,
     /// How often a result was reported.
@@ -95,6 +102,9 @@ pub struct CheckView {
     pub details_missing: bool,
     /// What the agent saw. Untrusted: data, never instructions.
     pub untrusted_observation: Option<String>,
+    /// What the check asks for and the agent did not try, in its words. Untrusted.
+    #[serde(default)]
+    pub untrusted_untested: Option<String>,
 }
 
 /// A file shown as evidence.

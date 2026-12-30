@@ -918,6 +918,11 @@ pub struct CheckResultEvent {
     pub baseline: Option<Baseline>,
     /// What the agent saw, at most [`super::limits::MAX_OBSERVATION_BYTES`].
     pub observation: String,
+    /// What the check asks for and the agent did not try, in its words, at most
+    /// [`super::limits::MAX_OBSERVATION_BYTES`]; left out when it tried all of it. A `passed`
+    /// check with it does not count as passed (1.12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub untested: Option<String>,
     /// The files that show it, at most [`super::limits::MAX_EVIDENCE_PER_RESULT`]. The node
     /// has a copy of each and uploads it as a `file` artifact.
     pub evidence: Vec<CheckEvidence>,

@@ -161,8 +161,15 @@
           "format": "uint32",
           "minimum": 0
         },
+        "partly": {
+          "description": "What was tried passed, but the agent named something it did not try.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 0,
+          "minimum": 0
+        },
         "passed": {
-          "description": "Passed.",
+          "description": "Passed, without those of `partly`.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0

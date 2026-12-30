@@ -83,6 +83,7 @@ fn the_agent_is_told_what_to_report_and_how() {
         "- A1: A1 holds\n- A2: A2 holds",
         "tools.mcp__qarig_report__report_checks",
         "`baseline`",
+        "`untested`",
         "tools.mcp__qarig_report__ask",
     ] {
         assert!(text.contains(part), "{part}");
@@ -90,6 +91,7 @@ fn the_agent_is_told_what_to_report_and_how() {
     assert!(reminder(&[CheckId::new("A2")]).contains("no result yet: A2."));
     // Codex shows the model only the server's instructions.
     assert!(
-        INSTRUCTIONS.contains("report_checks {results: [{id, status, observation, evidence}]}")
+        INSTRUCTIONS
+            .contains("report_checks {results: [{id, status, observation, untested, evidence}]}")
     );
 }

@@ -15,9 +15,13 @@ total: number,
  */
 reported: number, 
 /**
- * Passed.
+ * Passed, without those of `partly`.
  */
 passed: number, 
+/**
+ * What was tried passed, but the agent named something it did not try.
+ */
+partly: number, 
 /**
  * Failed, without those of `failedBefore`.
  */

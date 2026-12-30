@@ -51,7 +51,8 @@ agent's built-in sub-agents are simpler. If you need a hosted service or multi-u
 - **One result per check, with evidence you can open.** List what has to hold (`--check "A1=Reopen the tab: still signed
   in"`). The agent reports each result while it works, with screenshots and logs, and says whether the old version fails
   too. They come to your machine: look at them on the board, or `qarig report 57 --out report/`. The verdict follows
-  from the results, so "everything passed" with two checks left out does not count as passed.
+  from the results, so "everything passed" with two checks left out does not count as passed, nor does a check of which the agent
+  tried only a part: it has to say what it left out.
 - **It asks before it gives up.** An agent that lacks an account or a decision asks you or the agent that dispatched it, and
   goes on with the answer (`qarig answer 57 "Use the test account"`). You can tell it something while it works (`qarig message`).
 - **A command without an agent.** `qarig run --node mac-mini --repo my-app -- git log -1` runs it there and brings back the output and

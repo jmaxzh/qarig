@@ -59,7 +59,8 @@ async fn complete_report(cluster: &TestCluster, job: u64) -> TestResult<Value> {
 }
 
 fn report_call(id: &str, status: &str, more: Value) -> Value {
-    let mut args = json!({ "id": id, "status": status, "observation": format!("saw {id}") });
+    let mut args =
+        json!({ "id": id, "status": status, "observation": format!("saw {id}"), "untested": "" });
     if let (Some(args), Some(more)) = (args.as_object_mut(), more.as_object()) {
         args.extend(more.clone());
     }
@@ -305,6 +306,100 @@ async fn results_are_reported_together() -> TestResult {
     let report = report(&cluster, job).await?;
     let statuses: Vec<&Value> = (0..3).map(|n| &report["checks"][n]["status"]).collect();
     assert_eq!(statuses, ["passed", "failed", "passed"]);
+    cluster.shutdown().await
+}
+
+/// "Passed" with something left out is not passed: the agent has to say what it did not try, and
+/// the check stays open until somebody tried it or judged it.
+#[tokio::test]
+async fn a_check_tried_in_part_does_not_count_as_passed() -> TestResult {
+    let cluster = TestCluster::start_with(&fake_codex!(), hub_config()?).await?;
+    let unsaid = json!({ "tool": "report_checks", "args": { "results": [
+        { "id": "A2", "status": "passed", "observation": "one of the services refused" }
+    ] } });
+    let rest = "the other three services";
+    write_fake_codex_script(
+        &cluster.codex_home(),
+        json!([[
+            passed("A1"),
+            unsaid,
+            report_call("A2", "passed", json!({ "untested": rest })),
+            { "final": "everything passed" }
+        ]]),
+    )?;
+    let job = dispatch(&cluster, TEST_AGENT, checks(&["A1", "A2"])).await?;
+    let view = cluster.api()?.finished(job).await?;
+    assert_eq!(view["verdict"], "blocked", "{view}");
+    assert_eq!(
+        view["untrusted"]["verdictSummary"],
+        "1 of 2 passed, 1 passed in part"
+    );
+    let counts = &view["checks"];
+    assert_eq!(
+        (&counts["passed"], &counts["partly"], &counts["notTested"]),
+        (&json!(1), &json!(1), &json!(0))
+    );
+    let answers = answers(&cluster);
+    let text = |n: usize| {
+        answers[n]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+    };
+    assert!(
+        answers[1]["isError"] == true && text(1).contains("`untested`"),
+        "{}",
+        text(1)
+    );
+    assert!(
+        text(2).starts_with("Recorded A2: passed in part"),
+        "{}",
+        text(2)
+    );
+    let report = report(&cluster, job).await?;
+    let a2 = &report["checks"][1];
+    assert_eq!(
+        (&a2["status"], &a2["partly"], &a2["untrustedUntested"]),
+        (&json!("passed"), &json!(true), &json!(rest))
+    );
+    assert_eq!(report["checks"][0]["untrustedUntested"], Value::Null);
+
+    // The next round has to try it.
+    let (status, next) = cluster
+        .api()?
+        .post(
+            &format!("/api/v1/jobs/{job}/continue"),
+            &json!({
+                "prompt": "Now the others",
+                "onlyUnfinished": true,
+                "dispatcher": { "kind": "other", "sessionId": null, "turnId": null }
+            }),
+        )
+        .await?;
+    assert!(status == 200 || status == 201, "{status} {next}");
+    let next = next["job"].as_u64().unwrap_or(0);
+    cluster.api()?.finished(next).await?;
+    let ids: Vec<Value> = self::report(&cluster, next).await?["checks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|check| check["added"] == false)
+        .map(|check| check["id"].clone())
+        .collect();
+    assert_eq!(ids, ["A2"]);
+
+    // Or whoever dispatched it says that this is enough.
+    let (status, report) = cluster
+        .api()?
+        .post(
+            &format!("/api/v1/jobs/{job}/checks/A2/review"),
+            &json!({ "status": "passed", "reason": "they share one code path" }),
+        )
+        .await?;
+    assert_eq!(status, 200, "{report}");
+    assert_eq!(
+        (&report["counts"]["verdict"], &report["counts"]["partly"]),
+        (&json!("passed"), &json!(0))
+    );
     cluster.shutdown().await
 }
 

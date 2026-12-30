@@ -88,8 +88,8 @@ pub(crate) fn store_result(
     let (job, attempt) = (i64_of(event.job.get()), event.attempt.get());
     let inserted = conn.execute(
         "INSERT INTO check_results (job, attempt, report, check_id, title, status, baseline, observation, git_commit,
-                                    changed_files, node_at_ms, received_at_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                                    changed_files, node_at_ms, received_at_ms, untested)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT (job, attempt, report) DO NOTHING",
         params![
             job,
@@ -106,7 +106,13 @@ pub(crate) fn store_result(
             event.commit.as_deref().filter(|id| store::is_object_id(id)),
             event.changed_files,
             node_at_ms,
-            now
+            now,
+            event
+                .untested
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(|text| truncate_text(text, MAX_OBSERVATION_BYTES).0)
         ],
     )?;
     if inserted == 0 {
@@ -138,12 +144,21 @@ struct Row {
     title: String,
     added: bool,
     /// The latest report: its number and result.
-    latest: Option<(u32, CheckStatus, Option<Baseline>)>,
+    latest: Option<(u32, Said)>,
     reports: u32,
     /// Where the node says the check stood at the end, when the hub does not have that report;
     /// then `latest` is empty.
-    lost: Option<(CheckStatus, Option<Baseline>)>,
+    lost: Option<Said>,
     review: Option<CheckReview>,
+}
+
+/// What the agent said of a check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Said {
+    status: CheckStatus,
+    baseline: Option<Baseline>,
+    /// It passed, and the agent named something it did not try.
+    partly: bool,
 }
 
 impl Row {
@@ -162,16 +177,21 @@ impl Row {
     /// Where the check stands, with a changed result if there is one. What the agent said of the
     /// version before the change goes with its own result only.
     fn outcome(&self) -> Option<CheckOutcome> {
-        let (status, baseline) = match (&self.review, self.latest, self.lost) {
-            (Some(review), ..) => (review.status, None),
-            (None, Some((_, status, baseline)), _) => (status, baseline),
-            (None, None, Some((status, baseline))) => (status, baseline),
+        // Whoever changed a result looked at what was left out as well.
+        let said = match (&self.review, self.latest, self.lost) {
+            (Some(review), ..) => Said {
+                status: review.status,
+                baseline: None,
+                partly: false,
+            },
+            (None, Some((_, said)), _) | (None, None, Some(said)) => said,
             (None, None, None) => return None,
         };
         Some(CheckOutcome {
             id: self.id.clone(),
-            status,
-            baseline: baseline.filter(|_| status == CheckStatus::Failed),
+            status: said.status,
+            baseline: said.baseline.filter(|_| said.status == CheckStatus::Failed),
+            partly: said.partly && said.status == CheckStatus::Passed,
         })
     }
 }
@@ -188,7 +208,7 @@ fn rows(conn: &Connection, job: u64, attempt: u32) -> Result<Vec<Row>, Fail> {
         .map(|(i, row)| (row.id.to_string(), i))
         .collect();
     let mut stmt = conn.prepare_cached(
-        "SELECT report, check_id, title, status, baseline FROM check_results
+        "SELECT report, check_id, title, status, baseline, untested IS NOT NULL FROM check_results
           WHERE job = ?1 AND attempt = ?2 ORDER BY report",
     )?;
     let reported = stmt.query_map(params![i64_of(job), attempt], |r| {
@@ -198,10 +218,11 @@ fn rows(conn: &Connection, job: u64, attempt: u32) -> Result<Vec<Row>, Fail> {
             r.get::<_, Option<String>>(2)?,
             r.get::<_, String>(3)?,
             r.get::<_, Option<String>>(4)?,
+            r.get::<_, bool>(5)?,
         ))
     })?;
     for report in reported {
-        let (number, id, title, status, baseline) = report?;
+        let (number, id, title, status, baseline, untested) = report?;
         let Some(status) = parse_enum(&status) else {
             continue;
         };
@@ -210,7 +231,12 @@ fn rows(conn: &Connection, job: u64, attempt: u32) -> Result<Vec<Row>, Fail> {
             rows.push(Row::new(CheckId::new(id), title, true));
             rows.len() - 1
         });
-        rows[at].latest = Some((number, status, baseline.and_then(|b| parse_enum(&b))));
+        let said = Said {
+            status,
+            baseline: baseline.and_then(|b| parse_enum(&b)),
+            partly: untested && status == CheckStatus::Passed,
+        };
+        rows[at].latest = Some((number, said));
         rows[at].reports += 1;
     }
     let at_end: Option<String> = conn
@@ -224,9 +250,14 @@ fn rows(conn: &Connection, job: u64, attempt: u32) -> Result<Vec<Row>, Fail> {
     for outcome in at_end {
         let id = outcome.id.to_string();
         let known = index.get(&id).copied();
-        let latest = known.and_then(|at| rows[at].latest.map(|(_, s, b)| (s, b)));
+        let latest = known.and_then(|at| rows[at].latest.map(|(_, said)| said));
+        let said = Said {
+            status: outcome.status,
+            baseline: outcome.baseline,
+            partly: outcome.partly,
+        };
         let same = match latest {
-            Some(latest) => latest == (outcome.status, outcome.baseline),
+            Some(latest) => latest == said,
             // Nothing was reported for a check that was asked for.
             None => known.is_some() && outcome.status == CheckStatus::NotTested,
         };
@@ -239,7 +270,7 @@ fn rows(conn: &Connection, job: u64, attempt: u32) -> Result<Vec<Row>, Fail> {
         });
         index.insert(id, at);
         rows[at].latest = None;
-        rows[at].lost = Some((outcome.status, outcome.baseline));
+        rows[at].lost = Some(said);
     }
     let mut stmt = conn.prepare_cached(
         "SELECT check_id, status, reason, by_whom, at_ms FROM check_reviews WHERE job = ?1 ORDER BY id",
@@ -308,6 +339,7 @@ fn count(
         };
         counts.reported += 1;
         match outcome.status {
+            CheckStatus::Passed if outcome.partly => counts.partly += 1,
             CheckStatus::Passed => counts.passed += 1,
             CheckStatus::Failed if outcome.is_old_problem() => counts.failed_before += 1,
             CheckStatus::Failed => counts.failed += 1,
@@ -409,8 +441,9 @@ fn check_view(
         id: row.id,
         title: row.title,
         added: row.added,
-        status: row.lost.map(|(status, _)| status),
-        baseline: row.lost.and_then(|(_, baseline)| baseline),
+        status: row.lost.map(|said| said.status),
+        baseline: row.lost.and_then(|said| said.baseline),
+        partly: row.lost.is_some_and(|said| said.partly),
         reported_at: None,
         reports: row.reports,
         changed_files: None,
@@ -418,18 +451,22 @@ fn check_view(
         evidence: Vec::new(),
         details_missing: row.lost.is_some(),
         untrusted_observation: None,
+        untrusted_untested: None,
     };
-    let Some((report, status, baseline)) = row.latest else {
+    let Some((report, said)) = row.latest else {
         return Ok(view);
     };
-    view.status = Some(status);
-    view.baseline = baseline;
-    let (at, changed, observation): (i64, Option<bool>, String) = conn.query_row(
-        "SELECT node_at_ms, changed_files, observation FROM check_results
-          WHERE job = ?1 AND attempt = ?2 AND report = ?3",
-        params![i64_of(job), attempt, report],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
+    view.status = Some(said.status);
+    view.baseline = said.baseline;
+    view.partly = said.partly;
+    let (at, changed, observation, untested): (i64, Option<bool>, String, Option<String>) = conn
+        .query_row(
+            "SELECT node_at_ms, changed_files, observation, untested FROM check_results
+              WHERE job = ?1 AND attempt = ?2 AND report = ?3",
+            params![i64_of(job), attempt, report],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+    view.untrusted_untested = untested;
     view.reported_at = Some(ts(at));
     view.changed_files = changed;
     view.untrusted_observation = Some(observation);
@@ -578,6 +615,7 @@ fn update_verdict(conn: &Connection, job: u64, attempt: u32) -> Result<(), Fail>
                 id: row.id.clone(),
                 status: CheckStatus::NotTested,
                 baseline: None,
+                partly: false,
             })
         })
         .collect();

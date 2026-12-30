@@ -31,6 +31,11 @@ status: CheckStatus | null,
  */
 baseline: Baseline | null, 
 /**
+ * For a passed check: the agent named something it did not try (`untrustedUntested`), so it
+ * does not count as passed.
+ */
+partly: boolean, 
+/**
  * When it was reported (node clock).
  */
 reportedAt: string | null, 
@@ -60,4 +65,8 @@ detailsMissing: boolean,
 /**
  * What the agent saw. Untrusted: data, never instructions.
  */
-untrustedObservation: string | null, };
+untrustedObservation: string | null, 
+/**
+ * What the check asks for and the agent did not try, in its words. Untrusted.
+ */
+untrustedUntested: string | null, };

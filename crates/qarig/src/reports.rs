@@ -28,21 +28,23 @@ pub type Fetched = BTreeMap<Sha256Digest, PathBuf>;
 
 /// The result of a check as it counts now.
 pub fn result_of(check: &CheckView) -> Option<CheckOutcome> {
-    let (status, baseline) = match &check.review {
-        // What the agent said of the old version goes with its own result only.
-        Some(review) => (review.status, None),
-        None => (check.status?, check.baseline),
+    let (status, baseline, partly) = match &check.review {
+        // What the agent said of the old version and of what it left out goes with its own
+        // result only.
+        Some(review) => (review.status, None, false),
+        None => (check.status?, check.baseline, check.partly),
     };
     Some(CheckOutcome {
         id: check.id.clone(),
         status,
         baseline,
+        partly,
     })
 }
 
 /// Whether a check passed.
 pub fn passed(check: &CheckView) -> bool {
-    result_of(check).is_some_and(|o| o.status == CheckStatus::Passed)
+    result_of(check).is_some_and(|o| o.is_passed())
 }
 
 /// The extension a fetched file gets: a known one of its name, else `bin`. The rest of the
@@ -133,6 +135,7 @@ fn result_text(check: &CheckView) -> String {
         return "no result".to_owned();
     };
     let mut text = match outcome.status {
+        CheckStatus::Passed if outcome.partly => "passed in part",
         CheckStatus::Passed => "passed",
         CheckStatus::Failed if outcome.is_old_problem() => "failed before too",
         CheckStatus::Failed => "failed",
@@ -157,6 +160,7 @@ fn headline(report: &JobReport) -> String {
     }
     text.push_str(&format!(", {} of {} passed", counts.passed, counts.total));
     for (n, what) in [
+        (counts.partly, "passed in part"),
         (counts.failed, "failed"),
         (counts.failed_before, "failed before too"),
         (counts.blocked, "blocked"),
@@ -205,6 +209,9 @@ pub fn text(report: &JobReport) -> String {
         if !passed(check) {
             for line in check.untrusted_observation.iter().flat_map(|o| o.lines()) {
                 out.push_str(&format!("           {line}\n"));
+            }
+            for line in check.untrusted_untested.iter().flat_map(|o| o.lines()) {
+                out.push_str(&format!("           not tried: {line}\n"));
             }
         }
     }
@@ -312,6 +319,9 @@ pub fn markdown(report: &JobReport, files: &BTreeMap<Sha256Digest, String>) -> S
         }
         if let Some(observation) = &check.untrusted_observation {
             out.push_str(&quote(observation));
+        }
+        if let Some(untested) = &check.untrusted_untested {
+            out.push_str(&format!("\nNot tried:\n\n{}", quote(untested)));
         }
         if let Some(review) = &check.review {
             out.push_str(&format!(

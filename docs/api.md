@@ -292,15 +292,17 @@ A dispatch may list what the job has to find out: `checks: [{"id": "A1", "title"
 signed in"}]` (at most 200; ids `[A-Za-z0-9._-]{1,32}`, unique; titles of 1 to 500 bytes). The agent reports each result while it
 works, with files as evidence ([ADR 0027](adr/0027-checks-and-evidence.md)).
 
-- `JobView.checks` has the counts: `total`, `reported`, `passed`, `failed`, `failedBefore` (failed, but in the old version too),
+- `JobView.checks` has the counts: `total`, `reported`, `passed`, `partly` (passed as far as it was tried), `failed`, `failedBefore` (failed, but in the old version too),
   `blocked`, `notTested`, and `verdict`. It is `null` for a job without checks. `revision` changes whenever the report does.
 - `JobReport` has every check: those asked for in their order, then those the agent `added`; the latest result with
   `baseline`, `evidence` and, untrusted, what the agent saw. `status: null` means that nothing was reported (yet).
+  `partly: true` marks a `passed` check of which the agent left something out; `untrustedUntested` says what
+  ([ADR 0039](adr/0039-what-was-not-tried.md)).
   `detailsMissing` marks a result only the end of the job names, for example after the hub was restored from a backup.
 - `TaskReport` has the reports of all jobs of a task that have checks. Two checks are the same when id **and** title are:
   ids are often given out anew in every round. Results at another commit than `latestCommit` are older.
 - The verdict of a job that completed follows from its checks: `failed` when one failed that is not shown to fail in the old
-  version too, else `blocked` when one is blocked or has no result, else `passed`. A job that did not complete has none.
+  version too, else `blocked` when one is blocked, was tried only in part or has no result, else `passed`. A job that did not complete has none.
 - `review` changes a result, with a reason. The agent's stays in `status`; `review` has the new one. `JobView.verdict`
   stays what the job ended with, `checks.verdict` and the task's `byVerdict` follow the change.
 - `evidence[].state` is `available`, `pending` (on its way from the node) or `gone`. `GET /files/{sha256}` gives the file: PNG,

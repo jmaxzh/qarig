@@ -8,10 +8,12 @@ export const statusOf = (check: CheckView): CheckStatus | null => check.review?.
 export const failedBefore = (check: CheckView): boolean =>
   check.review === null && check.status === 'failed' && check.baseline === 'failed';
 
-export type CheckState = CheckStatus | 'failed_before' | 'none';
+export type CheckState = CheckStatus | 'failed_before' | 'partly' | 'none';
 
 export function stateOf(check: CheckView): CheckState {
   if (failedBefore(check)) return 'failed_before';
+  // Not all of it was tried. Whoever changed the result looked at that as well.
+  if (check.review === null && check.status === 'passed' && check.partly) return 'partly';
   return statusOf(check) ?? 'none';
 }
 
@@ -21,6 +23,7 @@ export function countsText(report: JobReport): string {
   const finished = report.state === 'finished';
   const parts: [number, string][] = [
     [c.passed, t.checks.state.passed],
+    [c.partly, t.checks.state.partly],
     [c.failed, t.checks.state.failed],
     [c.failedBefore, t.checks.state.failed_before],
     [c.blocked, t.checks.state.blocked],

@@ -389,6 +389,17 @@ Version 1.11 ([ADR 0037](adr/0037-removing-what-jobs-left.md)). A node sends the
   whatever overlaps one.
 - The node does not ask about attempts of an earlier registration; the hub cannot know them.
 
+### 5.12 What 1.12 adds
+
+Version 1.12 ([ADR 0039](adr/0039-what-was-not-tried.md)), optional for receivers of 1.11:
+
+| Where | What |
+|---|---|
+| `check_result` | `untested`: what the check asks for and the agent did not try, in its words (≤ 4 KiB); left out when it tried all of it. A `passed` check with it does not count as passed |
+| `job_finished` | `checks[].partly`: `true` for a `passed` check with `untested`; left out otherwise. `verdict` is then at best `blocked` |
+
+A hub before 1.12 shows such a check as passed and the job's verdict, which the node computes, as `blocked`.
+
 ## 6. Node → hub: the outbox
 
 ### 6.1 Streams, generations, sequence numbers
@@ -699,7 +710,7 @@ Every event about an attempt carries `job`, `attempt` and `leaseEpoch` (optional
 | `dropped` | lifecycle | §6.3 |
 | `session_info` | lifecycle | 1.1. What the node learnt about the attempt's agent session: `sessionId`, `cliVersion`, `model` (the model that serves the session), `billingMode` (`subscription`, `api`; values of later versions read as `unknown`), `accountHmac` (64 hex: `HMAC-SHA256(welcome.accountHmacKey, account id)`), `envFingerprint` (64 hex: `SHA-256("qarig env fingerprint v1" \|\| 0x00 \|\| canonical(envFingerprintJson))`, §1.1, computed over the whole object also when it is left out), `envFingerprintJson` (an object, ≤ 64 KiB serialised, otherwise left out and `truncated: true`), `activeMcp [{name, status}]`, `truncated`; all but `job`, `attempt`, `leaseEpoch` optional. Sent whenever the node learns something new, possibly several times per attempt: later non-null fields replace earlier ones. Two producers: the attempt's runtime, once its session reported itself (all fields but `accountHmac` when the agent gives no account id, with the environment fingerprint of [architecture §9.6](architecture.md#96-confounders)), and the telemetry receiver (`accountHmac`, below). Every `session_info` carries the attempt's session id once the node knows it. A separate event rather than fields of `job_started`, because Claude Code's `system/init` may arrive only after the first prompt and its account id only with telemetry |
 | `usage_summary` | lifecycle | 1.1. `source` (a usage source), `records` (how many `usage` records of that source the node sent for the attempt), `dropped` (how many it had to drop): the source is complete for the attempt. Sent by the node for `codex_rollout` after it uploaded the attempt's rollout (`collect {transcript}`; the records read from it are committed just before, the `artifact` event just after) and for `otel` when it closes the attempt's telemetry endpoint, if the runtime reads usage from telemetry. Sent again, with the same records, when the hub asks for the transcript again. It overtakes the records (lifecycle before telemetry), so the hub waits until it holds `records` rows, counting `dropped` markers of `usage` events, before it reconciles ([data model §4](data-model.md#4-usage-one-row-per-api-request)) |
-| `check_result` | lifecycle | 1.3. The agent reported a check: `report` (its number in the attempt, from 1; the highest of a check counts), `check` (id), `title` (only for a check the agent added), `status` (`passed`, `failed`, `blocked`, `not_tested`), `baseline` (for `failed`: `passed`, `failed` or `not_compared` in the version before the change), `observation` (≤ 4 KiB), `evidence` (≤ 20 entries `{name, description, sha256, size, mediaType}`), `commit` and `changedFiles` of the working directory. Committed together with the node's record of the files, before the agent gets its answer. The files follow as `artifact` events of kind `file`, also while the attempt runs |
+| `check_result` | lifecycle | 1.3. The agent reported a check: `report` (its number in the attempt, from 1; the highest of a check counts), `check` (id), `title` (only for a check the agent added), `status` (`passed`, `failed`, `blocked`, `not_tested`), `baseline` (for `failed`: `passed`, `failed` or `not_compared` in the version before the change), `observation` (≤ 4 KiB), 1.12: `untested` (≤ 4 KiB, §5.12), `evidence` (≤ 20 entries `{name, description, sha256, size, mediaType}`), `commit` and `changedFiles` of the working directory. Committed together with the node's record of the files, before the agent gets its answer. The files follow as `artifact` events of kind `file`, also while the attempt runs |
 | `saved_files` | lifecycle | 1.10. What became of `start_job.save`, once, after `job_finished`: `files` `[{asked, path, blob, problem}]`: `asked` the entry (from 0), `path` where it goes (names separated by `/`, ≤ 512 bytes), `blob` as in an artifact, or `problem` when there is none |
 | `series_directory` | lifecycle | 1.10. After the end of an attempt: `path` of its series' directory and the `bytes` left in it and its temporary directory; 0 when nothing is |
 | `question` | lifecycle | 1.4. The agent asked something: `question` (its number in the attempt, from 1), `text`, `tried` (≤ 32 KiB each). One is open at a time |

@@ -19,7 +19,7 @@ import type {
 
 interface File { kind: 'image' | 'text'; name: string; description: string; src?: string; size: number }
 interface Authored {
-  id: string; title: string; status: CheckStatus | null; observation?: string; baseline?: Baseline; at?: string;
+  id: string; title: string; status: CheckStatus | null; observation?: string; untested?: string; baseline?: Baseline; at?: string;
   evidence?: File[]; review?: { status: CheckStatus; reason: string; by: string };
 }
 interface AuthoredReport { commit: string; round: number; continues?: JobId; note?: string; checks: Authored[] }
@@ -62,7 +62,7 @@ const REPORTS: Record<number, AuthoredReport> = {
     { id: 'A1', title: T.A1, status: 'failed', baseline: 'passed', at: '14:43', observation: 'The sign-in page comes back after reopening the tab.', evidence: [shot('a1-reopened.png', 'After reopening the tab', 'login', 'mac')] },
     ok('A2', 'Signed in after a restart.', [shot('a2-restart.png', 'After the restart', 'home', 'mac')], '14:46'),
     ok('A3', 'The second tab signed out within 1 s.', [shot('a3.png', 'Both tabs', 'tabs', 'mac')], '14:49'),
-    ok('A4', 'Both windows show the same user.', [shot('a4.png', 'Two windows', 'tabs', 'mac')], '14:51'),
+    { ...ok('A4', 'Both windows show the same user.', [shot('a4.png', 'Two windows', 'tabs', 'mac')], '14:51'), untested: 'Two windows on two displays: this machine has one.' },
     { id: 'A5', title: T.A5, status: 'failed', baseline: 'failed', at: '15:00', observation: '"Session expired" after 20 minutes idle; 2.7.4 does the same.', evidence: [shot('a5.png', 'After 20 minutes idle', 'error', 'mac')] },
     { id: 'A6', title: T.A6, status: 'blocked', at: '15:02', observation: 'No enterprise test account on this machine.', evidence: [] },
     ok('A7', 'No token in the log.', [log('client.log', 'Whole log')], '15:04'),
@@ -112,6 +112,7 @@ const view = (check: Authored): CheckView => ({
   added: false,
   status: check.status,
   baseline: check.baseline ?? null,
+  partly: check.status === 'passed' && check.untested !== undefined,
   reportedAt: check.at === undefined ? null : at(check.at),
   reports: check.status === null ? 0 : 1,
   changedFiles: check.status === null ? null : false,
@@ -119,18 +120,20 @@ const view = (check: Authored): CheckView => ({
   evidence: (check.evidence ?? []).map(evidence),
   detailsMissing: false,
   untrustedObservation: check.observation ?? null,
+  untrustedUntested: check.untested ?? null,
 });
 
 /** The counts of a demo job's checks; `null` for a job without checks. */
 export function demoCounts(id: JobId, finished: boolean): CheckCounts | null {
   const report = REPORTS[id];
   if (report === undefined) return null;
-  const counts: CheckCounts = { total: report.checks.length, reported: 0, passed: 0, failed: 0, failedBefore: 0, blocked: 0, notTested: 0, verdict: null, revision: 1 };
+  const counts: CheckCounts = { total: report.checks.length, reported: 0, passed: 0, partly: 0, failed: 0, failedBefore: 0, blocked: 0, notTested: 0, verdict: null, revision: 1 };
   for (const check of report.checks) {
     const status = check.review?.status ?? check.status;
     if (status === null) continue;
     counts.reported += 1;
-    if (status === 'passed') counts.passed += 1;
+    if (status === 'passed' && check.review === undefined && check.untested !== undefined) counts.partly += 1;
+    else if (status === 'passed') counts.passed += 1;
     else if (status === 'blocked') counts.blocked += 1;
     else if (status === 'not_tested') counts.notTested += 1;
     else if (check.review === undefined && check.baseline === 'failed') counts.failedBefore += 1;
@@ -184,7 +187,7 @@ export function demoReport(job: JobView): JobReport {
     local: demoLocal(job.id),
     state: job.state,
     outcome: job.outcome,
-    counts: demoCounts(job.id, job.state === 'finished') ?? { total: 0, reported: 0, passed: 0, failed: 0, failedBefore: 0, blocked: 0, notTested: 0, verdict: null, revision: 0 },
+    counts: demoCounts(job.id, job.state === 'finished') ?? { total: 0, reported: 0, passed: 0, partly: 0, failed: 0, failedBefore: 0, blocked: 0, notTested: 0, verdict: null, revision: 0 },
     checks: (report?.checks ?? []).map(view),
     saved: [],
     series: null,

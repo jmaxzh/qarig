@@ -955,8 +955,11 @@ pub(crate) fn continue_job(
         })
     };
     let left = |check: &&CheckView| {
-        let status = check.review.as_ref().map(|r| r.status).or(check.status);
-        !request.only_unfinished || status != Some(CheckStatus::Passed)
+        let passed = match &check.review {
+            Some(review) => review.status == CheckStatus::Passed,
+            None => check.status == Some(CheckStatus::Passed) && !check.partly,
+        };
+        !request.only_unfinished || !passed
     };
     // Only what the dispatcher asked for: the title of a check the agent added is the agent's
     // text, and the checks of a job are instructions to whoever does it.
@@ -1149,6 +1152,12 @@ fn earlier_work(report: &JobReport, last_message: Option<&str>) -> String {
         ));
         if let Some(observation) = &check.untrusted_observation {
             said.push_str(&format!("  {}\n", observation.replace('\n', "\n  ")));
+        }
+        if let Some(untested) = &check.untrusted_untested {
+            said.push_str(&format!(
+                "  Not tried: {}\n",
+                untested.replace('\n', "\n  ")
+            ));
         }
     }
     if let Some(message) = last_message {
