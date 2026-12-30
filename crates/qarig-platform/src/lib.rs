@@ -36,7 +36,8 @@ pub mod private_file;
 pub mod process;
 pub mod service;
 pub mod session;
-pub mod system;
+pub mod search_path;
+mod system;
 
 pub use clock::AgeClock;
 pub use console::console_text;
@@ -53,4 +54,5 @@ pub use process::{
     RecordedTree, kill_recorded_tree, process_identity, recorded_tree_alive,
 };
 pub use session::{interactive_session, session_id};
+pub use search_path::search_path;
 pub use system::{boot_id, free_disk_bytes};

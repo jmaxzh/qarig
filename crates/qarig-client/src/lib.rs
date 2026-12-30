@@ -8,3 +8,4 @@ pub mod client;
 pub mod events;
 pub mod failure;
 pub mod home;
+pub mod room;

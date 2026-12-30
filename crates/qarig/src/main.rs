@@ -10,6 +10,8 @@
 
 #![forbid(unsafe_code)]
 
+mod apply;
+mod changes;
 mod cli;
 mod commands;
 mod identity;
@@ -17,6 +19,7 @@ mod mcp;
 mod output;
 mod program;
 mod reports;
+mod room;
 mod saved;
 mod snapshot;
 mod upload;

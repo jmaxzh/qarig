@@ -10,6 +10,7 @@
       "default": {
         "data_dir": null,
         "hub_url": "ws://127.0.0.1:7601/v1/node",
+        "keep_code_days": 30,
         "keep_job_dirs_days": 7,
         "keep_series_days": 7,
         "keep_worktrees_days": 7,
@@ -215,6 +216,13 @@
           "description": "The hub's node protocol endpoint, usually through an SSH reverse tunnel.",
           "type": "string",
           "default": "ws://127.0.0.1:7601/v1/node"
+        },
+        "keep_code_days": {
+          "description": "How long the node keeps a copy of what jobs changed in code that was sent along, in days,\nalso when their directory is gone. `0`: for good.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 30,
+          "minimum": 0
         },
         "keep_job_dirs_days": {
           "description": "How many days a job directory is kept after its job ended, once its files are\nuploaded. One with files the hub never took is kept for 14 days, or this long if\nthat is longer; one with evidence or files to send back that it never took stays until\na person removes it (`qarig node remove-dir`). `0` keeps them for good.",

@@ -38,7 +38,7 @@ fn internal(path: &Path, e: &std::io::Error) -> Failure {
 }
 
 /// Runs work that blocks.
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Failure> + Send + 'static,
 ) -> Result<T, Failure> {
     tokio::task::spawn_blocking(work)
@@ -50,12 +50,34 @@ async fn blocking<T: Send + 'static>(
 pub async fn code(client: &ApiClient, dir: &Path) -> Result<Code, Failure> {
     let temp = Temp::new()?;
     let (dir, into) = (dir.to_path_buf(), temp.0.clone());
-    let taken = blocking(move || snapshot::take(&dir, &into)).await?;
+    let taken = blocking(move || snapshot::take(&dir, &into, false)).await?;
+    match sent(client, taken).await? {
+        Ok(code) => Ok(Code::Sent(code)),
+        Err(commit) => Ok(Code::Pushed(commit)),
+    }
+}
+
+/// The same for a command, which gets a directory of its own for it also when the remote has the
+/// commit.
+pub async fn code_for_command(client: &ApiClient, dir: &Path) -> Result<LocalCode, Failure> {
+    let temp = Temp::new()?;
+    let (dir, into) = (dir.to_path_buf(), temp.0.clone());
+    let taken = blocking(move || snapshot::take(&dir, &into, true)).await?;
+    sent(client, taken)
+        .await?
+        .map_err(|_| Failure::internal("the code was not packed"))
+}
+
+/// Sends the bundle of a snapshot to the hub; without one, the commit is all there is to say.
+async fn sent(
+    client: &ApiClient,
+    taken: snapshot::Snapshot,
+) -> Result<Result<LocalCode, String>, Failure> {
     let Some(bundle) = &taken.bundle else {
-        return Ok(Code::Pushed(taken.commit));
+        return Ok(Err(taken.commit));
     };
     let (sha256, size) = send(client, bundle).await?;
-    Ok(Code::Sent(LocalCode {
+    Ok(Ok(LocalCode {
         commit: taken.commit,
         requires: taken.requires,
         bundle: sha256,
@@ -213,10 +235,10 @@ fn digest(path: &Path) -> std::io::Result<(Sha256Digest, u64)> {
 }
 
 /// A temporary directory only this user can read, removed when dropped.
-struct Temp(PathBuf);
+pub(crate) struct Temp(pub PathBuf);
 
 impl Temp {
-    fn new() -> Result<Self, Failure> {
+    pub fn new() -> Result<Self, Failure> {
         let name = format!("qarig-{}", qarig_protocol::node::JobKey::random().to_hex());
         let dir = std::env::temp_dir().join(name);
         qarig_platform::create_private_dir(&dir)

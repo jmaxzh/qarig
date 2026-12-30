@@ -94,6 +94,10 @@ pub(crate) struct Needs {
     /// Whether it needs the directory of a series: files go somewhere else than into a worktree
     /// of its own, or a command sends files back or goes on from an earlier job.
     pub series: bool,
+    /// A command with code of the dispatching machine: it gets a repository of its own.
+    pub code_changes: bool,
+    /// It installs something on the node: one such command at a time.
+    pub installs: bool,
     /// Whether it is a command, not an agent.
     pub command: bool,
     /// Whether steps run before the agent starts, on the same node.
@@ -165,6 +169,8 @@ impl Needs {
             continues: false,
             files: false,
             series: false,
+            code_changes: false,
+            installs: false,
             command: def.runtime == RuntimeId::Command,
             setup: false,
             setup_only: false,
@@ -279,6 +285,9 @@ impl Needs {
         if self.series {
             all.push((RequirementKind::Series, "files in and out".to_owned()));
         }
+        if self.code_changes {
+            all.push((RequirementKind::CodeChanges, "kept".to_owned()));
+        }
         if self.model_listed || self.effort_listed {
             all.push((RequirementKind::Model, self.model_text()));
         }
@@ -340,6 +349,8 @@ fn satisfies(node: &NodeCaps, kind: RequirementKind, value: &str, needs: &Needs)
         RequirementKind::Setup => info.setup,
         // A node of protocol 1.9 would ignore what is to be sent back.
         RequirementKind::Series => info.series,
+        // A node of protocol 1.12 would let the command push, and keep nothing.
+        RequirementKind::CodeChanges => info.code_changes,
         RequirementKind::Model => info
             .runtimes
             .iter()
@@ -460,6 +471,10 @@ pub(crate) struct NodeState {
     pub locked: HashSet<String>,
     /// Whether the disk its jobs work on is nearly full.
     pub disk_low: bool,
+    /// The free bytes of that disk, if the node says.
+    pub free_bytes: Option<u64>,
+    /// Whether a command runs on it that installs something.
+    pub installing: bool,
     /// When its latest heartbeat or probe result arrived.
     pub last_heartbeat_ms: i64,
     /// When its `node_info` last changed.
@@ -733,7 +748,7 @@ pub(crate) fn availability(
         let max = caps.info.as_ref().map_or(1, |i| i.max_parallel.max(1));
         (state.running, max)
     };
-    if running >= max_parallel {
+    if running >= max_parallel || (needs.installs && state.installing) {
         return Err(Block::Capacity);
     }
     for resource in &needs.requires.resources {
@@ -778,6 +793,73 @@ pub(crate) fn rank(candidates: &mut [(&NodeCaps, &NodeState)], runtime: &Runtime
             .then(sa.running.cmp(&sb.running))
             .then(a.name.cmp(&b.name))
     });
+}
+
+/// The machine for a command that names none, and why: one that has what the command needs, is there
+/// and has room. Of those first one that can take it now, then the highest priority, the fewest
+/// jobs, the most room. Room alone does not decide: the largest disk may be the slowest.
+///
+/// The error says what is wrong with each.
+pub(crate) fn choose(
+    core: &Core,
+    conn: &Connection,
+    needs: &Needs,
+) -> Result<Result<(String, String), String>, Fail> {
+    let caps = load_caps(core, conn)?;
+    let states = node_states(core, conn)?;
+    let now = now_ms();
+    let gib = |bytes: u64| bytes >> 30;
+    let room = core.config.hub.room_bytes;
+    let mut candidates = Vec::new();
+    let mut problems = Vec::new();
+    for caps in &caps {
+        if let Some((kind, value)) = failed_requirements(caps, needs).into_iter().next() {
+            problems.push(format!("{}: no {} `{value}`", caps.name, enum_str(&kind)));
+            continue;
+        }
+        let Some(state) = states.get(&caps.name) else {
+            continue;
+        };
+        if caps.info.is_none() || !state.ready || !state.accepts || state.draining {
+            problems.push(format!("{}: offline or paused", caps.name));
+            continue;
+        }
+        if let Some(free) = state.free_bytes.filter(|free| *free < room) {
+            problems.push(format!(
+                "{}: {} GiB free, less than {}",
+                caps.name,
+                gib(free),
+                gib(room)
+            ));
+            continue;
+        }
+        let busy = availability(caps, state, needs, &[], now).is_err();
+        candidates.push((caps, state, busy));
+    }
+    candidates.sort_by(|(a, sa, busy_a), (b, sb, busy_b)| {
+        busy_a
+            .cmp(busy_b)
+            .then(b.priority.cmp(&a.priority))
+            .then((sa.running + sa.commands).cmp(&(sb.running + sb.commands)))
+            .then(sb.free_bytes.cmp(&sa.free_bytes))
+            .then(a.name.cmp(&b.name))
+    });
+    let Some((chosen, state, busy)) = candidates.first() else {
+        return Ok(Err(problems.join("; ")));
+    };
+    let mut why = Vec::new();
+    if let Some(free) = state.free_bytes {
+        why.push(format!("{} GiB free", gib(free)));
+    }
+    why.push(match state.running + state.commands {
+        0 => "nothing runs there".to_owned(),
+        1 => "1 job runs there".to_owned(),
+        n => format!("{n} jobs run there"),
+    });
+    if *busy {
+        why.push("it waits until it can start".to_owned());
+    }
+    Ok(Ok((chosen.name.clone(), why.join(", "))))
 }
 
 /// Loads every known, enabled node's capabilities.
@@ -863,6 +945,14 @@ fn own_needs(conn: &Connection, job: &JobCore) -> Result<Option<Needs>, Fail> {
     needs.checks = !crate::reports::specs(conn, job.id)?.is_empty();
     needs.continues = job.continues.is_some();
     needs.files = crate::files::any(conn, job.id)?;
+    needs.code_changes = needs.command
+        && !crate::setup::is(job)
+        && crate::files::local(conn, job.id)?.is_some();
+    needs.installs = conn.query_row(
+        "SELECT installs FROM jobs WHERE id = ?1",
+        [i64_of(job.id)],
+        |r| r.get(0),
+    )?;
     needs.series = needs_series(
         &workspace,
         needs.files,
@@ -929,7 +1019,9 @@ pub(crate) fn node_states(
                     AND a.phase IN ('assigned', 'launching', 'running', 'stopping')),
                 (SELECT count(*) FROM attempts a JOIN jobs j ON j.id = a.job WHERE a.node = n.name AND j.runtime = 'command'
                     AND a.phase IN ('assigned', 'launching', 'running', 'stopping')),
-                (SELECT max(taken_at_ms) FROM node_snapshots s WHERE s.node = n.name)
+                (SELECT max(taken_at_ms) FROM node_snapshots s WHERE s.node = n.name),
+                EXISTS (SELECT 1 FROM attempts a JOIN jobs j ON j.id = a.job WHERE a.node = n.name AND j.installs = 1
+                    AND a.phase IN ('assigned', 'launching', 'running', 'stopping'))
          FROM nodes n",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -942,11 +1034,21 @@ pub(crate) fn node_states(
             r.get::<_, i64>(5)?,
             r.get::<_, i64>(6)?,
             r.get::<_, Option<i64>>(7)?,
+            r.get::<_, bool>(8)?,
         ))
     })?;
     for row in rows {
-        let (name, enabled, draining, forgotten, registered_at_ms, running, commands, info_changed) =
-            row?;
+        let (
+            name,
+            enabled,
+            draining,
+            forgotten,
+            registered_at_ms,
+            running,
+            commands,
+            info_changed,
+            installing,
+        ) = row?;
         states.insert(
             name,
             NodeState {
@@ -957,6 +1059,7 @@ pub(crate) fn node_states(
                 running: u32::try_from(running).unwrap_or(u32::MAX),
                 commands: u32::try_from(commands).unwrap_or(u32::MAX),
                 info_changed_ms: info_changed.unwrap_or(0),
+                installing,
                 ..NodeState::default()
             },
         );
@@ -986,6 +1089,7 @@ pub(crate) fn node_states(
             state.quota = node.quota(now);
             state.last_heartbeat_ms = node.last_heartbeat_ms;
             state.disk_low = node.work_disk.is_some_and(|disk| disk.low);
+            state.free_bytes = node.work_disk.map(|disk| disk.free_bytes);
             state.reconciled_at_ms = node.reconciled_at_ms;
             state.resources = node
                 .resources
@@ -1105,6 +1209,7 @@ pub(crate) fn assign(core: &Core) -> Result<(), Fail> {
             assign_to(core, tx, fx, &job, &chosen, now)?;
             busy.insert(job.series, job.id);
             if let Some(state) = states.get_mut(&chosen) {
+                state.installing |= needs.installs;
                 if needs.command || needs.setup_only {
                     state.commands += 1;
                 } else {

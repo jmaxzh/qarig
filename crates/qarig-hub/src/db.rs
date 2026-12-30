@@ -32,6 +32,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0010_series.sql"),
     include_str!("../migrations/0011_series_removal.sql"),
     include_str!("../migrations/0012_untested.sql"),
+    include_str!("../migrations/0013_code_changes.sql"),
 ];
 
 /// The schema version this build writes and reads.

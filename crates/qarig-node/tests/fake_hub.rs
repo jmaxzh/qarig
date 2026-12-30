@@ -806,6 +806,7 @@ fn start_job(work: &Path, job: u64, epoch: u64, skills: &[(&str, &[u8])]) -> Val
         code: None,
         files: vec![],
         setup: None,
+        subdirectory: None,
         places: false,
         save: vec![],
     };

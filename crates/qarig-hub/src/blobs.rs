@@ -430,7 +430,8 @@ fn remove_one(core: &Core, tx: &Connection, name: &str, now: i64) -> Result<bool
 
 /// Files that came along with jobs or that commands sent back, and are no evidence.
 const JOB_FILES: &str = "b.removed_at_ms IS NULL
-        AND (b.from_client = 1 OR EXISTS (SELECT 1 FROM saved_files s WHERE s.sha256 = b.sha256))
+        AND (b.from_client = 1 OR EXISTS (SELECT 1 FROM saved_files s WHERE s.sha256 = b.sha256)
+             OR EXISTS (SELECT 1 FROM code_changes c WHERE c.sha256 = b.sha256))
         AND NOT EXISTS (SELECT 1 FROM check_evidence e WHERE e.sha256 = b.sha256)";
 
 /// Removes the least recently used of the [`JOB_FILES`] while they are more than `[hub]

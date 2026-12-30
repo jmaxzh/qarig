@@ -237,6 +237,9 @@ pub struct DispatchResponse {
     pub state: JobState,
     /// Whether `clientRequestId` matched an earlier dispatch, so no new job was created.
     pub deduplicated: bool,
+    /// For a command that named no node: the one it runs on and why that one, for people.
+    #[serde(default)]
+    pub chosen: Option<String>,
 }
 
 /// `POST /api/v1/jobs/{job}/stop` and `/cancel`.

@@ -19,7 +19,7 @@ use qarig_protocol::api::{
     CheckView, DispatchResponse, ListJobsQuery, SavedView, StepsQuery, WaitRequest,
     WaitRequestError,
 };
-use qarig_protocol::domain::{JobFile, LocalCode, WorkspaceSpec};
+use qarig_protocol::domain::{JobFile, LocalCode, Outcome, WorkspaceSpec};
 use qarig_protocol::ids::JobId;
 use qarig_protocol::steps::truncate_text;
 use rmcp::handler::server::common::{schema_for_empty_input, schema_for_input};
@@ -37,7 +37,11 @@ use crate::client::{ApiClient, MESSAGE_TIMEOUT, REQUEST_TIMEOUT, WAIT_MARGIN, qu
 use crate::failure::Failure;
 use crate::identity::Environment;
 use crate::reports;
+use crate::changes;
+use crate::home::Home;
+use crate::room;
 use crate::saved;
+use crate::snapshot;
 use crate::upload::{self, Code};
 
 /// Creates the API client for a call.
@@ -51,6 +55,9 @@ with evidence.
 
 Work on those machines goes through qarig, not SSH: it cannot see what goes around it, and two \
 sessions would spoil each other's results. What opens a window needs the resource `screen`.
+
+What fills a disk or takes minutes (installing dependencies, building, large test runs) belongs on \
+a machine with room, not here: run_command with `local`, the whole command. Install there what is missing.
 
 Do it yourself when a command answers it: here, or with run_command on another machine. It is \
 faster and costs no quota. Dispatch a job when it needs a visible desktop or a phone, takes \
@@ -248,16 +255,45 @@ impl QarigMcp {
             tools::RUN_COMMAND => {
                 let params: RunCommandParams = parse(name, arguments)?;
                 let wait_s = params.wait_s.unwrap_or(DEFAULT_RUN_WAIT_S);
+                let (dir, apply) = (params.local.clone(), params.apply);
+                let dir = dir.map(|dir| absolute("local", &dir)).transpose()?;
+                let home = Home::locate()?;
+                let note = room::note(&client, &home, dir.as_deref()).await;
                 let paths: Vec<std::path::PathBuf> =
                     params.files.iter().map(std::path::PathBuf::from).collect();
                 let mut request = params
                     .into_request(self.env.mcp_dispatcher(meta))
                     .map_err(|message| Failure::invalid(Some("workspace"), message))?;
                 request.files = upload::files(&client, &paths).await?;
+                let mut left_behind = None;
+                if let Some(dir) = &dir {
+                    if let Some(earlier) = request.in_job {
+                        left_behind = changes::left_behind(&client, &home, earlier).await;
+                    }
+                    request.subdirectory = Some(snapshot::place_to_run(dir)?).filter(|place| !place.is_empty());
+                    request.local = Some(upload::code_for_command(&client, dir).await?);
+                }
                 let value = client
                     .post(&["api", "v1", "commands"], &request, REQUEST_TIMEOUT)
                     .await?;
-                let job = crate::client::decode::<DispatchResponse>(value)?.job;
+                let response = crate::client::decode::<DispatchResponse>(value)?;
+                let job = response.job;
+                let said = |mut view: Value| {
+                    for (name, text) in [
+                        ("chosen", &response.chosen),
+                        ("machineNote", &note),
+                        ("leftBehind", &left_behind),
+                    ] {
+                        if let Some(text) = text {
+                            view[name] = text.clone().into();
+                        }
+                    }
+                    let output = view["untrusted"]["finalMessage"].as_str();
+                    if let Some(advice) = changes::push_advice(output) {
+                        view["advice"] = advice.into();
+                    }
+                    view
+                };
                 let wait_s = wait_s.min(qarig_protocol::api::MAX_WAIT_TIMEOUT_S);
                 let until = tokio::time::Instant::now() + Duration::from_secs(wait_s.into());
                 if wait_s > 0
@@ -272,10 +308,22 @@ impl QarigMcp {
                         let most = reports::MAX_FETCHED_BYTES;
                         saved::add_to(&mut view, &client, job, &dir, Some(left), most).await;
                     }
-                    return Ok(view);
+                    if let Some(dir) = &dir {
+                        // Looking at a large repository takes a while; `wait_jobs` or `get_job` have it later.
+                        let left = until.saturating_duration_since(tokio::time::Instant::now());
+                        let least = Duration::from_secs(20);
+                        let known = changes::arrived(&client, job, Some(left.max(least))).await?;
+                        view["codeChanges"] =
+                            serde_json::to_value(&known.code_changes).unwrap_or_default();
+                        if apply && known.outcome == Some(Outcome::Completed) {
+                            let applied = changes::apply(&client, &home, &known, dir).await;
+                            changes::add_applied(&mut view, applied.as_ref());
+                        }
+                    }
+                    return Ok(said(view));
                 }
                 // It goes on; `state` says so.
-                client.get(&job_path(&job, None), &[]).await
+                Ok(said(client.get(&job_path(&job, None), &[]).await?))
             }
             tools::WAIT_JOBS => {
                 let params: WaitJobsParams = parse(name, arguments)?;
@@ -357,6 +405,19 @@ struct Along {
     files: Vec<JobFile>,
 }
 
+/// A path of a tool call. It must be absolute: which directory the server was started in is not known to
+/// its caller.
+fn absolute(field: &str, path: &str) -> Result<std::path::PathBuf, Failure> {
+    let given = std::path::PathBuf::from(path);
+    if given.is_absolute() {
+        return Ok(given);
+    }
+    Err(Failure::invalid(
+        Some(field),
+        format!("`{path}` is not an absolute path"),
+    ))
+}
+
 impl Along {
     /// Sends them to the hub. The paths must be absolute: which directory the server was
     /// started in is not known to its caller.
@@ -365,16 +426,6 @@ impl Along {
         local: Option<String>,
         files: &[String],
     ) -> Result<Self, Failure> {
-        let absolute = |field: &str, path: &str| {
-            let given = std::path::PathBuf::from(path);
-            if given.is_absolute() {
-                return Ok(given);
-            }
-            Err(Failure::invalid(
-                Some(field),
-                format!("`{path}` is not an absolute path"),
-            ))
-        };
         let local = local.map(|dir| absolute("local", &dir)).transpose()?;
         let files: Vec<_> = files
             .iter()
@@ -479,7 +530,9 @@ pub fn tool_list() -> Vec<Tool> {
              long ones such as a download. To install or build before an agent starts, give dispatch_job `setup`. \
              Returns the job: `untrusted.finalMessage` starts with the exit code, then the end of the \
              output; `verdict` is `passed` for exit code 0. When it is not over after wait_s the state is \
-             still `running`: wait with wait_jobs. `files` sends files along, `save` brings files back, `in` \
+             still `running`: wait with wait_jobs. `local` runs it on your checkout as it is now, so what installs, \
+             builds or tests much need not fill this machine; `in` with `local` is the next round there, `apply` writes \
+             back what it changed. A missing tool: install it there (`installs`) and run it again. `files` sends files along, `save` brings files back, `in` \
              runs the next command where an earlier job ran: no ssh or scp needed. A machine without \
              `commands` in list_nodes refuses it. \
              It runs as the machine's user without a sandbox: only what the user would let you do there.",

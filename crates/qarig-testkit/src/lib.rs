@@ -626,7 +626,7 @@ impl TestCluster {
     pub fn write_client_config(&self) -> TestResult {
         let hub = self.running_hub()?;
         let text = format!(
-            "[hub]\napi_port = {}\nnode_port = {}\n",
+            "[hub]\napi_port = {}\nnode_port = {}\nroom_bytes = 0\n",
             hub.api_addr().port(),
             hub.node_addr().port()
         );

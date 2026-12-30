@@ -4,6 +4,11 @@
   "description": "Parameters of `run_command`.",
   "type": "object",
   "properties": {
+    "apply": {
+      "description": "With `local`: also write what the command changed into your checkout, unless you changed one\nof the files meanwhile.",
+      "type": "boolean",
+      "default": false
+    },
     "client_request_id": {
       "description": "Idempotency key for a retried call: use a UUID.",
       "anyOf": [
@@ -43,8 +48,21 @@
       ],
       "default": null
     },
+    "installs": {
+      "description": "Whether it installs something on the machine, such as a missing tool.",
+      "type": "boolean",
+      "default": false
+    },
+    "local": {
+      "description": "A directory in your checkout on this machine: its code as it is now goes along, also what is\nnot pushed or not committed, and the command runs in the same directory there. With `repo`,\nor with `in` for the next round: only what changed is replaced, installed dependencies stay.\nThe result's `codeChanges` says what the command changed in the code.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
     "node": {
-      "description": "The node that runs it (see `list_nodes`: `commands` says whether it does). Not with `in`.",
+      "description": "The node that runs it (see `list_nodes`: `commands` says whether it does). Not with `in`. Leave\nit out to get a machine that has the repository and room on its disk.",
       "anyOf": [
         {
           "$ref": "#/$defs/NodeName"

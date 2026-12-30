@@ -441,6 +441,49 @@
       "description": "The operating system's boot identifier on a node. Changes on every reboot; process\nidentities are only comparable within one boot.",
       "type": "string"
     },
+    "ChangeKind": {
+      "description": "What a job did to a file.",
+      "oneOf": [
+        {
+          "description": "It is new.",
+          "type": "string",
+          "const": "added"
+        },
+        {
+          "description": "Its content or its mode is another one.",
+          "type": "string",
+          "const": "modified"
+        },
+        {
+          "description": "It is gone.",
+          "type": "string",
+          "const": "deleted"
+        },
+        {
+          "description": "A kind this version does not know. Read only.",
+          "type": "string",
+          "const": "other"
+        }
+      ]
+    },
+    "ChangedFile": {
+      "description": "A file a job changed in the code that was sent along.",
+      "type": "object",
+      "properties": {
+        "change": {
+          "description": "What became of it.",
+          "$ref": "#/$defs/ChangeKind"
+        },
+        "path": {
+          "description": "Its path in the repository, names separated by `/`. Written by the machine.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "change"
+      ]
+    },
     "CheckEvidence": {
       "description": "A file shown as evidence.",
       "type": "object",
@@ -632,6 +675,81 @@
           "type": "string",
           "const": "not_tested"
         }
+      ]
+    },
+    "CodeChangesEvent": {
+      "description": "What a job, and those before it that worked with the same code, changed in the code that was sent\nalong (`StartJob.code`). Sent once after the `job_finished` of every attempt in such a directory;\nthe bundle follows as a `file` artifact.",
+      "type": "object",
+      "properties": {
+        "attempt": {
+          "description": "The attempt.",
+          "$ref": "#/$defs/AttemptNo"
+        },
+        "blob": {
+          "description": "A git bundle with [`crate::domain::CHANGES_SENT_REF`], [`crate::domain::CHANGES_NOW_REF`] and\nwhat is below them. `None` when nothing changed, or with `problem`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BlobRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "commits": {
+          "description": "How many commits were made.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "count": {
+          "description": "How many there are.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "files": {
+          "description": "The changed files, at most [`super::limits::MAX_LISTED_CHANGES`]. Files git ignores do not\ncount.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChangedFile"
+          }
+        },
+        "job": {
+          "description": "The job.",
+          "$ref": "#/$defs/JobId"
+        },
+        "leaseEpoch": {
+          "description": "The lease epoch of the attempt.",
+          "$ref": "#/$defs/LeaseEpoch"
+        },
+        "problem": {
+          "description": "Why the changes could not be kept. They are only in the job's directory then.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "sent": {
+          "description": "The commit that was sent along: what the changes are measured from.",
+          "type": "string"
+        },
+        "settled": {
+          "description": "Whether nothing of the attempt could still write there. Otherwise a file may be half\nwritten.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "job",
+        "attempt",
+        "leaseEpoch",
+        "sent",
+        "files",
+        "count",
+        "commits",
+        "settled"
       ]
     },
     "CreditsSnapshot": {
@@ -1620,6 +1738,20 @@
           "required": [
             "kind"
           ]
+        },
+        {
+          "description": "What became of the code that was sent along (protocol 1.13).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "code_changes"
+            }
+          },
+          "$ref": "#/$defs/CodeChangesEvent",
+          "required": [
+            "kind"
+          ]
         }
       ]
     },
@@ -1793,7 +1925,8 @@
                   "question_answered",
                   "message_result",
                   "saved_files",
-                  "series_directory"
+                  "series_directory",
+                  "code_changes"
                 ]
               }
             }
@@ -1821,6 +1954,11 @@
         },
         "checks": {
           "description": "Whether agents on this node can report the results of checks one by one (protocol\n1.3). `false` for an older node, which gets no job with checks.",
+          "type": "boolean",
+          "default": false
+        },
+        "codeChanges": {
+          "description": "Whether code that comes along gets a repository of its own, from which nothing can be pushed,\nand the node keeps what jobs change in it and says so (`code_changes`, protocol 1.13).",
           "type": "boolean",
           "default": false
         },

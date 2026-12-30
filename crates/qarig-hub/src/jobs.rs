@@ -83,6 +83,7 @@ fn dedupe(
             task: TaskId::new(core.task),
             state: core.state,
             deduplicated: true,
+            chosen: None,
         },
         created: false,
     }))
@@ -209,6 +210,7 @@ pub(crate) fn dispatch(core: &Core, request: DispatchRequest) -> Result<Dispatch
             hash: &hash,
             continues: None,
             local: request.local.as_ref(),
+            subdirectory: None,
             files: &request.files,
             save: &[],
             before: before.as_ref(),
@@ -250,6 +252,17 @@ pub(crate) fn run(core: &Core, request: &RunRequest) -> Result<Dispatched, Fail>
         return refuse("timeoutS", "timeoutS must be at least 1");
     }
     saved::check(&request.save)?;
+    if let Some(why) = request
+        .subdirectory
+        .as_deref()
+        .and_then(qarig_platform::paths::relative_path_problem)
+    {
+        return refuse("subdirectory", &format!("`subdirectory` {why}"));
+    }
+    if request.subdirectory.is_some() && request.local.is_none() {
+        return refuse("subdirectory", "`subdirectory` goes with `local`");
+    }
+    let mut chosen = None;
     let place = match (&request.in_job, &request.node, &request.workspace) {
         (None, Some(node), Some(workspace)) => RunPlace {
             node: node.to_string(),
@@ -261,11 +274,30 @@ pub(crate) fn run(core: &Core, request: &RunRequest) -> Result<Dispatched, Fail>
         (Some(_), ..) => {
             return refuse(
                 "in",
-                "with `in` the command runs where that job ran, as it is there: leave out `node`, \
-                 `workspace` and `ref`. To test another version, start without `in`",
+                "with `in` the command runs where that job ran: leave out `node`, `workspace` and \
+                 `ref`. For your code as it is now give `local`; to test another version, start \
+                 without `in`",
             );
         }
-        (None, None, _) => return refuse("node", "name the node that runs it, or a job with `in`"),
+        (None, None, Some(workspace)) => {
+            let mut needs = run_needs(request, workspace, false, None)?;
+            needs.node = None;
+            let (node, why) = core
+                .read(|conn| sched::choose(core, conn, &needs))?
+                .map_err(|why| {
+                    Fail::invalid(
+                        Some("node"),
+                        format!("no machine is there that could take it: {why}. Name one with `node` to use it anyway"),
+                    )
+                })?;
+            chosen = Some(format!("{node}: {why}"));
+            RunPlace {
+                node,
+                workspace: workspace.clone(),
+                task: None,
+                continues: None,
+            }
+        }
         (None, _, None) => {
             return refuse("workspace", "say where it runs, or name a job with `in`");
         }
@@ -281,7 +313,27 @@ pub(crate) fn run(core: &Core, request: &RunRequest) -> Result<Dispatched, Fail>
             format!("`ref` must have 1 to {MAX_REF_BYTES} bytes"),
         ));
     }
-    files::check(&place.workspace, None, None, &request.files)?;
+    if request.in_job.is_some()
+        && request.local.is_some()
+        && !matches!(place.workspace, WorkspaceSpec::GitWorktree { .. })
+    {
+        return refuse(
+            "local",
+            "that job ran in a directory of the machine's owner, whose code is not replaced: start \
+             without `in`, with a `repo`",
+        );
+    }
+    files::check(
+        &place.workspace,
+        match &place.workspace {
+            WorkspaceSpec::GitWorktree { git_ref, .. } if request.in_job.is_none() => {
+                git_ref.as_deref()
+            }
+            _ => None,
+        },
+        request.local.as_ref(),
+        &request.files,
+    )?;
     let command = match request.command.as_slice() {
         [script] if request.shell => core.read(|conn| shell::command(conn, &place.node, script))?,
         _ if request.shell => {
@@ -293,23 +345,13 @@ pub(crate) fn run(core: &Core, request: &RunRequest) -> Result<Dispatched, Fail>
         given => given.to_vec(),
     };
     let snapshot = command_snapshot()?;
-    let requires = Requirements {
-        resources: request.resources.clone(),
-        ..Requirements::default()
-    };
-    let mut needs = Needs::new(
-        &snapshot.definition,
-        requires.clone(),
+    let requires = run_requires(request);
+    let needs = run_needs(
+        request,
         &place.workspace,
+        place.continues.is_some(),
         Some(&place.node),
-    );
-    needs.files = !request.files.is_empty();
-    needs.continues = place.continues.is_some();
-    needs.series = sched::needs_series(
-        &place.workspace,
-        needs.files,
-        needs.continues || !request.save.is_empty(),
-    );
+    )?;
     let title = request
         .title
         .clone()
@@ -333,12 +375,45 @@ pub(crate) fn run(core: &Core, request: &RunRequest) -> Result<Dispatched, Fail>
             client_request_id: request.client_request_id.as_ref(),
             hash: &hash,
             continues: place.continues,
-            local: None,
+            local: request.local.as_ref(),
+            subdirectory: request.subdirectory.as_deref(),
             files: &request.files,
             save: &request.save,
             before: None,
         },
     )
+    .map(|mut made| {
+        made.response.chosen = chosen;
+        made
+    })
+}
+
+fn run_requires(request: &RunRequest) -> Requirements {
+    Requirements {
+        resources: request.resources.clone(),
+        ..Requirements::default()
+    }
+}
+
+/// What a command needs of the node that runs it.
+fn run_needs(
+    request: &RunRequest,
+    workspace: &WorkspaceSpec,
+    continues: bool,
+    node: Option<&str>,
+) -> Result<Needs, Fail> {
+    let snapshot = command_snapshot()?;
+    let mut needs = Needs::new(&snapshot.definition, run_requires(request), workspace, node);
+    needs.files = request.local.is_some() || !request.files.is_empty();
+    needs.code_changes = request.local.is_some();
+    needs.installs = request.installs;
+    needs.continues = continues;
+    needs.series = sched::needs_series(
+        workspace,
+        !request.files.is_empty(),
+        continues || !request.save.is_empty(),
+    );
+    Ok(needs)
 }
 
 /// Where a command runs.
@@ -467,6 +542,8 @@ struct NewJob<'a> {
     continues: Option<Continues>,
     /// The code of the dispatching machine it tests.
     local: Option<&'a LocalCode>,
+    /// Where in it a command runs.
+    subdirectory: Option<&'a str>,
     /// The files that go along with it.
     files: &'a [JobFile],
     /// What a command is to send back.
@@ -524,6 +601,7 @@ fn create(core: &Core, new: &NewJob<'_>) -> Result<Dispatched, Fail> {
         hash: "",
         continues: made.continues.clone(),
         local: made.local.as_ref(),
+        subdirectory: None,
         files: &made.files,
         save: &[],
         before: None,
@@ -637,6 +715,7 @@ fn create(core: &Core, new: &NewJob<'_>) -> Result<Dispatched, Fail> {
                 task,
                 state: JobState::Queued,
                 deduplicated: false,
+                chosen: None,
             },
             created: true,
         })
@@ -683,8 +762,9 @@ fn insert(
     tx.execute(
         "INSERT INTO jobs (id, task, title, agent, agent_def, runtime, model, prompt, workspace_json, requires_json,
                            timeout_s, dispatcher_kind, dispatcher_session, dispatcher_turn, state, queued_at_ms, target_node, job_key,
-                           continues_job, continues_attempt, continues_new_session, continues_ref, setup_job, series, save_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 'queued', ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+                           continues_job, continues_attempt, continues_new_session, continues_ref, setup_job, series, save_json,
+                           subdirectory, installs)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 'queued', ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
         params![
             i64_of(job_id),
             task.as_str(),
@@ -709,7 +789,9 @@ fn insert(
             new.continues.as_ref().and_then(|c| c.git_ref.clone()),
             setup.map(i64_of),
             i64_of(series),
-            save
+            save,
+            new.subdirectory,
+            new.needs.installs
         ],
     )?;
     reports::store_specs(tx, job_id, new.checks)?;
@@ -1132,6 +1214,7 @@ pub(crate) fn continue_job(
                 git_ref: request.git_ref.clone().filter(|_| before.is_none()),
             }),
             local: local.as_ref(),
+            subdirectory: None,
             files: &files,
             save: &[],
             before: before.as_ref(),
@@ -1239,6 +1322,7 @@ fn check_frame_size(core: &Core, new: &NewJob<'_>) -> Result<(), Fail> {
         }),
         places: true,
         save: new.save.to_vec(),
+        subdirectory: new.subdirectory.map(str::to_owned),
     });
     match encode_frame(&frame) {
         Ok(_) => Ok(()),

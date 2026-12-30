@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use qarig_protocol::api::{
-    AgentView, BOARD_FINISHED_JOBS_PER_TASK, BOARD_TASK_DAYS, BoardCounts, BoardSnapshot,
+    AgentView, InstalledView, BOARD_FINISHED_JOBS_PER_TASK, BOARD_TASK_DAYS, BoardCounts, BoardSnapshot,
     ContinuesView, HubPause, JobUntrusted, JobUsage, JobUsageSource, JobView,
     MAX_FINAL_MESSAGE_BYTES, NodeView, Rejection, ResourceView, RuntimeView, StepView, StopInfo,
     TaskCounts, TaskView,
@@ -187,6 +187,7 @@ fn job_view(core: &Core, conn: &Connection, r: JobRow) -> Result<JobView, Fail> 
         commit: r.git_commit,
         files: files::of_job(conn, r.id)?,
         saved: crate::saved::views(conn, r.id)?,
+        code_changes: crate::changes::view(conn, r.id)?,
         series: crate::saved::left(conn, r.id)?,
         state: r.state,
         outcome: r.outcome,
@@ -640,6 +641,7 @@ fn node_view(
         priority: caps.priority,
         max_parallel: info.as_ref().map_or(0, |i| i.max_parallel),
         commands: info.as_ref().is_some_and(|i| i.commands),
+        installed: installed(conn, &name)?,
         running: u32_of(running),
         accepts_new_work: online && accepts && !draining && !hub_paused,
         paused_reason: if hub_paused {
@@ -914,4 +916,22 @@ pub(crate) fn hub_pause(conn: &Connection) -> Result<Option<HubPause>, Fail> {
         nodes: pending.into_iter().map(|p| NodeName::new(p.node)).collect(),
         since: ts(since),
     }))
+}
+
+/// The latest commands that installed something on a node.
+fn installed(conn: &Connection, node: &str) -> Result<Vec<InstalledView>, Fail> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT j.id, j.title, j.finished_at_ms FROM jobs j
+           JOIN attempts a ON a.job = j.id AND a.attempt = j.attempts
+          WHERE j.installs = 1 AND a.node = ?1 AND j.verdict = 'passed' AND j.finished_at_ms IS NOT NULL
+          ORDER BY j.id DESC LIMIT 20",
+    )?;
+    let rows = stmt.query_map([node], |r| {
+        Ok(InstalledView {
+            job: JobId::new(u64_of(r.get(0)?)),
+            title: r.get(1)?,
+            at: ts(r.get(2)?),
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }

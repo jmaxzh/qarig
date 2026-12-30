@@ -22,7 +22,9 @@ use std::time::Duration;
 
 use qarig_platform::paths;
 use qarig_protocol::Sha256Digest;
-use qarig_protocol::domain::{CHANGES_NOW_REF, CHANGES_SENT_REF, ChangeKind, ChangedFile};
+use qarig_protocol::domain::{
+    CHANGES_NOW_REF, CHANGES_SENT_REF, ChangeKind, ChangedFile, NO_PUSH,
+};
 use qarig_protocol::ids::LeaseEpoch;
 use qarig_protocol::node::blob::BlobRef;
 use qarig_protocol::node::limits::{MAX_KEPT_CODE_BYTES, MAX_LISTED_CHANGES, MAX_PATH_BYTES};
@@ -50,12 +52,6 @@ const TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// The most output read of a command that lists files.
 const LIST_LIMIT: usize = 256 * 1024 * 1024;
-
-/// Where pushing leads. git takes it for a directory, does not find it, and says so with these
-/// words, which is all a program that pushes gets to see. No `:` before the first `/`, which would
-/// make it a machine's name.
-pub(crate) const NO_PUSH: &str =
-    "./qarig: test machines do not push. Push on the machine you work on";
 
 /// Settings of the registered repository that a directory needs as well: how files are written, and
 /// how to reach the remote.

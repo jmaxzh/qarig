@@ -26,6 +26,13 @@ pub const CHANGES_SENT_REF: &str = "refs/qarig/changes/sent";
 /// branches (`refs/qarig/changes/heads/`) and stashes (`refs/qarig/changes/stash/`).
 pub const CHANGES_NOW_REF: &str = "refs/qarig/changes/now";
 
+/// What git says to whoever pushes from a directory with code that was sent along: pushing leads
+/// nowhere, and this is the name of that place. Nothing in it may look like an address.
+pub const NO_PUSH: &str = "./qarig: test machines do not push. Push on the machine you work on";
+
+/// The words of [`NO_PUSH`] to look for in what a command printed.
+pub const NO_PUSH_WORDS: &str = "test machines do not push";
+
 /// A file a job changed in the code that was sent along.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]

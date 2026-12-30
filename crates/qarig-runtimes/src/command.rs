@@ -140,7 +140,8 @@ fn find_program(name: &str, cwd: &Path) -> Option<PathBuf> {
     if given.components().count() > 1 || given.is_absolute() {
         return with_endings(cwd.join(given));
     }
-    std::env::split_paths(&std::env::var_os("PATH")?)
+    // What an earlier job installed is found without starting the node again.
+    std::env::split_paths(&qarig_platform::search_path().or_else(|| std::env::var_os("PATH"))?)
         .filter(|dir| dir.is_absolute())
         .find_map(|dir| with_endings(dir.join(given)))
 }
@@ -298,7 +299,10 @@ fn temporary(dir: &Path) -> impl Iterator<Item = (String, EnvValue)> {
 }
 
 fn no_program(name: &str) -> String {
-    format!("there is no program `{name}` here")
+    format!(
+        "there is no program `{name}` here. If it is a tool that is missing: install it on this machine (`qarig run --installs`), \
+         then run this again. The next jobs here have it too"
+    )
 }
 
 /// Starts a program and reports its process.

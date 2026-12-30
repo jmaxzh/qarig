@@ -801,6 +801,7 @@ fn hub_frames_round_trip() {
             code: Some(CodeBundle {
                 commit: COMMIT.into(),
                 base: COMMIT.into(),
+                branch: Some("feature/x".into()),
                 requires: vec![COMMIT.into()],
                 bundle: BlobRef {
                     sha256: Sha256Digest::of(b"code"),
@@ -820,6 +821,7 @@ fn hub_frames_round_trip() {
             }),
             places: true,
             save: vec!["{out}/result.json".into()],
+            subdirectory: Some("web".into()),
         }),
         HubFrame::Message(JobMessage {
             job,
@@ -1609,6 +1611,11 @@ fn node_view() -> NodeView {
             locked: false,
         }],
         commands: true,
+        installed: vec![InstalledView {
+            job: JobId::new(1039),
+            title: "winget install GoLang.Go".into(),
+            at: ts("2026-12-22T15:00:00Z"),
+        }],
         runtimes: vec![RuntimeView {
             runtime: RuntimeId::Codex,
             installed: true,
@@ -1709,6 +1716,7 @@ fn api_types_round_trip() {
         task: TaskId::new("codex:thread-9"),
         state: JobState::Queued,
         deduplicated: false,
+        chosen: None,
     });
     let value = round_trip(&job_view());
     assert_eq!(value["outcome"], "completed");

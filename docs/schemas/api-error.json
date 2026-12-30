@@ -442,6 +442,11 @@
           "const": "series"
         },
         {
+          "description": "A repository of its own for code that comes along, and what jobs changed in it (the node runs a\nversion that cannot).",
+          "type": "string",
+          "const": "code_changes"
+        },
+        {
           "description": "A kind this version does not know. Read only; the hub never produces it.",
           "type": "string",
           "const": "other"

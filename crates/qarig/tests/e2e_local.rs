@@ -242,7 +242,10 @@ async fn code_that_is_not_pushed_is_tested_and_tested_again() -> TestResult {
         std::fs::read(&setup)?
     );
     assert_eq!(script().as_deref(), Some("echo 1\n"));
-    assert_eq!(f.git(&dir, &["status", "--porcelain"])?, "");
+    // As it is here: on the branch, with the changes not committed.
+    assert_eq!(f.git(&dir, &["status", "--porcelain"])?, f.git(&f.dev, &["status", "--porcelain"])?);
+    assert_eq!(f.git(&dir, &["branch", "--show-current"])?, "main");
+    assert_eq!(f.git(&dir, &["rev-parse", "HEAD"])?, base);
     assert_eq!(
         first["local"],
         json!({
@@ -256,7 +259,7 @@ async fn code_that_is_not_pushed_is_tested_and_tested_again() -> TestResult {
     assert_eq!(first["files"][1]["name"], "scripts", "{first}");
     let prompt = f.prompt();
     for part in [
-        &format!("git diff {base} HEAD"),
+        &format!("{base} with changes that are not committed"),
         "- `setup ü.bin`",
         "- `scripts` (a directory)",
     ] {
