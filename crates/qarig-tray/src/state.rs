@@ -38,6 +38,8 @@ pub enum Reason {
     LoggedOut { node: Option<String> },
     /// Jobs wait for room on the machine's disk.
     DiskLow { node: Option<String> },
+    /// This machine, which jobs are dispatched from, runs out of space.
+    HereFull,
     /// A job's agent asks something, and nobody answered.
     Question {
         job: u64,
@@ -62,7 +64,7 @@ impl Reason {
 pub struct Need {
     /// Why.
     pub reason: Reason,
-    /// The first job concerned: what a click opens.
+    /// The first job concerned: what a click opens; 0 when it is not about a job.
     pub job: u64,
     /// How many jobs are.
     pub jobs: u32,
@@ -125,9 +127,24 @@ impl View {
 pub struct Model {
     jobs: BTreeMap<u64, JobView>,
     nodes: BTreeMap<String, NodeView>,
+    here_full: bool,
 }
 
+/// How much more than needed has to be free before this machine counts as having room again, so that
+/// it is not said anew whenever a file comes or goes.
+const SPARE_BYTES: u64 = 2 << 30;
+
 impl Model {
+    /// Takes over how much is free on the fullest disk work on this machine fills, and how much
+    /// there should be (0: it does not matter).
+    pub fn free_here(&mut self, free: Option<u64>, room: u64) {
+        self.here_full = match free {
+            Some(free) if self.here_full => free < room.saturating_add(SPARE_BYTES),
+            Some(free) => free < room,
+            None => false,
+        } && room > 0;
+    }
+
     /// Takes over what an event says.
     pub fn apply(&mut self, event: BoardEvent) {
         match event {
@@ -173,6 +190,13 @@ impl Model {
                 jobs: u32::try_from(jobs.len()).unwrap_or(u32::MAX),
             })
             .collect();
+        if self.here_full {
+            needs.push(Need {
+                reason: Reason::HereFull,
+                job: 0,
+                jobs: 0,
+            });
+        }
         needs.sort_by_key(|need| !need.reason.interrupts());
         let mut nodes: Vec<&NodeView> = self.nodes.values().collect();
         nodes.sort_by_key(|node| node.local);
@@ -366,6 +390,32 @@ mod tests {
         let view = model.view(&at(3));
         assert_eq!(view.status(), Status::NeedsYou);
         assert!(view.needs[0].reason.interrupts());
+    }
+
+    #[test]
+    fn this_machine_running_full_is_said_once_until_there_is_room_again() {
+        let gib = |n: u64| Some(n << 30);
+        let mut model = model([]);
+        let mut said = Vec::new();
+        for (free, full) in [
+            (gib(16), false),
+            (gib(14), true),
+            (gib(16), true),
+            (gib(18), false),
+            (gib(3), true),
+            (None, false),
+        ] {
+            model.free_here(free, 15 << 30);
+            let needs = model.view(&at(0)).needs;
+            assert_eq!(needs.len(), usize::from(full), "{free:?}");
+            said.extend(needs);
+        }
+        assert!(
+            said.iter()
+                .all(|need| need.reason == Reason::HereFull && need.reason.interrupts())
+        );
+        model.free_here(gib(1), 0);
+        assert_eq!(model.view(&at(0)).needs, []);
     }
 
     #[test]

@@ -63,17 +63,22 @@ const OLDEST_GIT: (u32, u32) = (2, 31);
 
 /// Commands that run no hooks. Before every other one the hooks defined in the
 /// configuration are looked up and switched off.
-const WITHOUT_HOOKS: [&str; 10] = [
+const WITHOUT_HOOKS: [&str; 15] = [
     "--version",
+    "bundle",
     "check-ref-format",
+    "commit-tree",
     "config",
+    "diff-tree",
     "for-each-ref",
+    "log",
     "ls-files",
     "ls-remote",
     "rev-list",
     "rev-parse",
     "show-ref",
     "symbolic-ref",
+    "write-tree",
 ];
 
 /// Settings every git command runs with, whatever the user's and the repository's
@@ -235,18 +240,20 @@ impl Git {
         let hooks = if quiet {
             Vec::new()
         } else {
-            self.hook_names(command.dir).await?
+            self.hook_names(&command).await?
         };
         self.start(command, &hooks).await
     }
 
-    /// The names of the hooks the configuration defines for `dir`
-    /// (`hook.<name>.command`), which `core.hooksPath` does not stop.
-    async fn hook_names(&self, dir: &Path) -> Result<Vec<String>, GitError> {
-        let list = GitCommand::new(
-            dir,
+    /// The names of the hooks the configuration defines for `command`
+    /// (`hook.<name>.command`), which `core.hooksPath` does not stop: those the command itself would
+    /// read, which may be told to use another repository than the one in `dir`.
+    async fn hook_names(&self, command: &GitCommand<'_>) -> Result<Vec<String>, GitError> {
+        let mut list = GitCommand::new(
+            command.dir,
             ["config", "-z", "--name-only", "--get-regexp", r"^hook\."],
         );
+        list.env.clone_from(&command.env);
         let output = self.start(list, &[]).await?;
         if !output.success && !output.stderr.is_empty() {
             return Err(GitError::Failed(output.stderr));

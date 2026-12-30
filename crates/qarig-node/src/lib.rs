@@ -17,6 +17,7 @@
 mod blob;
 mod bundle;
 mod cleanup;
+mod code;
 mod connection;
 mod context;
 pub mod db;

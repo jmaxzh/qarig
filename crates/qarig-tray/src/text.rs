@@ -109,6 +109,16 @@ impl Lang {
                     format!("{waiting} and will start once there is room"),
                 ),
             },
+            Reason::HereFull => match self {
+                Self::Zh => (
+                    "这台电脑的空间快用完了".to_owned(),
+                    "安装依赖、构建和大量测试，放到有空间的机器上跑：qarig run --local".to_owned(),
+                ),
+                Self::En => (
+                    "This machine runs out of space".to_owned(),
+                    "Install, build and test on a machine with room: qarig run --local".to_owned(),
+                ),
+            },
             Reason::Question { job, text, .. } => (
                 match self {
                     Self::Zh => format!("任务 #{job} 需要你回答"),

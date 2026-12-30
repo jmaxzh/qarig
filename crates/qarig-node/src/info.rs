@@ -73,6 +73,7 @@ pub(crate) fn node_info(ctx: &Context, protocol: Option<ProtocolVersion>) -> Nod
         commands: ctx.commands,
         setup: ctx.commands,
         series: true,
+        code_changes: true,
     }
 }
 

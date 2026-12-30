@@ -28,6 +28,7 @@
         "node_port": 7601,
         "question_wait_s": 1800,
         "quiet_after_s": 600,
+        "room_bytes": 16106127360,
         "stop_grace_s": 30
       }
     },
@@ -236,6 +237,13 @@
           "type": "integer",
           "format": "uint64",
           "default": 600,
+          "minimum": 0
+        },
+        "room_bytes": {
+          "description": "The room a checkout takes with its dependencies and what is built. A command that names no node goes\nonly to one with this many free bytes, and the machine jobs are dispatched from is said to run out\nof space when it has less. `0`: any is enough.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 16106127360,
           "minimum": 0
         },
         "stop_grace_s": {

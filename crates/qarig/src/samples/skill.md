@@ -1,6 +1,6 @@
 ---
 name: qarig
-description: How to work on the user's other machines with qarig - run commands there, have an agent test on a real desktop or phone, send files and fetch results. Read it before you do anything on a machine that `qarig status --nodes` lists, also when you could reach it over SSH, and before you hand such work to another agent.
+description: How to work on the user's other machines with qarig - run builds, tests and other commands there on the code as it is here, have an agent test on a real desktop or phone, send files and fetch results. Read it before you install dependencies, build or run many tests here, before you do anything on a machine that `qarig status --nodes` lists, also when you could reach it over SSH, and before you hand such work to another agent.
 ---
 
 # Working on other machines with qarig
@@ -12,8 +12,11 @@ description: How to work on the user's other machines with qarig - run commands 
 2. **A job is the work itself.** Do not reserve a machine with a job that waits while you work there another way. Ask for what the
    work uses: whatever opens a window needs `--resource screen`.
 3. **What a job makes stays with the job.** Send files with `--file`, fetch results with `--save`: qarig can then remove what is left.
-4. **When qarig cannot do it, tell the user** instead of going around it.
-5. **Pass this on.** A task you write for another agent names qarig, not an SSH command.
+4. **Heavy work goes where there is room.** What installs dependencies, builds or tests much fills the disk here, which every session shares. Run the
+   whole command with `--local` instead. A tool that is missing there gets installed there (`--installs`); that is no reason to come back.
+5. **Push from here.** Test machines do not push. When a script tests and pushes in one go, suggest to the user to split it.
+6. **When qarig cannot do it, tell the user** instead of going around it.
+7. **Pass this on.** A task you write for another agent names qarig, not an SSH command.
 
 ## Which command
 
@@ -24,6 +27,9 @@ description: How to work on the user's other machines with qarig - run commands 
 
 ```text
 qarig status --nodes                                          machines, and what they are busy with
+qarig run --local -- pnpm test                                your code as it is here, on a machine with room
+qarig run --in JOB --local -- pnpm test                       the next round after an edit; what is installed stays
+qarig apply JOB                                               what the command changed in the code, into your checkout
 qarig run --node NAME --repo REPO -- git log -1               one program, no shell
 qarig run --node NAME --repo REPO --shell -- 'git log | sort' the machine's shell: Windows PowerShell 5.1 (no &&) or sh
 qarig run --in JOB ... -- PROGRAM                             the next round, in the same directory with the same files

@@ -29,6 +29,7 @@ use qarig_protocol::ids::{AttemptNo, JobId, LeaseEpoch};
 use qarig_protocol::node::NoticeLevel;
 use rusqlite::{OptionalExtension, params};
 
+use crate::code::{self, Given};
 use crate::context::Context;
 use crate::db::DbError;
 use crate::executor::{AttemptIds, Executor};
@@ -97,6 +98,11 @@ pub(crate) async fn pass(ctx: &Context, executor: &Executor, now: Option<i64>) {
             }
         }
         Err(e) => tracing::error!(error = %e, "cannot read the recorded worktrees"),
+    }
+    if let Some((now, age)) = now.zip(days(ctx.config.node.keep_code_days))
+        && let Err(e) = code::expire(&ctx.store, now.saturating_sub(age))
+    {
+        tracing::error!(error = %e, "cannot read which copies of changed code are old");
     }
     match job_dirs(ctx) {
         Ok(rows) => {
@@ -224,8 +230,16 @@ async fn clean_worktree(ctx: &Context, executor: &Executor, listed: &Worktree, v
     let Some((now, age)) = visit.judge(ctx.config.node.keep_worktrees_days) else {
         return;
     };
-    let reason = match examine(ctx, executor, &row, now, age, visit).await {
-        Ok(git_dir) => remove(ctx, &row, &git_dir).await,
+    let examined = match &row.given {
+        Some(given) => examine_code(ctx, executor, &row, given, now, age, visit)
+            .await
+            .map(|()| None),
+        None => examine(ctx, executor, &row, now, age, visit)
+            .await
+            .map(Some),
+    };
+    let reason = match examined {
+        Ok(git_dir) => remove(ctx, &row, git_dir.as_deref()).await,
         Err(Stays::InTime) => visit.refusal(),
         Err(Stays::Because(reason)) => Some(reason),
         Err(Stays::Gone) => {
@@ -315,9 +329,62 @@ async fn examine(
     Ok(paths::plain(&owner.common_dir))
 }
 
+/// Decides about a directory with a repository of its own ([`code`]), with its lock held. It may go
+/// under the same conditions as a worktree as far as its age and the hub are concerned, when no
+/// repository or disk lies in it that is not its own, and once everything in it was kept that git
+/// does not ignore. Unlike a worktree, one with changes does not stay: they are kept elsewhere.
+async fn examine_code(
+    ctx: &Context,
+    executor: &Executor,
+    row: &Worktree,
+    given: &Given,
+    now: i64,
+    age: i64,
+    visit: Visit,
+) -> Result<(), Stays> {
+    check_use(ctx, executor, &row.path, now, age)?;
+    let uses = asking::uses_of(ctx, &[&row.path], &[])?;
+    let doubt = if visit == Visit::Named {
+        Doubt::Goes
+    } else {
+        asking::check_sent_back(ctx, &uses)?;
+        Doubt::KeepsIfAsked
+    };
+    asking::check_hub(ctx, &[&row.path], &uses, age, doubt).await?;
+    let Some(full) = full_form(&row.path)? else {
+        return Err(if worktree::root_is_there(&row.path) {
+            Stays::Gone
+        } else {
+            keep(ROOT_AWAY)
+        });
+    };
+    let scanned = full.clone();
+    if let Some((what, found)) = detached(move || foreign_place(&scanned, true, device_of)).await? {
+        let found = found.strip_prefix(&full).unwrap_or(&found);
+        return Err(keep(format!("{what} lies in it: `{}`", found.display())));
+    }
+    let Some(registered) = ctx.config.repos.get(&row.repo) else {
+        return Err(keep(format!(
+            "its repository `{}` is not registered any more",
+            row.repo
+        )));
+    };
+    code::keep(ctx, &row.place(&registered.path), given, None)
+        .await
+        .map_err(|why| keep(format!("what is in it cannot be kept: {why}")))?;
+    if executor.uses(&row.path) {
+        return Err(Stays::InTime);
+    }
+    asking::check_hub(ctx, &[&row.path], &uses, age, doubt).await
+}
+
 /// Whether a worktree is still one of the repository it was made from: git in it reads that
 /// repository's configuration and no other.
 pub(crate) async fn is_own(ctx: &Context, row: &Worktree) -> bool {
+    if row.given.is_some() {
+        // Its repository is the job's.
+        return false;
+    }
     let Ok(place) = check_place(&row.path) else {
         return false;
     };
@@ -381,6 +448,17 @@ pub(crate) async fn check_switch(ctx: &Context, row: &Worktree) -> Result<(), St
 /// Whether a worktree an agent used is still the one it was made as.
 pub(crate) async fn check_own(ctx: &Context, row: &Worktree) -> Result<(), String> {
     said(owned_look(ctx, row).await.map(|_| ()))
+}
+
+/// Whether every commit that was checked out in a worktree is also elsewhere, so that git's record
+/// of it may go.
+pub(crate) async fn check_all_commits(ctx: &Context, row: &Worktree) -> Result<(), String> {
+    let checked: Result<(), Stays> = async {
+        let look = owned_look(ctx, row).await?;
+        check_commits(&look, &local_refs(&row.path, row.epoch)).await
+    }
+    .await;
+    said(checked)
 }
 
 fn said(checked: Result<(), Stays>) -> Result<(), String> {
@@ -944,7 +1022,7 @@ fn unmark(ctx: &Context, row: &Worktree) {
 /// Renaming fails on Windows while a program uses something in it, and then nothing has
 /// happened. The mark comes first so that after a crash a renamed directory is known to be
 /// the node's. Returns why it stays, if it does.
-async fn remove(ctx: &Context, row: &Worktree, git_dir: &Path) -> Option<String> {
+async fn remove(ctx: &Context, row: &Worktree, git_dir: Option<&Path>) -> Option<String> {
     let renamed = removed_form(&row.path);
     if renamed.symlink_metadata().is_ok() {
         return Some(format!("`{}` is in the way", renamed.display()));
@@ -956,7 +1034,7 @@ async fn remove(ctx: &Context, row: &Worktree, git_dir: &Path) -> Option<String>
         unmark(ctx, row);
         return Some(format!("it is in use: {e}"));
     }
-    finish_removal(ctx, row, &renamed, Some(git_dir)).await
+    finish_removal(ctx, row, &renamed, git_dir).await
 }
 
 /// Goes on with a removal a crash or an error interrupted.

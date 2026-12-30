@@ -336,6 +336,13 @@
           "description": "The commit that was checked out where the code comes from: `commit` itself, or its\nparent when there were uncommitted changes.",
           "type": "string"
         },
+        "branch": {
+          "description": "The branch that was checked out there, if it was one (protocol 1.13). The job's directory is\non a branch of that name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "bundle": {
           "description": "The git bundle, which holds the commit as [`crate::domain::SNAPSHOT_REF`].",
           "$ref": "#/$defs/BlobRef"
@@ -1191,6 +1198,13 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "subdirectory": {
+          "description": "The directory of the repository to run in, names separated by `/` (protocol 1.13). Only with\n`code`; a job that goes on without `code` runs where the earlier one ran.",
+          "type": [
+            "string",
+            "null"
           ]
         },
         "task": {

@@ -129,6 +129,8 @@ subdirectory, on the hub's machine and elsewhere.
 ├─ upgrade.json, upgrade-*/  an upgrade that is not decided yet; databases backed up by the latest one
 ├─ tunnels.json              the `ssh` processes of the tunnels, while they run
 ├─ install.lock              only one `install` or `uninstall` at a time
+├─ kept/                     copies of checkouts from before `qarig apply` wrote into them, for 30 days
+├─ last-checkout             where code was sent from last: the tray watches its disk
 ├─ downloads/                evidence and files of commands (`job-<job>/`) `qarig mcp` fetched for its caller, for a week
 ├─ skills/<name>/            skill directories named by agents' `skills`; packed into bundles (below)
 ├─ tray/                     the tray: settings.json, its icon, the window's browser data, its locks
@@ -140,6 +142,8 @@ subdirectory, on the hub's machine and elsewhere.
    ├─ node-status.json       the running node's status (§4.4)
    ├─ node-token             user-only; written by `up` (local node) or `node install`
    ├─ secrets.toml           user-only: values of ${node:NAME} secrets (§4.1)
+   ├─ code/<lease epoch>/    the node's own git directory for a directory with code that was sent along
+   ├─ kept/<sha256>.bundle   what jobs changed in such directories
    ├─ incoming/              code sent along with jobs, while their worktrees are made
    ├─ bundles/<sha256>.tar   skill bundles fetched from the hub, verified (below)
    ├─ jobs/<job>-<attempt>-<epoch>/   attempt directories (qarig_runtimes::JobDir)
@@ -232,12 +236,14 @@ Configuration of M2 ([ADR 0025](adr/0025-m2-multiple-machines.md)).
 | `node.toml` | `[node] keep_job_dirs_days` | `7` | days a job directory is kept after its job ended, once its files are uploaded; for 14 days, or this long if that is longer, when the hub never took them; without end when evidence or files to send back are among them. `0`: for good |
 | `node.toml` | `[node] keep_worktrees_days` | `7` | days a worktree is kept after the last job that used it ended; one with something to keep stays. `0`: for good |
 | `node.toml` | `[node] keep_series_days` | `7` | days the directory of a series is kept after its last job ended; one with a repository in it stays. `0`: for good |
+| `node.toml` | `[node] keep_code_days` | `30` | days a copy is kept of what jobs changed in code that was sent along, also when the directory is gone. `0`: for good |
 | `node.toml` | `[node] min_free_work_disk_bytes` | 5 GiB | with less on the disk of `worktree_root` the node gets no new jobs. `0`: any is enough |
 | `qarig.toml` | `[agents.<name>] user_plugins` | `false` | run the agent with the node's own Codex plugins; a configuration error unless `runtime = "codex"` and `permissions = "full-access"` |
 | `qarig.toml` | `[nodes.<name>] ssh` | none | the SSH destination the hub keeps a tunnel to: one word that does not start with `-` |
 | `qarig.toml` | `[hub] keep_files_days` | `30` | days the hub keeps the files nodes uploaded for a job after it finished. `0`: for good |
 | `qarig.toml` | `[hub] keep_evidence_days` | `365` | the same for evidence; never shorter than `keep_files_days`. `0`: for good |
 | `qarig.toml` | `[hub] max_job_files_bytes` | 20 GiB | files that went along with jobs or that commands sent back; above it the least recently used go. `0`: no limit |
+| `qarig.toml` | `[hub] room_bytes` | 15 GiB | a command that names no node goes only to one with this much free, and the machine jobs are dispatched from is said to run out of space below it. `0`: any is enough |
 
 A repository's checkout and the worktree root count as `workspace_roots` without being listed there. The files and
 worktrees of a job that is still using them are never removed. The rules for removing are in

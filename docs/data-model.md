@@ -40,7 +40,8 @@
   earlier jobs worked out from what they went on from), `jobs.save_json`, `attempts.series_path` and `series_bytes`, and `saved_files`; schema 11
   (`0011_series_removal.sql`) `attempts.series_remove_at_ms`: when the node removes that directory at the earliest, by its clock; schema 12
   (`0012_untested.sql`) `check_results.untested`; schema 13 (`0013_setup_repair.sql`) `jobs.setup_repair` and, on the job of an agent that repairs the
-  environment for another job, `jobs.repair_of`; its `setup_job` is the setup that had failed.
+  environment for another job, `jobs.repair_of`; its `setup_job` is the setup that had failed; schema 14
+  (`0014_code_changes.sql`) `jobs.subdirectory`, `jobs.installs` and `code_changes`.
 
 ## 2. Conventions
 
@@ -82,6 +83,7 @@
 | `job_messages` | message to an agent | With `question` the answer to it. `state`: `sent`, `received`, `delivered`, `failed`, `unknown`. Sent once |
 | `job_attention` | reason to wake whoever waits | `question`, `quiet` or `offline`; the ids are the cursor of `wait` |
 | `saved_files` | file a command was to send back | `asked` counts into `jobs.save_json`; `path` was written by the machine. `sha256` names the blob, or `problem` says why there is none ([ADR 0036](adr/0036-a-directory-for-a-series-of-jobs.md)) |
+| `code_changes` | attempt in a directory with code that was sent along | what it and those before it changed there: `files_json` (untrusted), `count`, `commits`, `sha256` of the git bundle, or `problem`. `settled` 0: something could still write there |
 | `check_reviews` | result changed by whoever checked it | The latest of a check counts. `jobs.reviewed_verdict` is the verdict that follows; `jobs.verdict` stays |
 
 The raw archive (`protocol.ndjson`, format `qarig-raw/1`) is not in the database: it is uploaded as a

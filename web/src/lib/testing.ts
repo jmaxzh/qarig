@@ -15,6 +15,7 @@ export function makeJob(overrides: Partial<JobView> & { id: number }): JobView {
     local: null,
     files: [],
     saved: [],
+    codeChanges: null,
     series: null,
     state: 'running',
     outcome: null,

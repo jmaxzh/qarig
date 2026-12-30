@@ -78,16 +78,16 @@ fn invalid(message: impl Into<String>) -> Failure {
 }
 
 /// Runs git for one snapshot.
-struct Git<'a> {
+pub(crate) struct Git<'a> {
     /// Where the repository is.
-    dir: &'a Path,
+    pub dir: &'a Path,
     /// The index and the object directory to use instead of the repository's.
-    instead: Option<(&'a Path, &'a Path)>,
+    pub instead: Option<(&'a Path, &'a Path)>,
 }
 
 impl Git<'_> {
     /// The standard output of a command that must succeed; the error is what git said.
-    fn output<S: AsRef<OsStr>>(
+    pub fn output<S: AsRef<OsStr>>(
         &self,
         args: &[S],
         env: &[(&str, &str)],
@@ -150,7 +150,7 @@ impl Git<'_> {
     }
 
     /// Runs a command that must succeed; returns its output without the line end.
-    fn run<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<String, Failure> {
+    pub fn run<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<String, Failure> {
         let output = self.output(args, &[], None).map_err(|e| self.failed(&e))?;
         Ok(String::from_utf8_lossy(&output).trim_end().to_owned())
     }
@@ -161,13 +161,64 @@ impl Git<'_> {
 }
 
 /// The non-empty parts of output that ends each with NUL.
-fn parts(output: &[u8]) -> impl Iterator<Item = &[u8]> {
+pub(crate) fn parts(output: &[u8]) -> impl Iterator<Item = &[u8]> {
     output.split(|b| *b == 0).filter(|part| !part.is_empty())
 }
 
+/// The top of the repository `dir` lies in, and where in it `dir` is: names separated by `/`, empty
+/// for the top.
+pub fn place(dir: &Path) -> Result<(PathBuf, String), Failure> {
+    let git = Git { dir, instead: None };
+    let read = |what: &str| {
+        git.output(&["rev-parse", what], &[], None)
+            .map(|output| String::from_utf8_lossy(&output).trim_end().to_owned())
+            .map_err(|e| {
+                invalid(format!(
+                    "{} is not in the working directory of a git repository: {e}",
+                    dir.display()
+                ))
+            })
+    };
+    let top = PathBuf::from(read("--show-toplevel")?);
+    Ok((top, read("--show-prefix")?.trim_end_matches('/').to_owned()))
+}
+
+/// Where in the repository a command is to run that is called in `dir`, as [`place`] says it. Git
+/// must know a file there: a directory without one does not go along.
+pub fn place_to_run(dir: &Path) -> Result<String, Failure> {
+    let (_, place) = place(dir)?;
+    let git = Git { dir, instead: None };
+    let files = [
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "--",
+        ".",
+    ];
+    let files = git.output(&files, &[], None).map_err(|e| git.failed(&e))?;
+    if !place.is_empty() && files.is_empty() {
+        return Err(invalid(format!(
+            "{} does not go along: it has no file that git does not ignore",
+            dir.display()
+        )));
+    }
+    Ok(place)
+}
+
+/// The name of the remote's repository: what the machines most likely call it.
+pub fn remote_name(dir: &Path) -> Option<String> {
+    let url = Git { dir, instead: None }
+        .run(&["config", "--get", &format!("remote.{REMOTE}.url")])
+        .ok()?;
+    let name = url.trim_end_matches('/').rsplit(['/', '\\', ':']).next()?;
+    let name = name.strip_suffix(".git").unwrap_or(name).to_lowercase();
+    (!name.is_empty()).then_some(name)
+}
+
 /// Takes the code of the repository `dir` lies in as it is now. `temp`, an empty directory,
-/// gets the bundle.
-pub fn take(dir: &Path, temp: &Path) -> Result<Snapshot, Failure> {
+/// gets the bundle. There is one also when the remote has the commit, if `always`.
+pub fn take(dir: &Path, temp: &Path, always: bool) -> Result<Snapshot, Failure> {
     let io = |what: &Path| {
         let what = what.to_path_buf();
         move |e: std::io::Error| Failure::internal(format!("{}: {e}", what.display()))
@@ -262,7 +313,8 @@ pub fn take(dir: &Path, temp: &Path) -> Result<Snapshot, Failure> {
         changed_files,
         changed_count,
     };
-    if unpushed(&commit, &["--max-count=1"])?.trim().is_empty() {
+    let known = unpushed(&commit, &["--max-count=1"])?.trim().is_empty();
+    if known && !always {
         return Ok(Snapshot {
             commit,
             bundle: None,
@@ -270,7 +322,15 @@ pub fn take(dir: &Path, temp: &Path) -> Result<Snapshot, Failure> {
             changes,
         });
     }
-    let listed = unpushed(&commit, &["--boundary"])?;
+    // A bundle holds at least one commit: this one, on top of its parents.
+    let parents = own.run(&["rev-parse", &format!("{commit}^@")])?;
+    let parents: String = parents.lines().map(|id| format!("^{id}\n")).collect();
+    let pushed = if known { parents } else { pushed.clone() };
+    let listed = if known {
+        format!("{commit}\n{}", pushed.replace('^', "-"))
+    } else {
+        unpushed(&commit, &["--boundary"])?
+    };
     // The history of a shallow clone ends there: another repository cannot take the commit.
     let cut = std::fs::read_to_string(&shallow).unwrap_or_default();
     let cut: HashSet<&str> = cut.lines().map(str::trim).collect();
@@ -583,7 +643,7 @@ mod tests {
 
         fn take(&self) -> Result<(Snapshot, tempfile::TempDir), String> {
             let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
-            let taken = take(&self.work, temp.path());
+            let taken = take(&self.work, temp.path(), false);
             taken
                 .map(|snapshot| (snapshot, temp))
                 .map_err(|failure| failure.error.message)
@@ -701,7 +761,8 @@ mod tests {
         std::fs::write(linked.join("a.txt"), "linked\n")?;
         std::fs::create_dir(linked.join("sub"))?;
         let temp = tempfile::tempdir()?;
-        let snapshot = take(&linked.join("sub"), temp.path()).map_err(|f| f.error.message)?;
+        let snapshot =
+            take(&linked.join("sub"), temp.path(), false).map_err(|f| f.error.message)?;
         assert_eq!(snapshot.changes.changed_files, ["a.txt"]);
         assert_eq!(snapshot.changes.branch, None);
         Ok(())
@@ -746,7 +807,7 @@ mod tests {
         git(repo.dir.path(), &clone);
         let shallow = repo.dir.path().join("shallow");
         std::fs::write(shallow.join("a.txt"), "mine\n")?;
-        let taken = |temp: &Path| take(&shallow, temp).map_err(|f| f.error.message);
+        let taken = |temp: &Path| take(&shallow, temp, false).map_err(|f| f.error.message);
         assert!(taken(tempfile::tempdir()?.path())?.bundle.is_some());
         repo.write("a.txt", "3\n");
         repo.commit("third");
@@ -794,7 +855,7 @@ mod tests {
 
         let dir = tempfile::tempdir()?;
         let temp = tempfile::tempdir()?;
-        let failure = take(dir.path(), temp.path()).err();
+        let failure = take(dir.path(), temp.path(), false).err();
         assert!(failure.is_some_and(|f| f.error.message.contains("not in the working directory")));
         Ok(())
     }

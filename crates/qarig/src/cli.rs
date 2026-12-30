@@ -74,6 +74,9 @@ pub enum Command {
     Answer(AnswerArgs),
     /// Tell a running job's agent something.
     Message(MessageArgs),
+    /// Write what a job changed in the code you sent along (`--local`) into your checkout: every file or,
+    /// when you changed one of them meanwhile, none. A copy of your files is kept first.
+    Apply(ApplyArgs),
     /// Go on where an ended job stopped: a new job on its machine, in its directory, whose
     /// agent remembers it.
     Continue(Box<ContinueArgs>),
@@ -379,21 +382,43 @@ pub struct SetupArgs {
     pub no_setup_repair: bool,
 }
 
+/// `apply`.
+#[derive(Debug, Args)]
+pub struct ApplyArgs {
+    /// The job (`12` or `#12`).
+    #[arg(value_name = "JOB")]
+    pub job: JobId,
+    /// A directory in the checkout to write to (default: the current directory).
+    #[arg(long, value_name = "DIR")]
+    pub dir: Option<PathBuf>,
+}
+
 /// `run`.
 #[derive(Debug, Args)]
-#[command(group = clap::ArgGroup::new("place").required(true).args(["workspace", "repo", "in_job"]))]
+#[command(group = clap::ArgGroup::new("place").required(true).multiple(true).args(["workspace", "repo", "in_job", "local"]))]
 pub struct RunCommandArgs {
-    /// The machine (see `status --nodes`).
-    #[arg(
-        long,
-        value_name = "NAME",
-        required_unless_present = "in_job",
-        conflicts_with = "in_job"
-    )]
+    /// The machine (see `status --nodes`). Default: one that has the repository and room on its disk.
+    #[arg(long, value_name = "NAME", conflicts_with = "in_job")]
     pub node: Option<NodeName>,
     /// Go on from this ended job: on its machine, in its directory as it is, with the files it got.
-    #[arg(long = "in", value_name = "JOB", conflicts_with = "git_ref")]
+    /// With `--local`, your code as it is now replaces the code there; what git ignores stays, such as
+    /// installed dependencies.
+    #[arg(long = "in", value_name = "JOB", conflicts_with_all = ["git_ref", "repo", "workspace"])]
     pub in_job: Option<JobId>,
+    /// Run it on the code of the current directory (or `--local=DIR`) as it is now, also what is not
+    /// pushed or not committed, in the same directory there. Ignored files stay out. Nothing can be
+    /// pushed from there.
+    #[arg(long, value_name = "DIR", num_args = 0..=1, require_equals = true, default_missing_value = ".",
+          conflicts_with_all = ["git_ref", "workspace"])]
+    pub local: Option<PathBuf>,
+    /// Write what the command changed in the code into your checkout when it has ended by itself, as
+    /// `qarig apply` does.
+    #[arg(long, requires = "local", conflicts_with = "detach")]
+    pub apply: bool,
+    /// It installs something on the machine, such as a missing tool: one such command runs at a time there,
+    /// and `status --nodes` lists it.
+    #[arg(long)]
+    pub installs: bool,
     /// A file or directory of this machine to send along (repeatable). The command finds it in
     /// `{files}`, also `QARIG_FILES`.
     #[arg(long = "file", value_name = "PATH")]
@@ -410,9 +435,9 @@ pub struct RunCommandArgs {
     /// The directory on that machine it runs in, under one of its `workspace_roots`.
     #[arg(long, short, value_name = "DIR")]
     pub workspace: Option<String>,
-    /// Run it in the machine's checkout of this repository, as it is, or with `--ref` in a new
-    /// worktree.
-    #[arg(long, value_name = "NAME", value_parser = parse_checked::<RepoName>)]
+    /// Run it in the machine's checkout of this repository, as it is, or with `--ref` or `--local` in a
+    /// directory of its own. With `--local` the default is the name of the remote's repository.
+    #[arg(long, value_name = "NAME", conflicts_with = "workspace", value_parser = parse_checked::<RepoName>)]
     pub repo: Option<RepoName>,
     /// The branch, tag or commit to check out in a new worktree.
     #[arg(long = "ref", value_name = "REF", requires = "repo")]

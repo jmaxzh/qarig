@@ -976,7 +976,7 @@ impl Executor {
             .is_none_or(|exit| exit.end != ProcessEnd::NotStarted);
         let tree_gone = end.tree_gone;
         // From before the hub can start a job that goes on from this one.
-        let using = self.hold_series(ids.epoch).await;
+        let using = self.hold(ids.epoch).await;
         self.finish(ids, end).await;
         // A command used no account's quota.
         if command.agent.definition.runtime != RuntimeId::Command {

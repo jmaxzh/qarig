@@ -191,6 +191,14 @@ async fn a_job_does_not_go_on_from_a_series_that_was_removed() {
     sql("UPDATE series SET removing_at_ms = 5 WHERE id = 4");
     h.send(&after(write(&h, 10, 6, "{out}/r.ini"), 8, 4)).await;
     h.settle().await;
+    let ends = h.of_kind("job_finished");
+    let last = ends.last().unwrap_or_else(|| panic!("no job ended"));
+    assert_eq!(
+        (&last["job"], &last["verdict"]["verdict"]),
+        (&serde_json::json!(10), &serde_json::json!("passed")),
+        "{last} {:?}",
+        h.of_kind("job_rejected")
+    );
     let out = h.ctx.worktrees.root.join("j-8-4").join("out");
     assert_eq!(round(&out.join("8").join("r.ini")), "[a]\n\tround = 4\n");
     assert_eq!(round(&out.join("10").join("r.ini")), "[a]\n\tround = 6\n");

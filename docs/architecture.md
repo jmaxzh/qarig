@@ -538,6 +538,9 @@ digest. Plain text is hashed with known secret values masked. Credential files (
   and creates nothing there.
 - **The directories of series** are removed `[node] keep_series_days` (7) after their last job ended, together with the temporary ones, when no
   repository or other disk is in them.
+- **Directories with code that was sent along** ([ADR 0041](adr/0041-heavy-work-elsewhere.md)) are removed like worktrees, also with changes in them: what git does not ignore
+  is packed into `kept/` in the node's data directory first and stays `[node] keep_code_days` (30). One with a repository or another disk in it, or whose content cannot
+  be kept, stays.
 - **The hub's word** ([ADR 0037](adr/0037-removing-what-jobs-left.md)). Before a worktree, a series or a job directory goes for its age, the node asks the hub whether it
   knows the jobs that used it and whether one that has not finished goes on from them. Without a clear yes it stays, and so does what holds files that were to be sent
   back and did not arrive. `status --nodes` lists what stays and why; `node remove-dir` removes one a person names, though not against a job, changes or a repository.

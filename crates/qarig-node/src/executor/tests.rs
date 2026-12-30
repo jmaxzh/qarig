@@ -490,6 +490,7 @@ fn start_job_in(work: &Path, job: u64, epoch: u64, permissions: Permissions) -> 
         question_wait_s: None,
         continues: None,
         code: None,
+        subdirectory: None,
         files: vec![],
         setup: None,
         places: false,

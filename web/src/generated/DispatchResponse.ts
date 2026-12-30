@@ -22,4 +22,8 @@ state: JobState,
 /**
  * Whether `clientRequestId` matched an earlier dispatch, so no new job was created.
  */
-deduplicated: boolean, };
+deduplicated: boolean, 
+/**
+ * For a command that named no node: the one it runs on and why that one, for people.
+ */
+chosen: string | null, };

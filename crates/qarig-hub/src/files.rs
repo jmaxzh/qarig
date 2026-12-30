@@ -251,6 +251,7 @@ pub(crate) fn bundle(local: &LocalCode) -> CodeBundle {
     CodeBundle {
         commit: local.commit.clone(),
         base: local.changes.base.clone(),
+        branch: local.changes.branch.clone(),
         requires: local.requires.clone(),
         bundle: BlobRef {
             sha256: local.bundle,
@@ -258,6 +259,15 @@ pub(crate) fn bundle(local: &LocalCode) -> CodeBundle {
             media_type: Some(BUNDLE_MEDIA_TYPE.to_owned()),
         },
     }
+}
+
+/// The directory in its code a command runs in.
+pub(crate) fn subdirectory(conn: &Connection, job: u64) -> Result<Option<String>, Fail> {
+    Ok(conn.query_row(
+        "SELECT subdirectory FROM jobs WHERE id = ?1",
+        [i64_of(job)],
+        |r| r.get(0),
+    )?)
 }
 
 /// Whether a job's node has to take code or files.

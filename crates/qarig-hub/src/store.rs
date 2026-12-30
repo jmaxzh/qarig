@@ -652,6 +652,7 @@ pub(crate) fn start_job_frame(
             .map(|from| continue_from(conn, from))
             .transpose()?,
         code: crate::files::code(conn, job.id)?,
+        subdirectory: crate::files::subdirectory(conn, job.id)?,
         // A plain command gets its arguments as they are, whatever braces are in them.
         places: job.runtime == RuntimeId::Command.to_string()
             && (!files.is_empty()
@@ -851,6 +852,8 @@ fn attempts_without_evidence(conn: &Connection, node: &str) -> Result<Vec<(u64, 
           WHERE a.node = ?1 AND a.node_outcome IS NOT NULL
             AND EXISTS (SELECT 1 FROM (SELECT job, attempt, sha256 FROM check_evidence
                                        UNION ALL SELECT job, attempt, sha256 FROM saved_files
+                                                  WHERE sha256 IS NOT NULL
+                                       UNION ALL SELECT job, attempt, sha256 FROM code_changes
                                                   WHERE sha256 IS NOT NULL) e
                          WHERE e.job = a.job AND e.attempt = a.attempt
                            AND NOT EXISTS (SELECT 1 FROM artifacts f

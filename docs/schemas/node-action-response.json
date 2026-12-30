@@ -40,6 +40,29 @@
       "description": "Reasoning effort, passed through to the runtime as written (for example `low`,\n`medium`, `high`). A runtime that does not support the value refuses the job instead of\napproximating it.",
       "type": "string"
     },
+    "InstalledView": {
+      "description": "A command that installed something on a node (`NodeView.installed`).",
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "When it ended (hub clock).",
+          "$ref": "#/$defs/Timestamp"
+        },
+        "job": {
+          "description": "The job.",
+          "$ref": "#/$defs/JobId"
+        },
+        "title": {
+          "description": "Its title: the command, unless whoever ran it gave another one.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "job",
+        "title",
+        "at"
+      ]
+    },
     "JobId": {
       "description": "A job, assigned by the hub in dispatch order starting at 1. Shown to people as `#N`.",
       "type": "integer",
@@ -149,6 +172,14 @@
         "draining": {
           "description": "Whether it is draining (`qarig node drain`), online or not: it takes no new work\nuntil `node resume`. Jobs that run on it go on; `running` counts them.",
           "type": "boolean"
+        },
+        "installed": {
+          "description": "The latest commands that installed something on it (`RunRequest.installs`), at most 20, the\nnewest first.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/InstalledView"
+          }
         },
         "labels": {
           "description": "Its labels.",

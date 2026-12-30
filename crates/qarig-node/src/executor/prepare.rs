@@ -55,6 +55,35 @@ fn place_of_work(dir: &std::path::Path, commit: Option<&str>) -> String {
     text
 }
 
+/// The directory of the code to run in. It came with the code, so no link leads out of it that the
+/// dispatching machine did not have.
+fn subdirectory(root: &std::path::Path, asked: Option<&str>) -> Result<PathBuf, Rejection> {
+    let Some(asked) = asked.filter(|asked| !asked.is_empty()) else {
+        return Ok(root.to_path_buf());
+    };
+    let refuse = |why: String| {
+        Rejection::new(
+            RejectReason::InvalidRequest,
+            format!("the directory `{}` {why}", asked.escape_debug()),
+        )
+    };
+    if let Some(why) = qarig_platform::paths::relative_path_problem(asked) {
+        return Err(refuse(why.to_owned()));
+    }
+    let dir = asked
+        .split('/')
+        .fold(root.to_path_buf(), |dir, name| dir.join(name));
+    let inside = qarig_platform::paths::resolve(root)
+        .and_then(|root| Ok((qarig_platform::paths::resolve(&dir)?, root)))
+        .is_ok_and(|(dir, root)| qarig_platform::paths::is_within(&dir, &root));
+    if !dir.is_dir() || !inside {
+        return Err(refuse(
+            "is not in the code that was sent along: git knows no file in it".to_owned(),
+        ));
+    }
+    Ok(dir)
+}
+
 /// How long the job's agent may wait for answers.
 fn question_wait(command: &StartJob) -> Option<Duration> {
     command
@@ -330,8 +359,20 @@ impl Executor {
     /// The repository of `dir`, which [`Self::workspace`] returned.
     pub(super) async fn place(&self, command: &StartJob, dir: &std::path::Path) -> Place {
         if matches!(command.workspace, WorkspaceSpec::GitWorktree { .. }) {
-            // Just made, or checked since an agent worked there.
-            return Place::worktree(dir);
+            let own = qarig_platform::paths::resolve(dir)
+                .ok()
+                .and_then(|dir| worktree::containing(&self.ctx.store, &dir).ok().flatten())
+                .is_some_and(|row| row.given.is_some());
+            // Just made, or checked since an agent worked there. The repository of one with its own is
+            // the job's: as the node made it, or as an earlier job left it, whose settings only
+            // one that may do everything anyway gets the node to use.
+            let trusted = command.code.is_some() && command.setup.is_none()
+                || command.agent.definition.permissions == Permissions::FullAccess;
+            return match (own, trusted) {
+                (false, _) => Place::worktree(dir),
+                (true, true) => Place::owners(dir),
+                (true, false) => Place::unknown(dir),
+            };
         }
         let made = qarig_platform::paths::resolve(dir)
             .ok()
@@ -372,7 +413,8 @@ impl Executor {
             let code = self.code(command).await?;
             let version = Version::new(git_ref.as_deref(), code.as_ref());
             let created = worktree::create(&self.ctx, command, repo, version, note_dir).await?;
-            return Ok((created.path, Some(created.commit)));
+            let dir = subdirectory(&created.path, command.subdirectory.as_deref())?;
+            return Ok((dir, Some(created.commit)));
         }
         let unreadable = |e: crate::db::DbError| {
             Rejection::new(
@@ -581,22 +623,26 @@ impl Executor {
                 "the worktree root is not there: its disk may not be mounted".to_owned(),
             ));
         }
-        if !now.is_some_and(|now| now.used && now.state == worktree::State::Ready) || !dir.is_dir()
-        {
+        // Other code brings its own directories.
+        let there = dir.is_dir() || (switch && command.code.is_some());
+        let Some(found) =
+            now.filter(|now| now.used && now.state == worktree::State::Ready && there)
+        else {
             return Err(removed());
-        }
-        if self.uses(&dir) {
+        };
+        // All of it, also when the earlier job ran in a part of it.
+        if self.uses(&found.path) {
             return Err(later(format!(
                 "another job works in the worktree of job {}",
                 from.job
             )));
         }
-        if let Some(job) = self.left_running(&dir).map_err(unreadable)? {
+        if let Some(job) = self.left_running(&found.path).map_err(unreadable)? {
             return Err(later(format!(
                 "processes of job {job} may still run in the worktree"
             )));
         }
-        note_dir(&dir);
+        note_dir(&found.path);
         let code = if switch {
             self.code(command).await?
         } else {
@@ -608,6 +654,10 @@ impl Executor {
             Version::Default
         };
         let commit = worktree::switch(&self.ctx, command, &found, using, version).await?;
+        let dir = match (&command.code, &command.subdirectory) {
+            (Some(_), asked) if switch => subdirectory(&found.path, asked.as_deref())?,
+            _ => dir,
+        };
         Ok((dir, Some(commit)))
     }
 

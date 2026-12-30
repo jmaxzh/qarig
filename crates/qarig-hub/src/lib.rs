@@ -17,6 +17,7 @@
 mod agents;
 mod api;
 mod blobs;
+mod changes;
 mod core;
 pub mod db;
 mod error;

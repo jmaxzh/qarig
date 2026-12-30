@@ -913,6 +913,17 @@ fn apply(
             }
             Ok(new)
         }
+        KnownEvent::CodeChanges(e) => {
+            let Some(a) = owned(tx, node, e.job.get(), e.attempt.get(), e.lease_epoch.get())?
+            else {
+                return Ok(false);
+            };
+            let new = crate::changes::store(tx, e)?;
+            if new {
+                fx.job(a.job);
+            }
+            Ok(new)
+        }
         KnownEvent::SeriesDirectory(e) => {
             let Some(a) = owned(tx, node, e.job.get(), e.attempt.get(), e.lease_epoch.get())?
             else {

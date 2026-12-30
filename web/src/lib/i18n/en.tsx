@@ -367,6 +367,7 @@ export const en = {
     code: 'Code',
     notPushed: (version: ReactNode): ReactNode => <>Not pushed: {version}</>,
     unpushedCommits: (n: number) => `${n} unpushed ${plural(n, 'commit', 'commits')}`,
+    changedFiles: (n: number) => `the job changed ${n} ${plural(n, 'file', 'files')}`,
     files: 'Files',
     continues: 'Continues',
     newSession: 'in a new session',

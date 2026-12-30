@@ -262,6 +262,10 @@ impl LaunchPlan {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // As it is configured now: what was installed since the node started is found.
+        if let Some(path) = qarig_platform::search_path() {
+            command.env("PATH", path);
+        }
         for name in &self.env_remove {
             command.env_remove(name);
         }

@@ -293,6 +293,7 @@ async fn dispatch_identifies_the_codex_turn() {
         task: TaskId::new("codex:th-1"),
         state: JobState::Queued,
         deduplicated: false,
+        chosen: None,
     });
     let served = response.clone();
     let api = FakeApi::start(move |r| match r.path.as_str() {

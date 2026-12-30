@@ -19,7 +19,9 @@ use super::ProtocolVersion;
 use super::auth::AccountHmac;
 use super::blob::BlobRef;
 use super::heartbeat::ProcessIdentity;
-use crate::domain::{Baseline, CheckOutcome, CheckStatus, MessageState, Outcome, VerdictReport};
+use crate::domain::{
+    Baseline, ChangedFile, CheckOutcome, CheckStatus, MessageState, Outcome, VerdictReport,
+};
 use crate::ids::{
     ArtifactName, AttemptNo, BootId, CheckId, Generation, JobId, LeaseEpoch, MessageId, Seq,
     SessionId, StreamId, TurnId,
@@ -273,6 +275,8 @@ pub enum KnownEvent {
     SavedFiles(SavedFilesEvent),
     /// What a series of jobs has left on the node (protocol 1.10).
     SeriesDirectory(SeriesDirectoryEvent),
+    /// What became of the code that was sent along (protocol 1.13).
+    CodeChanges(CodeChangesEvent),
 }
 
 impl KnownEvent {
@@ -299,6 +303,7 @@ impl KnownEvent {
         "message_result",
         "saved_files",
         "series_directory",
+        "code_changes",
     ];
 
     /// The event's `kind`.
@@ -325,6 +330,7 @@ impl KnownEvent {
             Self::MessageResult(_) => "message_result",
             Self::SavedFiles(_) => "saved_files",
             Self::SeriesDirectory(_) => "series_directory",
+            Self::CodeChanges(_) => "code_changes",
         }
     }
 
@@ -344,7 +350,8 @@ impl KnownEvent {
             | Self::QuestionAnswered(_)
             | Self::MessageResult(_)
             | Self::SavedFiles(_)
-            | Self::SeriesDirectory(_) => EventClass::Lifecycle,
+            | Self::SeriesDirectory(_)
+            | Self::CodeChanges(_) => EventClass::Lifecycle,
             Self::Usage(_)
             | Self::UsageTotals(_)
             | Self::RateLimit(_)
@@ -359,9 +366,8 @@ impl KnownEvent {
         Some(match kind {
             "job_accepted" | "job_rejected" | "job_started" | "artifact" | "job_finished"
             | "dropped" | "session_info" | "usage_summary" | "check_result" | "question"
-            | "question_answered" | "message_result" | "saved_files" | "series_directory" => {
-                EventClass::Lifecycle
-            }
+            | "question_answered" | "message_result" | "saved_files" | "series_directory"
+            | "code_changes" => EventClass::Lifecycle,
             "usage" | "usage_totals" | "rate_limit" | "otel" | "notice" => EventClass::Telemetry,
             "step" | "turn_ended" => EventClass::Output,
             _ => return None,
@@ -372,7 +378,7 @@ impl KnownEvent {
     /// `None` for a kind this version does not know: 1.1 for `session_info`,
     /// `usage_summary` and `otel` (whose 1.0 form was a placeholder), 1.3 for `check_result`,
     /// 1.4 for `question`, `question_answered` and `message_result`, 1.10 for `saved_files` and
-    /// `series_directory`,
+    /// `series_directory`, 1.13 for `code_changes`,
     /// 1.0 for the others.
     /// A node commits an event only when the version it negotiated last defines its kind
     /// (`docs/protocol.md` §5); events already in the outbox are sent as they are.
@@ -382,6 +388,7 @@ impl KnownEvent {
             "check_result" => Some(ProtocolVersion::new(1, 3)),
             "question" | "question_answered" | "message_result" => Some(ProtocolVersion::new(1, 4)),
             "saved_files" | "series_directory" => Some(ProtocolVersion::new(1, 10)),
+            "code_changes" => Some(ProtocolVersion::new(1, 13)),
             _ if Self::KINDS.contains(&kind) => Some(ProtocolVersion::new(1, 0)),
             _ => None,
         }
@@ -892,6 +899,39 @@ pub struct SeriesDirectoryEvent {
     /// from it. `None`: it stays for good, or the node does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remove_after: Option<Timestamp>,
+}
+
+/// What a job, and those before it that worked with the same code, changed in the code that was sent
+/// along (`StartJob.code`). Sent once after the `job_finished` of every attempt in such a directory;
+/// the bundle follows as a `file` artifact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeChangesEvent {
+    /// The job.
+    pub job: JobId,
+    /// The attempt.
+    pub attempt: AttemptNo,
+    /// The lease epoch of the attempt.
+    pub lease_epoch: LeaseEpoch,
+    /// The commit that was sent along: what the changes are measured from.
+    pub sent: String,
+    /// The changed files, at most [`super::limits::MAX_LISTED_CHANGES`]. Files git ignores do not
+    /// count.
+    pub files: Vec<ChangedFile>,
+    /// How many there are.
+    pub count: u32,
+    /// How many commits were made.
+    pub commits: u32,
+    /// Whether nothing of the attempt could still write there. Otherwise a file may be half
+    /// written.
+    pub settled: bool,
+    /// A git bundle with [`crate::domain::CHANGES_SENT_REF`], [`crate::domain::CHANGES_NOW_REF`] and
+    /// what is below them. `None` when nothing changed, or with `problem`.
+    #[serde(default)]
+    pub blob: Option<BlobRef>,
+    /// Why the changes could not be kept. They are only in the job's directory then.
+    #[serde(default)]
+    pub problem: Option<String>,
 }
 
 /// The agent reported the result of a check. A check may be reported again: the latest

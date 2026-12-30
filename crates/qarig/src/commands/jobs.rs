@@ -7,31 +7,35 @@ use std::time::Duration;
 use qarig_protocol::api::EXIT_WAIT_TIMED_OUT;
 use qarig_protocol::api::ErrorDetail;
 use qarig_protocol::api::{
-    AgentView, AttentionView, ContinueRequest, DispatchRequest, DispatchResponse,
+    AgentView, AttentionView, CodeChangesView, ContinueRequest, DispatchRequest, DispatchResponse,
     JobActionResponse, JobList, JobReport, JobView, ListJobsQuery, ListTasksQuery,
     MAX_WAIT_TIMEOUT_S, MessageView, NodeView, ReviewCheckRequest, RunRequest, SavedState,
     SendMessageRequest, SetupRequest, StepList, StepsQuery, StopRequest, TaskList, TaskReport,
     WaitMode, WaitRequest, WaitResponse,
 };
 use qarig_protocol::domain::{
-    JobState, MessageState, Requirements, SetupStep, Verdict, WorkspaceSpec,
+    JobState, MessageState, Outcome, Requirements, SetupStep, Verdict, WorkspaceSpec,
 };
-use qarig_protocol::ids::{JobId, TaskId};
+use qarig_protocol::ids::{JobId, RepoName, TaskId};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
+use crate::apply::Applied;
+use crate::changes;
 use crate::cli::{
-    AnswerArgs, ContinueArgs, DispatchArgs, LogsArgs, MessageArgs, ReportArgs, ReviewArgs,
-    RunCommandArgs, SetupArgs, StatusArgs, StopArgs, WaitArgs,
+    AnswerArgs, ApplyArgs, ContinueArgs, DispatchArgs, LogsArgs, MessageArgs, ReportArgs,
+    ReviewArgs, RunCommandArgs, SetupArgs, StatusArgs, StopArgs, WaitArgs,
 };
 use crate::client::{
     ApiClient, MESSAGE_TIMEOUT, REQUEST_TIMEOUT, WAIT_MARGIN, decode, query_pairs,
 };
 use crate::failure::Failure;
+use crate::home::Home;
 use crate::identity::Environment;
 use crate::output::{self, Output};
 use crate::reports;
 use crate::saved;
+use crate::snapshot;
 use crate::upload::{self, Code};
 
 /// The longest pause between retries of a wait after the hub went away.
@@ -559,13 +563,40 @@ pub async fn continue_job(
 /// meanwhile: the command goes on, and `qarig status <job>` has the result.
 pub async fn run(
     client: &ApiClient,
+    home: &Home,
     env: &Environment,
     args: RunCommandArgs,
     out: Output,
 ) -> Result<u8, Failure> {
-    let workspace = match (args.repo, args.workspace) {
+    if let Some(note) = crate::room::note(client, home, args.local.as_deref()).await {
+        eprintln!("{note}");
+    }
+    let given = match &args.local {
+        Some(dir) => Some(LocalArgs::read(dir)?),
+        None => None,
+    };
+    let repo = match (&given, args.repo) {
+        (_, Some(repo)) => Some(repo),
+        (Some(given), None) if args.in_job.is_none() => Some(given.repo()?),
+        _ => None,
+    };
+    if let (Some(job), true) = (args.in_job, given.is_some())
+        && let Some(note) = changes::left_behind(client, home, job).await
+    {
+        eprintln!("{note}");
+    }
+    let local = match &args.local {
+        Some(dir) => {
+            if let Ok((top, _)) = snapshot::place(dir) {
+                qarig_client::room::note_checkout(&home.dir, &top);
+            }
+            Some(upload::code_for_command(client, dir).await?)
+        }
+        None => None,
+    };
+    let workspace = match (repo, args.workspace) {
         (Some(repo), _) => {
-            let own = args.git_ref.is_none();
+            let own = args.git_ref.is_none() && local.is_none();
             let spec = WorkspaceSpec::of_repo(repo, args.git_ref, own);
             Some(spec.ok_or_else(|| Failure::invalid(Some("ref"), "--ref cannot be used here"))?)
         }
@@ -578,7 +609,13 @@ pub async fn run(
         node: args.node,
         workspace,
         in_job: args.in_job,
+        subdirectory: given
+            .as_ref()
+            .map(|given| given.subdirectory.clone())
+            .filter(|dir| !dir.is_empty()),
+        installs: args.installs,
         files: upload::files(client, &args.files).await?,
+        local,
         save: args.save,
         title: args.title,
         task: args.task,
@@ -590,19 +627,36 @@ pub async fn run(
     let value = client
         .post(&["api", "v1", "commands"], &request, REQUEST_TIMEOUT)
         .await?;
+    let response: DispatchResponse = decode(value.clone())?;
     if args.detach {
         return print(out, value, |response: DispatchResponse| {
-            output::dispatch_line(&response) + "\n"
+            let chosen = response.chosen.as_ref().map(|on| format!("  on {on}\n"));
+            output::dispatch_line(&response) + "\n" + &chosen.unwrap_or_default()
         });
     }
-    let job = decode::<DispatchResponse>(value)?.job;
+    if let Some(chosen) = &response.chosen {
+        eprintln!("{} on {chosen}", response.job);
+    }
+    let job = response.job;
     let mut view = loop {
         if let Some(view) = ended(client, job, MAX_WAIT_TIMEOUT_S).await? {
             break view;
         }
     };
     let finished: JobView = decode(view.clone())?;
+    let changed = match &request.local {
+        Some(_) => {
+            Some(after_local(client, home, &finished, args.local.as_deref(), args.apply).await)
+        }
+        None => None,
+    };
     if out.json {
+        if let Some((changes, applied)) = &changed {
+            view["codeChanges"] = serde_json::to_value(changes).unwrap_or_default();
+            if let Some(applied) = applied {
+                changes::add_applied(&mut view, applied.as_ref());
+            }
+        }
         if let Some(dir) = &args.out {
             saved::add_to(&mut view, client, job, dir, None, u64::MAX).await;
         }
@@ -617,12 +671,131 @@ pub async fn run(
             println!("  {error}");
         }
     }
+    if let Some(advice) = changes::push_advice(finished.untrusted.final_message.as_deref()) {
+        eprintln!("{advice}");
+    }
+    if let Some((changes, applied)) = &changed {
+        say_changes(job, changes.as_ref(), applied.as_ref());
+    }
     if let Some(dir) = &args.out {
         fetch_saved(client, job, dir).await;
     } else if !finished.saved.is_empty() {
         println!("files: qarig report {} --out DIR", job.get());
     }
     Ok(command_exit_code(&finished))
+}
+
+/// The checkout `run --local` names.
+struct LocalArgs {
+    dir: std::path::PathBuf,
+    /// Where in the repository the directory is.
+    subdirectory: String,
+}
+
+impl LocalArgs {
+    fn read(dir: &std::path::Path) -> Result<Self, Failure> {
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            subdirectory: snapshot::place_to_run(dir)?,
+        })
+    }
+
+    /// The name machines most likely know the repository by.
+    fn repo(&self) -> Result<RepoName, Failure> {
+        snapshot::remote_name(&self.dir)
+            .and_then(|name| name.parse().ok())
+            .ok_or_else(|| {
+                Failure::invalid(
+                    Some("repo"),
+                    "say with --repo which repository of the machines this is",
+                )
+            })
+    }
+}
+
+/// What a command changed in the code, and what became of writing it here if that was asked for.
+/// Neither changes how the command ended.
+type Changed = (Option<CodeChangesView>, Option<Result<Applied, Failure>>);
+
+async fn after_local(
+    client: &ApiClient,
+    home: &Home,
+    finished: &JobView,
+    dir: Option<&std::path::Path>,
+    apply: bool,
+) -> Changed {
+    // Without a start there is nothing to look at.
+    if finished.started_at.is_none() {
+        return (None, None);
+    }
+    let view = match changes::arrived(client, finished.id, None).await {
+        Ok(view) => view,
+        Err(e) => return (None, apply.then_some(Err(e))),
+    };
+    let applied = match dir {
+        Some(_) if apply && finished.outcome != Some(Outcome::Completed) => {
+            Some(Err(Failure::invalid(
+                None,
+                format!(
+                    "it did not end by itself, so nothing was written. To write it anyway: qarig apply {}",
+                    finished.id.get()
+                ),
+            )))
+        }
+        Some(dir) if apply => Some(changes::apply(client, home, &view, dir).await),
+        _ => None,
+    };
+    (view.code_changes, applied)
+}
+
+fn say_changes(
+    job: JobId,
+    changes: Option<&CodeChangesView>,
+    applied: Option<&Result<Applied, Failure>>,
+) {
+    match changes {
+        Some(changes) => {
+            if let Some(line) = changes::line(changes) {
+                println!("{line}");
+                if applied.is_none() && changes.count > 0 && changes.problem.is_none() {
+                    println!("write that into your checkout: qarig apply {}", job.get());
+                }
+            }
+        }
+        None => println!(
+            "what it changed in the code is not known yet: qarig status {}",
+            job.get()
+        ),
+    }
+    match applied {
+        Some(Ok(applied)) => print!("{}", changes::applied_text(applied)),
+        Some(Err(e)) => eprintln!("{}", e.error.message),
+        None => {}
+    }
+    println!(
+        "next round: qarig run --in {} --local -- COMMAND",
+        job.get()
+    );
+}
+
+/// `qarig apply`.
+pub async fn apply(
+    client: &ApiClient,
+    home: &Home,
+    args: ApplyArgs,
+    out: Output,
+) -> Result<u8, Failure> {
+    let view = changes::arrived(client, args.job, Some(Duration::from_secs(60))).await?;
+    let dir = args.dir.unwrap_or_else(|| std::path::PathBuf::from("."));
+    let applied = changes::apply(client, home, &view, &dir).await?;
+    if out.json {
+        let mut value = json!({});
+        changes::add_applied(&mut value, Ok(&applied));
+        out.print_json(&value["applied"]);
+    } else {
+        print!("{}", changes::applied_text(&applied));
+    }
+    Ok(0)
 }
 
 /// Fetches what a command sent back and says where it is. Whether that worked does not change how

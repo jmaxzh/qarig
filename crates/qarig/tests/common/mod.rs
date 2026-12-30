@@ -148,7 +148,7 @@ pub fn write_home(dir: &Path, port: u16) {
     let node_port = if port == 1 { 2 } else { port - 1 };
     std::fs::write(
         dir.join("qarig.toml"),
-        format!("[hub]\napi_port = {port}\nnode_port = {node_port}\n"),
+        format!("[hub]\napi_port = {port}\nnode_port = {node_port}\nroom_bytes = 0\n"),
     )
     .unwrap_or_else(|e| panic!("{e}"));
     std::fs::write(dir.join("api-token"), format!("{TOKEN}\n")).unwrap_or_else(|e| panic!("{e}"));
@@ -243,6 +243,7 @@ pub fn finished_job(id: u64) -> JobView {
         checks: None,
         question: None,
         continues: None,
+        code_changes: None,
         saved: vec![],
         series: None,
         setup: None,

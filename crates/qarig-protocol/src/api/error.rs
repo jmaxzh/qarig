@@ -217,6 +217,9 @@ pub enum RequirementKind {
     /// Files in and out of any directory, and commands that go on from an earlier job (the node
     /// runs a version that cannot).
     Series,
+    /// A repository of its own for code that comes along, and what jobs changed in it (the node runs a
+    /// version that cannot).
+    CodeChanges,
     /// A kind this version does not know. Read only; the hub never produces it.
     #[serde(other)]
     Other,

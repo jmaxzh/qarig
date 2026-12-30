@@ -330,6 +330,7 @@ export const zh: Messages = {
     code: '代码',
     notPushed: (version) => <>未推送：{version}</>,
     unpushedCommits: (n) => `${n} 个提交未推送`,
+    changedFiles: (n) => `任务改了 ${n} 个文件`,
     files: '文件',
     continues: '接着做',
     newSession: '开了新会话',

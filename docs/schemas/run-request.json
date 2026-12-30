@@ -45,8 +45,23 @@
         }
       ]
     },
+    "installs": {
+      "description": "Whether it installs something on the machine. One such command runs at a time on a node, and\n`NodeView.installed` lists them.",
+      "type": "boolean"
+    },
+    "local": {
+      "description": "The code of the dispatching machine, with what is not pushed and not committed: into a\ndirectory of its own (`workspace` is a `git_worktree` without `ref`), or with `in` instead of\nthe code that is there. What jobs changed there is kept first.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LocalCode"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "node": {
-      "description": "The node that runs it. Needed unless `in` is given.",
+      "description": "The node that runs it. Without it, and without `in`, the hub chooses one that has what the\ncommand needs and room on its disk.",
       "anyOf": [
         {
           "$ref": "#/$defs/NodeName"
@@ -74,6 +89,13 @@
     "shell": {
       "description": "Whether `command` is one string, a script for the shell the node's system always has:\nWindows PowerShell on Windows, `sh` elsewhere.",
       "type": "boolean"
+    },
+    "subdirectory": {
+      "description": "The directory in the repository to run in, names separated by `/`. Only with `local`.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "task": {
       "description": "The task to join, as for a dispatch.",
@@ -227,6 +249,88 @@
       "type": "integer",
       "format": "uint64",
       "minimum": 0
+    },
+    "LocalChanges": {
+      "description": "How [`LocalCode`] differs from what is pushed.",
+      "type": "object",
+      "properties": {
+        "base": {
+          "description": "The commit that was checked out.",
+          "type": "string"
+        },
+        "branch": {
+          "description": "Its branch, if it was one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "changedCount": {
+          "description": "How many there are.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "changedFiles": {
+          "description": "The files with changes that were not committed, at most [`MAX_CHANGED_FILES`].",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "unpushedCommits": {
+          "description": "How many commits up to `base` were not pushed.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "base",
+        "unpushedCommits",
+        "changedFiles",
+        "changedCount"
+      ]
+    },
+    "LocalCode": {
+      "description": "The code of a working directory on the dispatching machine as it was at dispatch, with\nwhat is not pushed and not committed.",
+      "type": "object",
+      "properties": {
+        "bundle": {
+          "description": "The digest of the uploaded git bundle, which holds the commit as [`SNAPSHOT_REF`].",
+          "$ref": "#/$defs/Sha256Digest"
+        },
+        "bundleSize": {
+          "description": "Its size in bytes.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "changes": {
+          "description": "What the code is, for people.",
+          "$ref": "#/$defs/LocalChanges"
+        },
+        "commit": {
+          "description": "The commit to check out: the one checked out there or, with uncommitted changes, a\ncommit made of them on top of it that is on no branch. The same content always gives\nthe same commit.",
+          "type": "string"
+        },
+        "requires": {
+          "description": "The commits the bundle builds on; nodes get them from the repository's remote.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "commit",
+        "requires",
+        "bundle",
+        "bundleSize",
+        "changes"
+      ]
     },
     "NodeName": {
       "description": "A node's name. Assigned by the hub when the node's token is created; the node never\nchooses its own name on the wire. Generic names such as `win-laptop` or `mac-mini`\nare typical.",

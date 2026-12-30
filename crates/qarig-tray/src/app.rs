@@ -307,7 +307,7 @@ impl Tray {
     fn on_chosen(&mut self, item: &str) -> bool {
         match item.split_once(':').unwrap_or((item, "")) {
             ("open", "") => self.open(None),
-            ("open", job) => self.open(job.parse().ok()),
+            ("open", job) => self.open(job.parse().ok().filter(|job| *job != 0)),
             ("pause", node) => self.ask(Ask::Pause {
                 node: node.to_owned(),
                 pause: true,
@@ -399,7 +399,7 @@ impl Tray {
     fn announce(&mut self) {
         for need in self.said.news(&self.view, Instant::now()) {
             let (title, text) = self.lang.need(&need);
-            self.say(&title, &text, Some(need.job));
+            self.say(&title, &text, Some(need.job).filter(|job| *job != 0));
         }
     }
 

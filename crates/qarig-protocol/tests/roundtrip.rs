@@ -6,22 +6,22 @@ use std::fmt::Debug;
 
 use qarig_protocol::api::{
     AddNodeRequest, AddNodeResponse, AgentView, ApiError, AttentionKind, AttentionView,
-    BoardCounts, BoardEvent, BoardSnapshot, ContinueRequest, ContinuesView, DispatchRequest,
-    DispatchResponse, ErrorDetail, ForgetNodeResponse, HubPause, JobActionResponse, JobList,
-    JobUntrusted, JobUsage, JobUsageSource, JobView, ListJobsQuery, ListTasksQuery, MessageView,
-    MissingRequirement, NodeActionRequest, NodeActionResponse, NodeView, QuestionView, QuotaState,
-    QuotaView, Rejection, RequirementKind, ResourceView, RuntimeView, SavedState, SavedView,
-    SendMessageRequest, SeriesView, SetupRequest, SetupView, StepKindList, StepList, StepView,
-    StepsQuery, StopInfo, StopRequest, StorageView, StorageWarning, StorageWarningKind, TaskCounts,
-    TaskList, TaskView, TunnelState, TunnelView, WaitMode, WaitReason, WaitRequest, WaitResponse,
-    WaitingFor, mcp,
+    BoardCounts, BoardEvent, BoardSnapshot, CodeChangesView, ContinueRequest, ContinuesView,
+    DispatchRequest, DispatchResponse, ErrorDetail, ForgetNodeResponse, HubPause, InstalledView,
+    JobActionResponse, JobList, JobUntrusted, JobUsage, JobUsageSource, JobView, ListJobsQuery,
+    ListTasksQuery, MessageView, MissingRequirement, NodeActionRequest, NodeActionResponse,
+    NodeView, QuestionView, QuotaState, QuotaView, Rejection, RequirementKind, ResourceView,
+    RuntimeView, SavedState, SavedView, SendMessageRequest, SeriesView, SetupRequest, SetupView,
+    StepKindList, StepList, StepView, StepsQuery, StopInfo, StopRequest, StorageView,
+    StorageWarning, StorageWarningKind, TaskCounts, TaskList, TaskView, TunnelState, TunnelView,
+    WaitMode, WaitReason, WaitRequest, WaitResponse, WaitingFor, mcp,
 };
 use qarig_protocol::config::McpCommandRule;
 use qarig_protocol::domain::{
-    AgentDefSnapshot, Baseline, CheckOutcome, CheckSpec, CheckStatus, Dispatcher, DispatcherKind,
-    Effort, JobFile, JobState, LocalChanges, LocalCode, MessageState, ModelInfo, Outcome,
-    ParseRuntimeIdError, Permissions, Platform, Requirements, ResolvedAgentDef, RuntimeId,
-    SetupStep, SkillRef, SnapshotMcpServer, SnapshotRequirements, Verdict, VerdictMode,
+    AgentDefSnapshot, Baseline, ChangeKind, ChangedFile, CheckOutcome, CheckSpec, CheckStatus,
+    Dispatcher, DispatcherKind, Effort, JobFile, JobState, LocalChanges, LocalCode, MessageState,
+    ModelInfo, Outcome, ParseRuntimeIdError, Permissions, Platform, Requirements, ResolvedAgentDef,
+    RuntimeId, SetupStep, SkillRef, SnapshotMcpServer, SnapshotRequirements, Verdict, VerdictMode,
     VerdictReport, WorkspaceSpec,
 };
 use qarig_protocol::ids::{
@@ -37,9 +37,9 @@ use qarig_protocol::node::blob::{
 };
 use qarig_protocol::node::{
     Ack, ActiveMcpServer, ArtifactEvent, ArtifactKind, AskRemoval, AttemptPhase, Authenticate,
-    Challenge, CheckEvidence, CheckResultEvent, CodeBundle, Collect, CollectItem, ContinueFrom,
-    DroppedEvent, EventBatch, EventClass, EventEnvelope, ExitInfo, Heartbeat, Hello, HubFrame,
-    JobAccepted, JobFinished, JobKey, JobMessage, JobRejected, JobStarted, KeptDirectory,
+    Challenge, CheckEvidence, CheckResultEvent, CodeBundle, CodeChangesEvent, Collect, CollectItem,
+    ContinueFrom, DroppedEvent, EventBatch, EventClass, EventEnvelope, ExitInfo, Heartbeat, Hello,
+    HubFrame, JobAccepted, JobFinished, JobKey, JobMessage, JobRejected, JobStarted, KeptDirectory,
     KnownEvent, MessageResultEvent, NodeEvent, NodeFrame, NodeInfo, NodeSettings, NoticeEvent,
     NoticeLevel, OsInfo, OtelEvent, OtelRecord, OtelSignal, OutboxStats, PROTOCOL_VERSION,
     PauseReason, Probe, ProbeResult, ProcessEnd, ProcessIdentity, ProtocolVersion,
@@ -241,6 +241,7 @@ fn node_info() -> NodeInfo {
         commands: true,
         setup: true,
         series: true,
+        code_changes: true,
     }
 }
 
@@ -500,6 +501,22 @@ fn every_known_event() -> Vec<KnownEvent> {
             path: "C:/worktrees/j-1040-6".into(),
             bytes: 4096,
             remove_after: Some(ts("2026-12-29T15:00:00Z")),
+        }),
+        KnownEvent::CodeChanges(CodeChangesEvent {
+            job,
+            attempt,
+            lease_epoch,
+            sent: COMMIT.into(),
+            files: vec![changed_file()],
+            count: 1,
+            commits: 0,
+            settled: true,
+            blob: Some(BlobRef {
+                sha256: Sha256Digest::of(b"changes"),
+                size: 7,
+                media_type: Some("application/x-git-bundle".into()),
+            }),
+            problem: None,
         }),
         KnownEvent::Notice(NoticeEvent {
             level: NoticeLevel::Warning,
@@ -784,6 +801,7 @@ fn hub_frames_round_trip() {
             code: Some(CodeBundle {
                 commit: COMMIT.into(),
                 base: COMMIT.into(),
+                branch: Some("feature/x".into()),
                 requires: vec![COMMIT.into()],
                 bundle: BlobRef {
                     sha256: Sha256Digest::of(b"code"),
@@ -803,6 +821,7 @@ fn hub_frames_round_trip() {
             }),
             places: true,
             save: vec!["{out}/result.json".into()],
+            subdirectory: Some("web".into()),
         }),
         HubFrame::Message(JobMessage {
             job,
@@ -1076,7 +1095,11 @@ fn mcp_command_entries_match_commands_and_argument_prefixes() {
 
 #[test]
 fn version_gating() {
-    assert_eq!(PROTOCOL_VERSION, ProtocolVersion::new(1, 12));
+    assert_eq!(PROTOCOL_VERSION, ProtocolVersion::new(1, 13));
+    assert_eq!(
+        KnownEvent::version_of("code_changes"),
+        Some(ProtocolVersion::new(1, 13))
+    );
     for kind in ["saved_files", "series_directory"] {
         assert_eq!(
             KnownEvent::version_of(kind),
@@ -1101,6 +1124,7 @@ fn version_gating() {
                 | "message_result"
                 | "saved_files"
                 | "series_directory"
+                | "code_changes"
         )
     }) {
         assert_eq!(KnownEvent::version_of(kind), Some(v1_0), "{kind}");
@@ -1387,6 +1411,13 @@ fn local_code(bundle: &[u8]) -> LocalCode {
     }
 }
 
+fn changed_file() -> ChangedFile {
+    ChangedFile {
+        path: "src/a.rs".into(),
+        change: ChangeKind::Modified,
+    }
+}
+
 fn job_view() -> JobView {
     JobView {
         id: JobId::new(1041),
@@ -1410,6 +1441,17 @@ fn job_view() -> JobView {
             state: SavedState::Available,
             problem: None,
         }],
+        code_changes: Some(CodeChangesView {
+            sent: COMMIT.into(),
+            files: vec![changed_file()],
+            count: 1,
+            commits: 0,
+            settled: true,
+            sha256: Some(Sha256Digest::of(b"changes")),
+            size: Some(7),
+            state: Some(SavedState::Available),
+            problem: None,
+        }),
         series: Some(SeriesView {
             first: JobId::new(1040),
             path: "C:/worktrees/j-1040-6".into(),
@@ -1572,6 +1614,11 @@ fn node_view() -> NodeView {
             locked: false,
         }],
         commands: true,
+        installed: vec![InstalledView {
+            job: JobId::new(1039),
+            title: "winget install GoLang.Go".into(),
+            at: ts("2026-12-22T15:00:00Z"),
+        }],
         runtimes: vec![RuntimeView {
             runtime: RuntimeId::Codex,
             installed: true,
@@ -1672,6 +1719,7 @@ fn api_types_round_trip() {
         task: TaskId::new("codex:thread-9"),
         state: JobState::Queued,
         deduplicated: false,
+        chosen: None,
     });
     let value = round_trip(&job_view());
     assert_eq!(value["outcome"], "completed");

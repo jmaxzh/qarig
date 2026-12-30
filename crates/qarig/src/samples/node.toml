@@ -12,6 +12,7 @@
 # keep_job_dirs_days = 7             # job directories, after the job ended (0: for good)
 # keep_worktrees_days = 7            # worktrees without anything to keep, after their last job (0: for good)
 # keep_series_days = 7               # what jobs were given and made, after the last job of a series (0: for good)
+# keep_code_days = 30                # copies of what jobs changed in code that was sent along (0: for good)
 # min_free_work_disk_bytes = 5368709120   # with less on that disk no new jobs (0: any is enough)
 
 [policy]

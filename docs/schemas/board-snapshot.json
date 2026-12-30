@@ -114,6 +114,49 @@
         "failedToday"
       ]
     },
+    "ChangeKind": {
+      "description": "What a job did to a file.",
+      "oneOf": [
+        {
+          "description": "It is new.",
+          "type": "string",
+          "const": "added"
+        },
+        {
+          "description": "Its content or its mode is another one.",
+          "type": "string",
+          "const": "modified"
+        },
+        {
+          "description": "It is gone.",
+          "type": "string",
+          "const": "deleted"
+        },
+        {
+          "description": "A kind this version does not know. Read only.",
+          "type": "string",
+          "const": "other"
+        }
+      ]
+    },
+    "ChangedFile": {
+      "description": "A file a job changed in the code that was sent along.",
+      "type": "object",
+      "properties": {
+        "change": {
+          "description": "What became of it.",
+          "$ref": "#/$defs/ChangeKind"
+        },
+        "path": {
+          "description": "Its path in the repository, names separated by `/`. Written by the machine.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "change"
+      ]
+    },
     "CheckCounts": {
       "description": "Where a job's checks stand, in counts (`JobView.checks`). Changed results\n([`CheckReview`]) count as changed.",
       "type": "object",
@@ -194,6 +237,84 @@
         "blocked",
         "notTested",
         "revision"
+      ]
+    },
+    "CodeChangesView": {
+      "description": "What jobs changed in the code that was sent along (`JobView.codeChanges`).",
+      "type": "object",
+      "properties": {
+        "commits": {
+          "description": "How many commits were made.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "count": {
+          "description": "How many there are.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "files": {
+          "description": "The changed files, at most 100. Their names come from the machine.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChangedFile"
+          }
+        },
+        "problem": {
+          "description": "Why the changes could not be kept: they are only in the job's directory.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sent": {
+          "description": "The commit that was sent along: what the changes are measured from.",
+          "type": "string"
+        },
+        "settled": {
+          "description": "Whether nothing of the job could still write there when the node looked.",
+          "type": "boolean"
+        },
+        "sha256": {
+          "description": "The digest of the git bundle that holds them: `GET /api/v1/files/{sha256}`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256Digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "size": {
+          "description": "Its size in bytes.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "state": {
+          "description": "Whether the hub has the bundle; `null` when there is none. Whatever it says, the node has a\ncopy for as long as `[node] keep_code_days` says.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SavedState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "sent",
+        "files",
+        "count",
+        "commits",
+        "settled"
       ]
     },
     "ContinuesView": {
@@ -315,6 +436,29 @@
       "required": [
         "nodes",
         "since"
+      ]
+    },
+    "InstalledView": {
+      "description": "A command that installed something on a node (`NodeView.installed`).",
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "When it ended (hub clock).",
+          "$ref": "#/$defs/Timestamp"
+        },
+        "job": {
+          "description": "The job.",
+          "$ref": "#/$defs/JobId"
+        },
+        "title": {
+          "description": "Its title: the command, unless whoever ran it gave another one.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "job",
+        "title",
+        "at"
       ]
     },
     "JobFile": {
@@ -493,6 +637,18 @@
               "type": "null"
             }
           ]
+        },
+        "codeChanges": {
+          "description": "What it and the jobs before it in the same directory changed in the code that was sent along;\n`null` until its node has looked, and for a job without such code.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CodeChangesView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "commit": {
           "description": "The commit checked out for the latest attempt of a `git_worktree` workspace, once the\nagent started.",
@@ -953,6 +1109,14 @@
         "draining": {
           "description": "Whether it is draining (`qarig node drain`), online or not: it takes no new work\nuntil `node resume`. Jobs that run on it go on; `running` counts them.",
           "type": "boolean"
+        },
+        "installed": {
+          "description": "The latest commands that installed something on it (`RunRequest.installs`), at most 20, the\nnewest first.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/InstalledView"
+          }
         },
         "labels": {
           "description": "Its labels.",

@@ -4,6 +4,14 @@
   "description": "The answer to a dispatch (`201 Created`, or `200 OK` when deduplicated).",
   "type": "object",
   "properties": {
+    "chosen": {
+      "description": "For a command that named no node: the one it runs on and why that one, for people.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
     "deduplicated": {
       "description": "Whether `clientRequestId` matched an earlier dispatch, so no new job was created.",
       "type": "boolean"
