@@ -174,7 +174,7 @@ permissions = "workspace-write"
 
 ### 登录后自动启动
 
-`qarig up` 随终端一起结束。在 Windows 和 macOS 上运行 `qarig up --install`，它会把 qarig 拷到数据目录，在后台运行调度端和本机节点（不弹窗口），以后每次登录自动启动。看板登录链接用 `qarig board` 打印，运行状态用 `qarig doctor` 查看，日志在数据目录的 `logs/` 里。`qarig down` 停止运行并取消自动启动。Windows 上还需要 `qarig.exe` 旁边有 `qarig-background.exe`：`cargo install --path crates/qarig-background --locked`。Linux 上请自己用 systemd 用户服务运行 `qarig up`。
+`qarig up` 随终端一起结束。在 Windows 和 macOS 上运行 `qarig up --install`，它会把 qarig 拷到数据目录，在后台运行调度端和本机节点（不弹窗口），以后每次登录自动启动。看板登录链接用 `qarig board` 打印，运行状态用 `qarig doctor` 查看，日志在数据目录的 `logs/` 里。`qarig down` 停止运行并取消自动启动。这几条命令用普通终端运行，不要用管理员身份：否则在 Windows 上，以后只有管理员才能改自动启动。Windows 上还需要 `qarig.exe` 旁边有 `qarig-background.exe`：`cargo install --path crates/qarig-background --locked`。Linux 上请自己用 systemd 用户服务运行 `qarig up`。
 
 ### 添加另一台机器
 

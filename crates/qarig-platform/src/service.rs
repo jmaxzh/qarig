@@ -256,7 +256,65 @@ fn xml_escape(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// The text of every `<tag>` in `xml` that has no attributes and no elements inside.
+fn xml_values(xml: &str, tag: &str) -> Vec<String> {
+    let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+    xml.split(&open)
+        .skip(1)
+        .filter_map(|rest| rest.split_once(&close))
+        .map(|(value, _)| {
+            value
+                .trim()
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&apos;", "'")
+                .replace("&amp;", "&")
+        })
+        .collect()
+}
+
 const SCHTASKS: &str = "schtasks";
+
+/// What a task's definition says once and the Task Scheduler gives back as it was, with the
+/// value it leaves out because it is the default.
+const TASK_VALUES: [(&str, Option<&str>); 13] = [
+    ("Command", None),
+    ("Arguments", None),
+    ("WorkingDirectory", None),
+    ("LogonType", None),
+    ("RunLevel", Some("LeastPrivilege")),
+    ("MultipleInstancesPolicy", Some("IgnoreNew")),
+    ("DisallowStartIfOnBatteries", Some("true")),
+    ("StopIfGoingOnBatteries", Some("true")),
+    ("RunOnlyIfIdle", Some("false")),
+    ("RunOnlyIfNetworkAvailable", Some("false")),
+    ("ExecutionTimeLimit", Some("PT72H")),
+    ("Priority", Some("7")),
+    ("AllowStartOnDemand", Some("true")),
+];
+
+/// Whether the task `registered`, as the Task Scheduler prints it, does what `wanted` would:
+/// it leaves defaults out, orders the rest its own way and names the trigger's user.
+fn same_task(registered: &str, wanted: &str, user: &str) -> bool {
+    let value = |xml: &str, tag: &str, default: Option<&str>| {
+        let mut values = xml_values(xml, tag);
+        let value = match values.len() {
+            0 => default.map(str::to_owned),
+            1 => values.pop(),
+            _ => None,
+        };
+        // Paths on Windows, and the task's name, do not depend on it either.
+        value.map(|value| value.to_lowercase())
+    };
+    TASK_VALUES.iter().all(|(tag, default)| {
+        let registered = value(registered, tag, *default);
+        registered.is_some() && registered == value(wanted, tag, *default)
+    }) && registered.matches("<LogonTrigger>").count() == 1
+        && xml_values(registered, "UserId").iter().any(|id| id == user)
+        // The task itself or its trigger, switched off by hand.
+        && !xml_values(registered, "Enabled").iter().any(|on| on != "true")
+}
 
 /// Windows: a scheduled task that starts `qarig-background.exe` when the user logs on.
 pub struct TaskScheduler<R> {
@@ -278,6 +336,24 @@ impl<R: CommandRunner> TaskScheduler<R> {
 
     fn task_name(&self) -> String {
         format!("qarig-{}", self.spec.id())
+    }
+
+    /// The error for a task that exists and could not be replaced or removed. The usual reason
+    /// is that an administrator registered it; `schtasks` says so in the user's language only.
+    fn explained(&self, error: PlatformError) -> PlatformError {
+        match error {
+            PlatformError::Command { command, problem } => PlatformError::Command {
+                command,
+                problem: format!(
+                    "{}. If the task was registered in a terminal run as administrator, only an \
+                     administrator can change it: run `schtasks /Delete /TN {} /F` once in such a \
+                     terminal, then this command again in a normal one",
+                    problem.trim_end_matches(['.', '。']),
+                    self.task_name()
+                ),
+            },
+            other => other,
+        }
     }
 
     /// The task's definition: started by the user's logon, with the user's own token in
@@ -386,7 +462,18 @@ impl<R: CommandRunner> Service for TaskScheduler<R> {
             &["/Create", "/TN", &name, "/XML", &path, "/F"],
         );
         let _ = std::fs::remove_file(&file);
-        created
+        let Err(error) = created else {
+            return Ok(());
+        };
+        let registered = run(&self.runner, SCHTASKS, &["/Query", "/TN", &name, "/XML"])?;
+        if !registered.success() {
+            return Err(error);
+        }
+        // It starts what this one would, so there is nothing to change.
+        if same_task(&registered.text, &self.definition(), &self.user) {
+            return Ok(());
+        }
+        Err(self.explained(error))
     }
 
     fn unregister(&self) -> Result<(), PlatformError> {
@@ -395,6 +482,7 @@ impl<R: CommandRunner> Service for TaskScheduler<R> {
         }
         let name = self.task_name();
         expect_success(&self.runner, SCHTASKS, &["/Delete", "/TN", &name, "/F"])
+            .map_err(|error| self.explained(error))
     }
 
     fn start(&self) -> Result<(), PlatformError> {

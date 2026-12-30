@@ -8,6 +8,8 @@ struct Recorder {
     calls: Mutex<Vec<String>>,
     /// `(start of the command, exit codes in order; the last one repeats)`.
     answers: Mutex<Vec<(&'static str, Vec<i32>)>>,
+    /// What `schtasks /Query ... /XML` prints.
+    task: String,
 }
 
 impl Recorder {
@@ -15,6 +17,7 @@ impl Recorder {
         Self {
             calls: Mutex::default(),
             answers: Mutex::new(answers.iter().map(|(c, a)| (*c, a.to_vec())).collect()),
+            task: String::new(),
         }
     }
 
@@ -34,13 +37,18 @@ impl CommandRunner for &Recorder {
                 1 => codes[0],
                 _ => codes.remove(0),
             });
+        let text = if call.ends_with("/XML") {
+            self.task.clone()
+        } else {
+            "what it printed".to_owned()
+        };
         self.calls
             .lock()
             .unwrap_or_else(|e| panic!("{e}"))
             .push(call);
         Ok(CommandOutput {
             code: Some(code),
-            text: "what it printed".to_owned(),
+            text,
         })
     }
 }
@@ -113,6 +121,99 @@ fn the_scheduled_tasks_commands() {
             format!("schtasks /Query /TN {name}"),
             format!("schtasks /Delete /TN {name} /F"),
         ]
+    );
+}
+
+/// As Windows 11 printed the hub's task: other order, no defaults, the trigger's user by name.
+const REGISTERED: &str = r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Starts the qarig hub when you log on. Remove it with `qarig down`.</Description>
+    <URI>\qarig-hub-0</URI>
+  </RegistrationInfo>
+  <Principals>
+    <Principal id="Author">
+      <UserId>S-1-5-21-1-2-3-1001</UserId>
+      <LogonType>InteractiveToken</LogonType>
+    </Principal>
+  </Principals>
+  <Settings>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <Priority>5</Priority>
+    <IdleSettings>
+      <StopOnIdleEnd>true</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine>
+  </Settings>
+  <Triggers>
+    <LogonTrigger>
+      <UserId>DESKTOP\me</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Actions Context="Author">
+    <Exec>
+      <Command>COMMAND</Command>
+      <Arguments>"DIR" hub</Arguments>
+      <WorkingDirectory>DIR</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>"#;
+
+/// A task an administrator registered can be read and started, but not replaced (qarig installed
+/// once from a terminal run as administrator, upgraded from a normal one).
+#[test]
+fn a_task_that_cannot_be_replaced_is_kept_when_it_is_the_same() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let data = dir.path().join("R&D qarig");
+    std::fs::create_dir(&data).unwrap_or_else(|e| panic!("{e}"));
+    let spec = ServiceSpec::new(BackgroundProgram::Hub, &data);
+    let command = spec.bin_dir().join(LAUNCHER_FILE_NAME);
+    let same = REGISTERED
+        .replace("COMMAND", &command.to_string_lossy().replace('&', "&amp;"))
+        .replace("DIR", &data.to_string_lossy().replace('&', "&amp;"));
+    let register = |task: &str, query: i32| {
+        let mut recorder =
+            Recorder::answering(&[("schtasks /Create", &[1]), ("schtasks /Query", &[query])]);
+        task.clone_into(&mut recorder.task);
+        TaskScheduler::new(spec.clone(), SID, &recorder)
+            .register()
+            .map_err(|e| e.to_string())
+    };
+    assert_eq!(register(&same, 0), Ok(()));
+    let other_case = same.replace("R&amp;D qarig", "r&amp;d QARIG");
+    assert_ne!(other_case, same);
+    assert_eq!(register(&other_case, 0), Ok(()));
+
+    // Another program, another user, switched off, or a default that is not ours.
+    for (from, to) in [
+        ("qarig-background.exe", "other.exe"),
+        (" hub</Arguments>", " node</Arguments>"),
+        (SID, "S-1-5-21-1-2-3-1002"),
+        ("<LogonTrigger>", "<LogonTrigger>\n<Enabled>false</Enabled>"),
+        ("<Priority>5</Priority>", ""),
+        ("<LogonType>InteractiveToken</LogonType>", ""),
+        (
+            "</LogonType>",
+            "</LogonType>\n<RunLevel>HighestAvailable</RunLevel>",
+        ),
+    ] {
+        let task = same.replace(from, to);
+        assert_ne!(task, same, "{from}");
+        let error = register(&task, 0).err().unwrap_or_default();
+        assert!(
+            error.starts_with("`schtasks /Create` ended with code 1: what it printed. If the task")
+                && error.contains(&format!("schtasks /Delete /TN qarig-{} /F", spec.id())),
+            "{from}: {error}"
+        );
+    }
+    // There is no task: something else is wrong.
+    assert_eq!(
+        register(&same, 1).err().as_deref(),
+        Some("`schtasks /Create` ended with code 1: what it printed")
     );
 }
 
