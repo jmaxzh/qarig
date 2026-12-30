@@ -131,6 +131,7 @@ function NodeItem({
                     >
                       #{resource.heldBy}
                     </a>,
+                    resource.heldUntil === null ? null : formatClock(resource.heldUntil),
                   )}
                 </span>
               </span>

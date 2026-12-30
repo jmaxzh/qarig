@@ -34,6 +34,11 @@ impl Fixture {
         let cluster = TestCluster::start_with_node(&fake_codex, hub_config()?, |options, _| {
             options.config.policy.allow_commands = true;
             options.config.policy.allow_commands_on_hub = true;
+            let phone = toml::from_str("description = \"a phone\"");
+            options.config.resources.insert(
+                qarig_protocol::ids::ResourceName::new("phone"),
+                phone.unwrap_or_else(|e| panic!("{e}")),
+            );
         })
         .await?;
         cluster.write_client_config()?;
@@ -317,5 +322,59 @@ async fn an_orchestrator_gets_the_files_with_the_result() -> TestResult {
     .await?;
     assert_eq!(both["code"], "invalid_request", "{both}");
     client.cancel().await?;
+    f.cluster.shutdown().await
+}
+
+/// The command line of whoever works there step by step: what is still to be said, saying it, and
+/// letting go of the device.
+#[tokio::test]
+async fn the_caller_is_told_what_is_left_to_do() -> TestResult {
+    let f = Fixture::start().await?;
+    let place = ["--node", "local", "--workspace", &f.work];
+    let args = [
+        &["run"],
+        &place[..],
+        &["--check", "A1=It writes the round", "--resource", "phone"],
+        &["--hold", "--save", "{out}/r.ini", "--"],
+        &["git", "config", "--file", "{out}/r.ini", "a.round", "1"],
+    ]
+    .concat();
+    let done = f.cli(&args).await?;
+    let (out, err) = (text(&done.stdout), text(&done.stderr));
+    // The exit code is the command's, although nothing is proven yet.
+    assert_eq!(done.status.code(), Some(0), "{out}{err}");
+    assert!(out.contains("1 of 1 checks have no result yet"), "{out}");
+    assert!(out.contains("phone on local stays with this job"), "{out}");
+    let shown = text(&f.cli(&["status", "1"]).await?.stdout);
+    assert!(shown.contains("verdict:   blocked"), "{shown}");
+    assert!(shown.contains("holds:     phone"), "{shown}");
+
+    let saved = f.cli(&["report", "1", "--out", "evidence"]).await?;
+    assert!(saved.status.success(), "{}", text(&saved.stderr));
+    let said = f
+        .cli(&[
+            "review",
+            "1",
+            "A1",
+            "passed",
+            "--reason",
+            "round is 1",
+            "--untested",
+            "",
+            "--evidence",
+            "1:r.ini",
+        ])
+        .await?;
+    let out = text(&said.stdout) + &text(&said.stderr);
+    assert!(
+        said.status.success() && out.contains("1 of 1 passed"),
+        "{out}"
+    );
+    let shown = text(&f.cli(&["status", "1"]).await?.stdout);
+    assert!(shown.contains("verdict:   passed"), "{shown}");
+    let released = text(&f.cli(&["release", "1"]).await?.stdout);
+    assert_eq!(released, "others can use it now\n");
+    let released = text(&f.cli(&["release", "1"]).await?.stdout);
+    assert_eq!(released, "#1 held nothing\n");
     f.cluster.shutdown().await
 }

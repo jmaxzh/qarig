@@ -188,6 +188,9 @@ pub fn job_detail(job: &JobView) -> String {
     if let Some(line) = job.code_changes.as_ref().and_then(crate::changes::line) {
         let _ = writeln!(out, "  changed:   {line}");
     }
+    if let Some(line) = held_line(job) {
+        let _ = writeln!(out, "  holds:     {line}");
+    }
     if let Some(left) = &job.series {
         let _ = writeln!(out, "  left:      {} ({})", left.path, left_size(left));
     }
@@ -254,7 +257,15 @@ pub fn job_detail(job: &JobView) -> String {
             .resets_at
             .map(|at| format!(", resets {at}"))
             .unwrap_or_default();
-        let _ = writeln!(out, "  waiting:   {}{node}{until}", wire(&waiting.reason));
+        let holder = waiting
+            .held_by
+            .map(|job| format!(", held by {job}"))
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "  waiting:   {}{node}{holder}{until}",
+            wire(&waiting.reason)
+        );
     }
     if let Some(rejection) = &job.last_rejection {
         let _ = writeln!(
@@ -291,6 +302,42 @@ pub fn job_detail(job: &JobView) -> String {
         let _ = writeln!(out, "    [cut; see `qarig logs {}`]", job.id.get());
     }
     out
+}
+
+/// What the caller of a command still has to do: say what it found, and let go of what it holds.
+pub fn after_command(job: &JobView) -> String {
+    let mut out = String::new();
+    let id = job.id.get();
+    if let Some(checks) = job.checks.as_ref().filter(|c| c.reported < c.total) {
+        let _ = writeln!(
+            out,
+            "{} of {} checks have no result yet. Look at what it made, then for each: qarig review {id} CHECK \
+             passed|failed|blocked --reason \"what you saw\" --untested \"what you did not try\" [--evidence FILE]",
+            checks.total - checks.reported,
+            checks.total
+        );
+    }
+    if let Some(line) = held_line(job) {
+        let _ = writeln!(
+            out,
+            "{line}; go on with: qarig run --in {id} -- COMMAND, or let go of it: qarig release {id}"
+        );
+    }
+    out
+}
+
+/// `screen on win-laptop stays with this job and those that go on from it until 15:20`.
+fn held_line(job: &JobView) -> Option<String> {
+    let hold = job.hold.as_ref()?;
+    let names: Vec<&str> = hold.resources.iter().map(|r| r.as_str()).collect();
+    let node = job.node.as_ref().map(|node| format!(" on {node}"));
+    let until = hold.until.map(|at| format!(" until {at} (hub clock)"));
+    Some(format!(
+        "{}{} stays with this job and those that go on from it{}",
+        names.join(", "),
+        node.unwrap_or_default(),
+        until.unwrap_or_default()
+    ))
 }
 
 /// `job #7: step 2 of 3 (build), running`.

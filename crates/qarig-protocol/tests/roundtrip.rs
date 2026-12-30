@@ -7,12 +7,12 @@ use std::fmt::Debug;
 use qarig_protocol::api::{
     AddNodeRequest, AddNodeResponse, AgentView, ApiError, AttentionKind, AttentionView,
     BoardCounts, BoardEvent, BoardSnapshot, CodeChangesView, ContinueRequest, ContinuesView,
-    DispatchRequest, DispatchResponse, ErrorDetail, ForgetNodeResponse, HubPause, InstalledView,
-    JobActionResponse, JobList, JobUntrusted, JobUsage, JobUsageSource, JobView, ListJobsQuery,
-    ListTasksQuery, MessageView, MissingRequirement, NodeActionRequest, NodeActionResponse,
-    NodeView, QuestionView, QuotaState, QuotaView, Rejection, RequirementKind, ResourceView,
-    RuntimeView, SavedState, SavedView, SendMessageRequest, SeriesView, SetupRequest, SetupView,
-    StepKindList, StepList, StepView, StepsQuery, StopInfo, StopRequest, StorageView,
+    DispatchRequest, DispatchResponse, ErrorDetail, ForgetNodeResponse, HoldView, HubPause,
+    InstalledView, JobActionResponse, JobList, JobUntrusted, JobUsage, JobUsageSource, JobView,
+    ListJobsQuery, ListTasksQuery, MessageView, MissingRequirement, NodeActionRequest,
+    NodeActionResponse, NodeView, QuestionView, QuotaState, QuotaView, Rejection, RequirementKind,
+    ResourceView, RuntimeView, SavedState, SavedView, SendMessageRequest, SeriesView, SetupRequest,
+    SetupView, StepKindList, StepList, StepView, StepsQuery, StopInfo, StopRequest, StorageView,
     StorageWarning, StorageWarningKind, TaskCounts, TaskList, TaskView, TunnelState, TunnelView,
     WaitMode, WaitReason, WaitRequest, WaitResponse, WaitingFor, mcp,
 };
@@ -1452,6 +1452,10 @@ fn job_view() -> JobView {
             state: Some(SavedState::Available),
             problem: None,
         }),
+        hold: Some(HoldView {
+            resources: vec![ResourceName::new("screen")],
+            until: None,
+        }),
         series: Some(SeriesView {
             first: JobId::new(1040),
             path: "C:/worktrees/j-1040-6".into(),
@@ -1611,6 +1615,7 @@ fn node_view() -> NodeView {
             name: ResourceName::new("phone"),
             state: ResourceState::Held,
             held_by: Some(JobId::new(1042)),
+            held_until: Some(ts("2026-12-22T15:15:00Z")),
             locked: false,
         }],
         commands: true,

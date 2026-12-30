@@ -41,7 +41,7 @@
   (`0011_series_removal.sql`) `attempts.series_remove_at_ms`: when the node removes that directory at the earliest, by its clock; schema 12
   (`0012_untested.sql`) `check_results.untested`; schema 13 (`0013_setup_repair.sql`) `jobs.setup_repair` and, on the job of an agent that repairs the
   environment for another job, `jobs.repair_of`; its `setup_job` is the setup that had failed; schema 14
-  (`0014_code_changes.sql`) `jobs.subdirectory`, `jobs.installs` and `code_changes`.
+  (`0014_code_changes.sql`) `jobs.subdirectory`, `jobs.installs` and `code_changes`; schema 15 (`0015_holds.sql`) `jobs.hold` and `holds`.
 
 ## 2. Conventions
 
@@ -77,7 +77,7 @@
 | `steps` | step | The normalised records of an attempt, numbered from 1 without gaps: `kind` (`thinking`, `message`, `tool_call`, `tool_result`, `file_change`, `plan`, `usage`, `error`, `lifecycle`) and `payload_json`. `node_time_ms` is when the node received the output. `source_offset`/`source_length` point into the attempt's raw archive and `parser_version` names the parser, so steps can be rebuilt. `truncated` marks text cut to 64 KiB (the full text is in the raw archive). `parent_call_id` (schema 2) is the `callId` of the `tool_call` step that started the subagent the step belongs to; NULL for the main agent's steps. |
 | `artifacts` | uploaded file | Raw archives (`raw_output`), transcripts, telemetry and files of an attempt, by content hash (`sha256`, see `blobs`). `name` is a display name (one path component); files are stored and exported under their `sha256`. |
 | `job_checks` | check a job was asked for | `position`, `check_id`, `title` ([ADR 0027](adr/0027-checks-and-evidence.md)) |
-| `check_results` | report of a result | Never changed. The report with the highest `report` of a check counts. `title` only for a check the agent added; `baseline` says how the old version does on a failed check. `observation` is agent text: untrusted. So is `untested`: what the check asks for and the agent did not try; a `passed` result with it does not count as passed |
+| `check_results` | report of a result | Never changed. For a command its caller reports ([ADR 0042](adr/0042-checks-of-commands.md)). The report with the highest `report` of a check counts. `title` only for a check the agent added; `baseline` says how the old version does on a failed check. `observation` is agent text: untrusted. So is `untested`: what the check asks for and the agent did not try; a `passed` result with it does not count as passed |
 | `check_evidence` | file shown for a report | `sha256` names the blob, which arrives later than the report: join `blobs` to see whether it is there |
 | `job_questions` | question of an agent | `text` and `tried` are the agent's. Open while `closed_at_ms` is NULL; `outcome` `answered` or `unanswered`; `waited_ms` does not count towards the timeout ([ADR 0028](adr/0028-questions-messages-and-continuing.md)) |
 | `job_messages` | message to an agent | With `question` the answer to it. `state`: `sent`, `received`, `delivered`, `failed`, `unknown`. Sent once |
@@ -135,6 +135,7 @@ These tables keep the hub running. They are documented so they can be inspected;
 | `node_events` | Every event received from a node, unique by `(node, stream_id, seq)`, with its content hash, committed with the state it changes before the ack. Unknown kinds are kept with their body; events that could not be read or applied are kept unapplied with their body and `error`. |
 | `node_stream_gaps` | Sequence numbers lost for good: the node had already deleted them after an acknowledgement this hub no longer has (for example after the hub was restored from a backup). |
 | `leases` | Exclusive resources held by attempts, with epochs; at most one unreleased lease per `(node, resource)`. The node is authoritative and re-probes on `start_job`. |
+| `holds` | Resources that stay with a series of commands between two of them ([ADR 0042](adr/0042-checks-of-commands.md)): `job` is the latest of the series that was given to the node; it goes at `expires_at_ms` unless that job runs. Only the hub knows of it. |
 | `events` | The hub's append-only log of state changes; its `id` is the board stream's event id. |
 | `blobs` | Content-addressed blobs whose digest was verified (skill bundles, raw archives, transcripts), with their first uploader. `removed_at_ms` (schema 4) is when the file was removed to free space: the row stays because `artifacts` refer to it, counts against no budget and reads as missing until the content is uploaded again. `held_at_ms` is when a node was last told that the hub has the blob; its file stays for a day after that. Skill bundles have no `node` and are never removed. `from_client` (schema 7) marks what the dispatching machine sent, which has no `node` either: removed like the others, or a day after it came when no job was dispatched with it. |
 | `blob_uploads` | Uploads in progress, per node and blob, with the attempt they belong to and how much has arrived. |

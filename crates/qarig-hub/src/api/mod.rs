@@ -86,6 +86,7 @@ pub(crate) fn router(core: Arc<Core>) -> Router {
         )
         .route(paths::JOB_STOP, post(routes::stop))
         .route(paths::JOB_CANCEL, post(routes::cancel))
+        .route(paths::JOB_RELEASE, post(routes::release))
         .route(paths::TASKS, get(routes::list_tasks))
         .route(paths::TASK, get(routes::task))
         .route(paths::TASK_REPORT, get(routes::task_report))

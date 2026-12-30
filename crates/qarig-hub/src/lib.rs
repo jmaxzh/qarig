@@ -22,6 +22,7 @@ mod core;
 pub mod db;
 mod error;
 mod files;
+mod holds;
 mod hub;
 mod jobs;
 mod keys;

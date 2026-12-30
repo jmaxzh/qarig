@@ -197,6 +197,16 @@ pub struct RunRequest {
     /// paths on the node, for example `{out}/result.json`. `JobView.saved` says what became of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub save: Vec<String>,
+    /// What to find out with it, as for a dispatch. Nobody but the caller can tell: the exit code decides
+    /// nothing, and each check counts as not tested until the caller says what it found
+    /// ([`super::ReviewCheckRequest`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<CheckSpec>,
+    /// Whether `resources` stay with this command and those that go on from it (`in`) between two of
+    /// them, until 15 minutes after the last one ended or `POST /jobs/{job}/release`. With `in` they
+    /// and this are taken over from a job that has it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hold: bool,
     /// A short title for the board; defaults to the command.
     #[serde(default)]
     pub title: Option<String>,

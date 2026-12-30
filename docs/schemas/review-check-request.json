@@ -16,13 +16,29 @@
       ],
       "default": null
     },
+    "evidence": {
+      "description": "Only for a check of a command: files that show it, at most 20.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ReviewEvidence"
+      }
+    },
     "reason": {
-      "description": "Why (at most 4 KiB).",
+      "description": "Why (at most 4 KiB). For a check of a command: what you saw.",
       "type": "string"
     },
     "status": {
       "description": "The result it should have.",
       "$ref": "#/$defs/CheckStatus"
+    },
+    "untested": {
+      "description": "Only for a check of a command, whose result nobody else reports: what it asks for and you did\nnot try. Needed for `passed`; empty when you tried all of it.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
     }
   },
   "additionalProperties": false,
@@ -114,6 +130,46 @@
           "type": "string",
           "const": "other"
         }
+      ]
+    },
+    "JobId": {
+      "description": "A job, assigned by the hub in dispatch order starting at 1. Shown to people as `#N`.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "ReviewEvidence": {
+      "description": "A file a command sent back that shows a result.",
+      "type": "object",
+      "properties": {
+        "description": {
+          "description": "What it shows.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "job": {
+          "description": "The command that sent it back, when it is another one of the same series.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "path": {
+          "description": "Its name as `JobView.saved` lists it (`path`), for example `shots/login.png`.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path"
       ]
     },
     "SessionId": {

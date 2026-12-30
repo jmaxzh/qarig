@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
-use qarig_protocol::api::StepKindList;
+use qarig_protocol::api::{ReviewEvidence, StepKindList};
 use qarig_protocol::domain::{CheckSpec, CheckStatus, Effort, JobState, Platform};
 use qarig_protocol::ids::{
     AgentName, AttemptNo, CheckId, ClientRequestId, JobId, Label, NodeName, RepoName, ResourceName,
@@ -68,8 +68,11 @@ pub enum Command {
     Logs(LogsArgs),
     /// Show what a job, or every job of a task, found out check by check.
     Report(ReportArgs),
-    /// Change the result of a check, with the reason; the agent's own result stays recorded.
+    /// Say what you found out about a check of a command, or change the result an agent reported,
+    /// which stays recorded.
     Review(ReviewArgs),
+    /// Let others use the screen or the phone that `run --hold` keeps, before its time is up.
+    Release(ReleaseArgs),
     /// Answer the question a job's agent asked.
     Answer(AnswerArgs),
     /// Tell a running job's agent something.
@@ -445,6 +448,15 @@ pub struct RunCommandArgs {
     /// An exclusive resource it needs, for example `screen` (repeatable).
     #[arg(long = "resource", value_name = "NAME", value_parser = parse_checked::<ResourceName>)]
     pub resources: Vec<ResourceName>,
+    /// Keep what `--resource` names between this command and those that go on from it (`--in`), so that
+    /// nobody else takes the screen while you look at the result. It is free 15 minutes after the
+    /// last of them ended, or with `qarig release`.
+    #[arg(long)]
+    pub hold: bool,
+    /// Something to find out with it, as `ID=TITLE` (repeatable). The exit code decides nothing: look at
+    /// the result, then say for each what you found with `qarig review`.
+    #[arg(long = "check", value_name = "ID=TITLE", value_parser = parse_check)]
+    pub checks: Vec<CheckSpec>,
     /// When to end it, in seconds (default: `[hub] default_timeout_s`).
     #[arg(long, value_name = "SECONDS")]
     pub timeout_s: Option<u64>,
@@ -501,9 +513,25 @@ pub struct ReviewArgs {
     /// The result it should have: passed, failed, blocked or not_tested.
     #[arg(value_name = "RESULT", value_parser = parse_enum::<CheckStatus>)]
     pub status: CheckStatus,
-    /// Why.
+    /// Why; for a check of a command, what you saw.
     #[arg(long)]
     pub reason: String,
+    /// For a check of a command: what it asks for and you did not try. Needed for `passed`; '' when
+    /// you tried all of it.
+    #[arg(long, value_name = "TEXT")]
+    pub untested: Option<String>,
+    /// For a check of a command: a file it sent back (`--save`) that shows it, by its name in `qarig
+    /// status JOB` (repeatable). `12:shot.png` is one of job 12 in the same directory.
+    #[arg(long, value_name = "FILE", value_parser = parse_evidence)]
+    pub evidence: Vec<ReviewEvidence>,
+}
+
+/// `release`.
+#[derive(Debug, Args)]
+pub struct ReleaseArgs {
+    /// One of the commands that go on from each other (`12` or `#12`).
+    #[arg(value_name = "JOB")]
+    pub job: JobId,
 }
 
 /// `answer`.
@@ -701,6 +729,22 @@ fn parse_check(text: &str) -> Result<CheckSpec, String> {
     Ok(CheckSpec {
         id: id.trim().parse().map_err(|e| format!("{e}"))?,
         title: title.trim().to_owned(),
+    })
+}
+
+/// Parses `FILE` or `JOB:FILE`.
+fn parse_evidence(text: &str) -> Result<ReviewEvidence, String> {
+    let (job, path) = match text.split_once(':') {
+        Some((job, path)) if job.parse::<JobId>().is_ok() => (job.parse().ok(), path),
+        _ => (None, text),
+    };
+    if path.trim().is_empty() {
+        return Err("expected the name of a file, for example `shot.png`".to_owned());
+    }
+    Ok(ReviewEvidence {
+        path: path.to_owned(),
+        job,
+        description: None,
     })
 }
 

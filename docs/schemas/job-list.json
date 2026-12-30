@@ -258,6 +258,33 @@
         "newSession"
       ]
     },
+    "HoldView": {
+      "description": "Resources that stay with a series of commands between two of them.",
+      "type": "object",
+      "properties": {
+        "resources": {
+          "description": "The resources.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ResourceName"
+          }
+        },
+        "until": {
+          "description": "When they are free for others unless another command goes on (hub clock); `null` while the job\nruns.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "resources"
+      ]
+    },
     "JobFile": {
       "description": "A file or directory of the dispatching machine that goes with a job into the job's\nworktree. Its content was uploaded before the dispatch.",
       "type": "object",
@@ -491,6 +518,18 @@
               "type": "null"
             }
           ]
+        },
+        "hold": {
+          "description": "The resources that stay with it for the next command that goes on from it (`RunRequest.hold`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HoldView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "id": {
           "description": "The job (shown as `#N`).",

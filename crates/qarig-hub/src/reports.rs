@@ -9,15 +9,16 @@ use axum::response::Response;
 use qarig_protocol::Sha256Digest;
 use qarig_protocol::api::{
     CheckCounts, CheckReview, CheckView, ErrorDetail, EvidenceState, EvidenceView, JobReport,
-    ReviewCheckRequest, TaskReport,
+    ReviewCheckRequest, ReviewEvidence, SavedState, TaskReport,
 };
 use qarig_protocol::domain::{
     Baseline, CheckOutcome, CheckSpec, CheckStatus, Dispatcher, JobState, MAX_CHECK_TITLE_BYTES,
     MAX_CHECKS, Outcome, Verdict, verdict_of,
 };
-use qarig_protocol::ids::{ArtifactName, CheckId, JobId, NodeName, TaskId};
-use qarig_protocol::node::CheckResultEvent;
-use qarig_protocol::node::limits::MAX_OBSERVATION_BYTES;
+use qarig_protocol::ids::{ArtifactName, AttemptNo, CheckId, JobId, LeaseEpoch, NodeName, TaskId};
+use qarig_protocol::node::blob::BlobRef;
+use qarig_protocol::node::limits::{MAX_EVIDENCE_PER_RESULT, MAX_OBSERVATION_BYTES};
+use qarig_protocol::node::{CheckEvidence, CheckResultEvent};
 use qarig_protocol::steps::truncate_text;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -76,6 +77,13 @@ pub(crate) fn specs(conn: &Connection, job: u64) -> Result<Vec<CheckSpec>, Fail>
         })?
         .collect::<Result<_, _>>()?;
     Ok(specs)
+}
+
+/// Whether a job was asked for checks.
+pub(crate) fn asked(conn: &Connection, job: u64) -> Result<bool, Fail> {
+    Ok(conn
+        .prepare_cached("SELECT EXISTS (SELECT 1 FROM job_checks WHERE job = ?1)")?
+        .query_row([i64_of(job)], |r| r.get(0))?)
 }
 
 /// Stores a reported result. Returns whether it is new.
@@ -586,10 +594,19 @@ pub(crate) fn review(
         {
             return Err(Fail::not_found("check", check));
         }
-        tx.execute(
-            "INSERT INTO check_reviews (job, check_id, status, reason, by_whom, at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![i64_of(job), check, enum_str(&request.status), reason, by, now],
-        )?;
+        if found.is_command() {
+            conclude(tx, &found, check, request, &by, now)?;
+        } else if request.untested.is_some() || !request.evidence.is_empty() {
+            return Err(Fail::invalid(
+                Some("evidence"),
+                "`untested` and `evidence` are for the checks of a command; an agent reports its own",
+            ));
+        } else {
+            tx.execute(
+                "INSERT INTO check_reviews (job, check_id, status, reason, by_whom, at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![i64_of(job), check, enum_str(&request.status), reason, by, now],
+            )?;
+        }
         update_verdict(tx, job, found.attempts)?;
         store::touch_task(tx, &found.task, now)?;
         fx.job(job);
@@ -597,7 +614,146 @@ pub(crate) fn review(
     })
 }
 
-/// Sets the verdict after changed results of a job whose agent completed its work.
+/// Records what the caller of a command found out about one of its checks, as an agent reports it:
+/// nobody else looked. The latest one counts.
+fn conclude(
+    conn: &Connection,
+    job: &store::JobCore,
+    check: &str,
+    request: &ReviewCheckRequest,
+    by: &str,
+    now: i64,
+) -> Result<(), Fail> {
+    let conflict = |why: &str| {
+        Err(Fail::api(
+            ErrorDetail::Conflict {
+                job: Some(JobId::new(job.id)),
+            },
+            why,
+        ))
+    };
+    if job.state != JobState::Finished {
+        return conflict("the command has not ended yet: wait for it, then say what it found");
+    }
+    let Some(attempt) = store::attempt(conn, job.id, job.attempts)? else {
+        return conflict("the command never ran, so nothing was checked");
+    };
+    if request.status == CheckStatus::Passed && request.untested.is_none() {
+        return Err(Fail::invalid(
+            Some("untested"),
+            "say in `untested` what the check asks for and you did not try; give an empty text when \
+             you tried all of it",
+        ));
+    }
+    if request.evidence.len() > MAX_EVIDENCE_PER_RESULT {
+        return Err(Fail::invalid(
+            Some("evidence"),
+            format!("at most {MAX_EVIDENCE_PER_RESULT} files per result"),
+        ));
+    }
+    let evidence = request
+        .evidence
+        .iter()
+        .map(|file| shown(conn, job, file))
+        .collect::<Result<_, _>>()?;
+    let report: i64 = conn.query_row(
+        "SELECT coalesce(max(report), 0) + 1 FROM check_results WHERE job = ?1 AND attempt = ?2",
+        params![i64_of(job.id), attempt.attempt],
+        |r| r.get(0),
+    )?;
+    let commit = conn.query_row(
+        "SELECT git_commit FROM attempts WHERE job = ?1 AND attempt = ?2",
+        params![i64_of(job.id), attempt.attempt],
+        |r| r.get(0),
+    )?;
+    let event = CheckResultEvent {
+        job: JobId::new(job.id),
+        attempt: AttemptNo::new(attempt.attempt),
+        lease_epoch: LeaseEpoch::new(attempt.lease_epoch),
+        report: u32_of(report),
+        check: CheckId::new(check),
+        title: None,
+        status: request.status,
+        baseline: None,
+        observation: request.reason.trim().to_owned(),
+        untested: request.untested.clone(),
+        evidence,
+        commit,
+        changed_files: None,
+    };
+    store_result(conn, &event, now, now)?;
+    store::log_event(
+        conn,
+        "job",
+        &job.id.to_string(),
+        "check_concluded",
+        Some(
+            serde_json::json!({ "check": check, "report": report, "status": request.status, "by": by }),
+        ),
+        now,
+    )?;
+    Ok(())
+}
+
+/// A file a command of the series sent back, as evidence.
+fn shown(
+    conn: &Connection,
+    job: &store::JobCore,
+    file: &ReviewEvidence,
+) -> Result<CheckEvidence, Fail> {
+    let refuse = |why: String| Err(Fail::invalid(Some("evidence"), why));
+    let from = file.job.map_or(job.id, JobId::get);
+    if from != job.id && store::job(conn, from)?.is_none_or(|other| other.series != job.series) {
+        return refuse(format!(
+            "job {from} is not one of the commands that go on from each other with job {}",
+            job.id
+        ));
+    }
+    let saved = crate::saved::views(conn, from)?;
+    let wanted = file.path.replace('\\', "/");
+    let Some(found) = saved
+        .iter()
+        .find(|saved| saved.path.as_ref().is_some_and(|path| *path == wanted))
+    else {
+        let there: Vec<&str> = saved.iter().filter_map(|s| s.path.as_deref()).collect();
+        return refuse(if there.is_empty() {
+            format!("job {from} sent no files back (`save`), so there is no `{wanted}`")
+        } else {
+            format!(
+                "job {from} sent back no `{wanted}`, only: {}",
+                there.join(", ")
+            )
+        });
+    };
+    let (SavedState::Available, Some(sha256), Some(size)) = (found.state, found.sha256, found.size)
+    else {
+        return refuse(match found.state {
+            SavedState::Pending => {
+                format!("`{wanted}` is still on its way from the node: try again")
+            }
+            _ => format!(
+                "`{wanted}` is not there: {}",
+                found.problem.as_deref().unwrap_or("it was removed")
+            ),
+        });
+    };
+    let name = wanted.rsplit('/').next().unwrap_or(&wanted);
+    let Ok(name) = name.parse() else {
+        return refuse(format!("`{name}` cannot be shown under that name"));
+    };
+    Ok(CheckEvidence {
+        name,
+        description: file.description.clone().unwrap_or_default(),
+        blob: BlobRef {
+            sha256,
+            size,
+            media_type: None,
+        },
+    })
+}
+
+/// Sets the verdict after changed results of a job whose agent completed its work, and that of a
+/// command, which says nothing by itself about its checks.
 fn update_verdict(conn: &Connection, job: u64, attempt: u32) -> Result<(), Fail> {
     let completed: bool = conn.query_row(
         "SELECT outcome IS 'completed' FROM jobs WHERE id = ?1",
@@ -605,7 +761,8 @@ fn update_verdict(conn: &Connection, job: u64, attempt: u32) -> Result<(), Fail>
         |r| r.get(0),
     )?;
     let rows = rows(conn, job, attempt)?;
-    if !completed || !rows.iter().any(|row| row.review.is_some()) {
+    let command = store::job(conn, job)?.is_some_and(|job| job.is_command());
+    if !completed || (!command && !rows.iter().any(|row| row.review.is_some())) {
         return Ok(());
     }
     let outcomes: Vec<CheckOutcome> = rows

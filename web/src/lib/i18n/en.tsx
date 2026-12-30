@@ -277,7 +277,13 @@ export const en = {
       missing: 'missing',
       unknown: 'unknown',
     } satisfies Record<NodeView['resources'][number]['state'], string>,
-    heldBy: (job: ReactNode): ReactNode => <>held by {job}</>,
+    /** `until`: the job has ended, and the device stays for the commands that go on from it. */
+    heldBy: (job: ReactNode, until: string | null): ReactNode => (
+      <>
+        held by {job}
+        {until === null ? '' : ` for its next command, until ${until}`}
+      </>
+    ),
     /** A quota of a runtime's account: `300` minutes → `Codex 5h window`. */
     quotaWindow: (runtime: string, minutes: number | null) => {
       if (minutes === null) return `${runtime} quota`;
