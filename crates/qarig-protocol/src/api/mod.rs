@@ -32,6 +32,7 @@ pub use files::{MAX_UPLOAD_CHUNK_BYTES, UNUSED_UPLOAD_HOURS, UploadQuery, Upload
 pub use message::{ContinueRequest, ContinuesView, MessageView, QuestionView, SendMessageRequest};
 pub use nodes::{
     AddNodeRequest, AddNodeResponse, ForgetNodeResponse, NodeActionRequest, NodeActionResponse,
+    RemoveDirRequest,
 };
 pub use proof::{HEALTH_CHALLENGE_PARAM, HUB_PROOF_DOMAIN, HubChallenge, HubProof, hub_proof};
 pub use report::{
@@ -41,8 +42,8 @@ pub use report::{
 pub use views::{
     AgentView, JobUntrusted, JobUsage, JobUsageSource, JobView, MAX_FINAL_MESSAGE_BYTES, NodeView,
     QuotaState, QuotaView, Rejection, ResourceView, RuntimeView, SavedState, SavedView, SeriesView,
-    SetupView, StepView, StopInfo, TaskCounts, TaskView, TunnelState, TunnelView, WaitReason,
-    WaitingFor,
+    SetupView, StepView, StopInfo, StorageView, TaskCounts, TaskView, TunnelState, TunnelView,
+    WaitReason, WaitingFor,
 };
 pub use wait::{
     AttentionKind, AttentionView, MAX_WAIT_TIMEOUT_S, WaitMode, WaitRequest, WaitRequestError,
@@ -70,6 +71,9 @@ pub mod routes {
     /// `POST` (API token only): revoke the node's token and give it no more jobs
     /// ([`super::ForgetNodeResponse`]).
     pub const NODE_FORGET: &str = "/api/v1/nodes/{name}/forget";
+    /// `POST` (API token only): remove a directory that stays on the node after its time
+    /// ([`super::RemoveDirRequest`], [`super::NodeActionResponse`]).
+    pub const NODE_REMOVE_DIR: &str = "/api/v1/nodes/{name}/remove-dir";
     /// `GET`: [`super::JobList`] ([`super::ListJobsQuery`]); `POST`: dispatch
     /// ([`super::DispatchRequest`]).
     pub const JOBS: &str = "/api/v1/jobs";

@@ -5,9 +5,14 @@
 //! A worktree an agent used is removed `[node] keep_worktrees_days` after the last job that
 //! used it ended, and only when nothing in it would be lost ([`examine`]). Whatever cannot
 //! be determined keeps it, and the reason is recorded for `qarig doctor`
-//! ([`kept_worktrees`]). A job directory is removed after `[node] keep_job_dirs_days` once
-//! the hub has its files, or after [`KEEP_UNSAVED_DAYS`] without, with a notice on the job.
+//! and the board ([`kept`]). A job directory is removed after `[node] keep_job_dirs_days` once
+//! the hub has its files, or after [`KEEP_UNSAVED_DAYS`] without, with a notice on the job; one
+//! with evidence or files to send back that the hub never took stays. The directories of a series
+//! go `[node] keep_series_days` after its last job ([`series_dirs`]).
 //! What attempts that never started left is removed at once.
+//!
+//! Before anything goes for its age the hub is asked whether a job that has not finished needs it
+//! ([`asking`]). Without an answer it stays.
 //!
 //! Ages are judged with an [`AgeClock`]: something is old when two passes an hour apart both
 //! find it old, so a clock that jumps ahead for a moment removes nothing. The first pass after
@@ -24,15 +29,21 @@ use qarig_protocol::ids::{AttemptNo, JobId, LeaseEpoch};
 use qarig_protocol::node::NoticeLevel;
 use rusqlite::{OptionalExtension, params};
 
-use crate::NodeError;
 use crate::context::Context;
-use crate::db::{self, DbError};
+use crate::db::DbError;
 use crate::executor::{AttemptIds, Executor};
-use crate::inspect;
 use crate::repos::{Git, GitCommand, GitError, local_refs, object_id};
 use crate::series;
 use crate::store::{NewEvent, epoch_i64, now_ms};
 use crate::worktree::{self, State, Worktree, detached, full_form, remove_tree};
+
+pub(crate) mod asking;
+pub(crate) mod kept;
+mod series_dirs;
+
+pub(crate) use series_dirs::go_on;
+
+use asking::Doubt;
 
 /// How often the node looks for directories to remove.
 pub(crate) const INTERVAL: Duration = Duration::from_secs(3600);
@@ -52,6 +63,10 @@ const LIST_LIMIT: usize = 256 * 1024 * 1024;
 const ROOT_AWAY: &str =
     "the worktree root or its file `.qarig-worktrees` is missing: its disk may not be mounted";
 
+/// What keeps a directory whose jobs' processes the node could not end.
+const MAY_STILL_RUN: &str = "processes of a job in it could not be ended and may still run; it stays until the \
+     machine restarts";
+
 /// What the name of a worktree being deleted ends in.
 const REMOVED_SUFFIX: &str = ".rm";
 
@@ -65,6 +80,8 @@ pub(crate) async fn run(ctx: Arc<Context>, executor: Arc<Executor>, interval: Du
     loop {
         let judged_at = clock.reading(Instant::now(), now_ms());
         pass(&ctx, &executor, judged_at).await;
+        kept::measure(&ctx, &executor).await;
+        ctx.hub.storage_due.notify_one();
         tokio::time::sleep(interval).await;
     }
 }
@@ -75,7 +92,7 @@ pub(crate) async fn pass(ctx: &Context, executor: &Executor, now: Option<i64>) {
     match worktree::all(&ctx.store) {
         Ok(rows) => {
             for row in rows {
-                clean_worktree(ctx, executor, &row, now).await;
+                clean_worktree(ctx, executor, &row, Visit::Hourly(now)).await;
             }
         }
         Err(e) => tracing::error!(error = %e, "cannot read the recorded worktrees"),
@@ -83,7 +100,7 @@ pub(crate) async fn pass(ctx: &Context, executor: &Executor, now: Option<i64>) {
     match job_dirs(ctx) {
         Ok(rows) => {
             for row in rows {
-                clean_job_dir(ctx, executor, &row, now).await;
+                clean_job_dir(ctx, executor, &row, Visit::Hourly(now)).await;
             }
         }
         Err(e) => tracing::error!(error = %e, "cannot read the recorded job directories"),
@@ -96,10 +113,43 @@ pub(crate) async fn pass(ctx: &Context, executor: &Executor, now: Option<i64>) {
         }
         Err(e) => tracing::error!(error = %e, "cannot read the recorded directories of jobs"),
     }
+    match series::all(&ctx.store) {
+        Ok(rows) => {
+            for row in rows {
+                series_dirs::clean(ctx, executor, &row, Visit::Hourly(now)).await;
+            }
+        }
+        Err(e) => tracing::error!(error = %e, "cannot read the recorded directories of series"),
+    }
+}
+
+/// Why a directory is looked at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Visit {
+    /// For its age, as of this time; with `None` nothing is old.
+    Hourly(Option<i64>),
+    /// Because a person named it, one that stayed after its time: also when the hub does not know its jobs
+    /// or has not got their files. It may have been used since, so its age counts still.
+    Named,
+}
+
+impl Visit {
+    /// The time to judge by and the age to have, if anything can be removed at all.
+    fn judge(self, keep_days: u32) -> Option<(i64, i64)> {
+        match self {
+            Self::Hourly(now) => now.zip(days(keep_days)),
+            Self::Named => Some(now_ms()).zip(days(keep_days)),
+        }
+    }
+
+    /// Why one that is in use or not old enough stays, for whoever named it.
+    fn refusal(self) -> Option<String> {
+        (self == Self::Named).then(|| "a job uses it, or did lately".to_owned())
+    }
 }
 
 /// `days` in milliseconds; `None` for 0, which keeps for good.
-fn days(days: u32) -> Option<i64> {
+pub(crate) fn days(days: u32) -> Option<i64> {
     (days > 0).then(|| i64::from(days) * DAY_MS)
 }
 
@@ -143,7 +193,7 @@ impl From<io::Error> for Stays {
     }
 }
 
-async fn clean_worktree(ctx: &Context, executor: &Executor, listed: &Worktree, now: Option<i64>) {
+async fn clean_worktree(ctx: &Context, executor: &Executor, listed: &Worktree, visit: Visit) {
     let _using = ctx.worktrees.dirs.lock(&listed.path).await;
     // As it is now that no job can be about to use it.
     let row = match worktree::of_epoch(&ctx.store, listed.epoch) {
@@ -170,12 +220,12 @@ async fn clean_worktree(ctx: &Context, executor: &Executor, listed: &Worktree, n
         return;
     }
     // Without a time to judge by, what the pass before found stays noted.
-    let (Some(age), Some(now)) = (days(ctx.config.node.keep_worktrees_days), now) else {
+    let Some((now, age)) = visit.judge(ctx.config.node.keep_worktrees_days) else {
         return;
     };
-    let reason = match examine(ctx, executor, &row, now, age).await {
+    let reason = match examine(ctx, executor, &row, now, age, visit).await {
         Ok(git_dir) => remove(ctx, &row, &git_dir).await,
-        Err(Stays::InTime) => None,
+        Err(Stays::InTime) => visit.refusal(),
         Err(Stays::Because(reason)) => Some(reason),
         Err(Stays::Gone) => {
             // git's own record stays with git, which drops it in time: it may still name
@@ -209,6 +259,8 @@ fn note(ctx: &Context, row: &Worktree, reason: Option<&str>) {
 ///
 /// - `age` has passed since the last attempt in it ended, and none is active, being
 ///   prepared or still has processes there;
+/// - the hub knows them all, no job that has not finished goes on from one or names the directory,
+///   and what they were to send back has arrived;
 /// - it is still the worktree git knows at this place, of the repository registered under the
 ///   name it was made for, not locked by its owner, with no operation (a rebase, a merge) half
 ///   done;
@@ -229,8 +281,17 @@ async fn examine(
     row: &Worktree,
     now: i64,
     age: i64,
+    visit: Visit,
 ) -> Result<PathBuf, Stays> {
     check_use(ctx, executor, &row.path, now, age)?;
+    let uses = asking::uses_of(ctx, &row.path, &[])?;
+    let doubt = if visit == Visit::Named {
+        Doubt::Goes
+    } else {
+        asking::check_sent_back(ctx, &uses)?;
+        Doubt::KeepsIfAsked
+    };
+    asking::check_hub(ctx, &row.path, &uses, doubt).await?;
     let place = check_place(&row.path)?;
     let look = Look {
         git: &ctx.worktrees.git,
@@ -249,6 +310,7 @@ async fn examine(
     if executor.uses(&row.path) {
         return Err(Stays::InTime);
     }
+    asking::check_hub(ctx, &row.path, &uses, doubt).await?;
     Ok(paths::plain(&owner.common_dir))
 }
 
@@ -400,15 +462,12 @@ fn check_use(
     now: i64,
     age: i64,
 ) -> Result<(), Stays> {
-    let last_used = match last_use(ctx, path)? {
+    let last_used = match last_use(ctx, path, &[])? {
         LastUse::InUse => return Err(Stays::InTime),
         LastUse::Ended(at) => at,
         LastUse::Unknown => return Err(keep("no job is recorded that used it")),
         LastUse::Uncertain => {
-            return Err(keep(
-                "processes of a job in it could not be ended and may still run; it stays until the \
-                 machine restarts",
-            ));
+            return Err(keep(MAY_STILL_RUN));
         }
     };
     if now.saturating_sub(last_used) < age || executor.uses(path) {
@@ -562,7 +621,7 @@ async fn check_files(look: &Look<'_>, place: &Place, owner: &Owner) -> Result<()
     }
 
     let scanned = place.full.clone();
-    if let Some((what, found)) = detached(move || foreign_place(&scanned, device_of)).await? {
+    if let Some((what, found)) = detached(move || foreign_place(&scanned, true, device_of)).await? {
         let found = found.strip_prefix(&place.full).unwrap_or(&found);
         return Err(keep(format!("{what} lies in it: `{}`", found.display())));
     }
@@ -690,36 +749,37 @@ enum LastUse {
     Unknown,
 }
 
-/// The attempts whose working directory was `dir` or lies in it. For attempts that have not
-/// ended and processes that may still run, also those above it.
-fn last_use(ctx: &Context, dir: &Path) -> Result<LastUse, DbError> {
+/// The attempts whose working directory was `dir` or lies in it, and `members`, wherever they
+/// worked. For attempts that have not ended and processes that may still run, also those above it.
+fn last_use(ctx: &Context, dir: &Path, members: &[LeaseEpoch]) -> Result<LastUse, DbError> {
     let boot = ctx.store.boot_id().as_str();
     // Nothing started before the machine did still runs.
-    let launches: Vec<(PathBuf, Option<i64>, bool)> = ctx.store.with_conn(|conn| {
+    let launches: Vec<(Option<String>, Option<i64>, bool, i64)> = ctx.store.with_conn(|conn| {
         conn.prepare(
-            "SELECT working_dir, ended_at_ms, coalesce(tree_gone, 0) = 1 OR boot_id <> ?1
-               FROM launches WHERE accepted_at_ms IS NOT NULL AND working_dir IS NOT NULL",
+            "SELECT working_dir, ended_at_ms, coalesce(tree_gone, 0) = 1 OR boot_id <> ?1, lease_epoch
+               FROM launches WHERE accepted_at_ms IS NOT NULL",
         )?
         .query_map([boot], |row| {
-            Ok((
-                PathBuf::from(row.get::<_, String>(0)?),
-                row.get(1)?,
-                row.get(2)?,
-            ))
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?
         .collect()
     })?;
     let mut last = None;
     let mut uncertain = false;
-    for (working_dir, ended_at, tree_gone) in launches {
-        if !paths::overlaps(&working_dir, dir) {
+    for (working_dir, ended_at, tree_gone, epoch) in launches {
+        let working_dir = working_dir.map(PathBuf::from);
+        let member = members.iter().any(|member| epoch_i64(*member) == epoch);
+        let near = |is: fn(&Path, &Path) -> bool| {
+            member || working_dir.as_ref().is_some_and(|used| is(used, dir))
+        };
+        if !near(paths::overlaps) {
             continue;
         }
         if ended_at.is_none() {
             return Ok(LastUse::InUse);
         }
         uncertain |= !tree_gone;
-        if paths::is_within(&working_dir, dir) {
+        if near(paths::is_within) {
             last = last.max(ended_at);
         }
     }
@@ -807,10 +867,11 @@ fn device_of(dir: &Path) -> io::Result<u64> {
 
 /// The first place below `root` that is not the worktree's own: a repository (also a bare
 /// one) or another worktree, or a directory on another device than `root`, such as a mounted
-/// disk. The worktree's own `.git` does not count. Links are not followed: what they lead to
+/// disk. With `own` the root is a worktree, whose `.git` does not count. Links are not followed: what they lead to
 /// stays. Any directory that cannot be read is an error.
 fn foreign_place(
     root: &Path,
+    own: bool,
     device: impl Fn(&Path) -> io::Result<u64>,
 ) -> io::Result<Option<(&'static str, PathBuf)>> {
     const REPOSITORY: &str = "another repository or worktree";
@@ -826,7 +887,7 @@ fn foreign_place(
             let name = entry.file_name();
             let is_dir = entry.file_type()?.is_dir();
             if name.eq_ignore_ascii_case(".git") {
-                if dir != root {
+                if !own || dir != root {
                     return Ok(Some((REPOSITORY, dir)));
                 }
                 continue;
@@ -948,6 +1009,9 @@ struct JobDirRow {
     foreign: bool,
 }
 
+/// What of a job directory nothing can make again.
+const EVIDENCE: &str = "evidence";
+
 const JOB_DIRS: &str = "SELECT d.path, d.lease_epoch, d.job, d.attempt, d.raw_output_state,
         d.transcript_state, d.otel_state, d.evidence_state,
         l.accepted_at_ms IS NOT NULL AND coalesce(l.process_end, '') <> 'not_started',
@@ -961,7 +1025,7 @@ fn job_dir_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobDirRow> {
         (4, "raw output"),
         (5, "transcript"),
         (6, "telemetry"),
-        (7, "evidence"),
+        (7, EVIDENCE),
     ] {
         if row.get::<_, String>(column)? == "pending" {
             pending.push(what);
@@ -1015,22 +1079,39 @@ fn note_removed(ctx: &Context, epoch: LeaseEpoch, events: Vec<NewEvent>) {
     }
 }
 
-async fn clean_job_dir(ctx: &Context, executor: &Executor, row: &JobDirRow, now: Option<i64>) {
+async fn clean_job_dir(ctx: &Context, executor: &Executor, row: &JobDirRow, visit: Visit) {
     if !row.started {
         discard_job_dir(ctx, executor, row.ids.epoch).await;
         return;
     }
-    let (Some(age), Some(ended_at), Some(now)) =
-        (days(ctx.config.node.keep_job_dirs_days), row.ended_at, now)
-    else {
+    let (Some((now, age)), Some(ended_at)) = (
+        visit.judge(ctx.config.node.keep_job_dirs_days),
+        row.ended_at,
+    ) else {
         return;
     };
-    let age = if row.pending.is_empty() {
-        age
-    } else {
-        age.max(i64::from(KEEP_UNSAVED_DAYS) * DAY_MS)
-    };
     if now.saturating_sub(ended_at) < age || executor.is_active(row.ids.epoch) {
+        return;
+    }
+    if visit != Visit::Named && !row.pending.is_empty() {
+        if row.pending.contains(&EVIDENCE) {
+            // Nothing can make it again.
+            note_job_dir(
+                ctx,
+                row.ids.epoch,
+                Some("the hub never took evidence or files to send back that are in it"),
+            );
+            return;
+        }
+        if now.saturating_sub(ended_at) < i64::from(KEEP_UNSAVED_DAYS) * DAY_MS {
+            return;
+        }
+    }
+    // A job that goes on with the agent's session reads it from here.
+    if let Err(stays) = asked_for_job_dir(ctx, row).await {
+        if let Stays::Because(reason) = stays {
+            note_job_dir(ctx, row.ids.epoch, Some(&reason));
+        }
         return;
     }
     // No upload reads from it meanwhile.
@@ -1052,13 +1133,34 @@ async fn clean_job_dir(ctx: &Context, executor: &Executor, row: &JobDirRow, now:
             &format!(
                 "the job directory was removed {} days after the job ended, although the hub never \
                  took these files, which are lost: {}",
-                now.saturating_sub(ended_at) / DAY_MS,
+                now_ms().saturating_sub(ended_at) / DAY_MS,
                 row.pending.join(", ")
             ),
             Some(row.ids),
         )]
     };
     note_removed(ctx, row.ids.epoch, events);
+}
+
+/// Whether the hub lets a job directory go. One whose job it does not know goes, as nobody can go
+/// on from it.
+async fn asked_for_job_dir(ctx: &Context, row: &JobDirRow) -> Result<(), Stays> {
+    let mut uses = asking::all_uses(ctx)?;
+    uses.retain(|used| used.by.lease_epoch == row.ids.epoch);
+    asking::check_hub(ctx, &row.path, &uses, Doubt::Goes).await
+}
+
+/// Records why a job directory stays although it is old enough.
+fn note_job_dir(ctx: &Context, epoch: LeaseEpoch, reason: Option<&str>) {
+    let noted = ctx.store.with_conn(|conn| {
+        conn.execute(
+            "UPDATE job_dirs SET kept_reason = ?1 WHERE lease_epoch = ?2",
+            params![reason, epoch_i64(epoch)],
+        )
+    });
+    if let Err(e) = noted {
+        tracing::error!(error = %e, "cannot record why a job directory is kept");
+    }
 }
 
 /// Removes the job directory of an attempt whose agent never started; nothing of it is
@@ -1099,45 +1201,6 @@ async fn delete_job_dir(ctx: &Context, path: &Path) -> bool {
             false
         }
     }
-}
-
-// ---- doctor ----
-
-/// A worktree the node keeps although it is old enough to be removed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct KeptWorktree {
-    /// The worktree.
-    pub path: PathBuf,
-    /// Why it stays.
-    pub reason: String,
-}
-
-/// The worktrees the node program kept at its latest look, with the reasons, read from
-/// `node.db` in the node's data directory `node_dir`. The database is only read, also while
-/// the node program runs; without one, or with one of an earlier version, the list is
-/// empty.
-pub fn kept_worktrees(node_dir: &Path) -> Result<Vec<KeptWorktree>, NodeError> {
-    let read = || -> Result<Vec<KeptWorktree>, DbError> {
-        match inspect::open(node_dir)? {
-            Some(conn) if db::schema_version(&conn)? >= 3 => Ok(kept(&conn)?),
-            _ => Ok(Vec::new()),
-        }
-    };
-    Ok(read()?)
-}
-
-fn kept(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<KeptWorktree>> {
-    conn.prepare(
-        "SELECT path, kept_reason FROM worktrees WHERE kept_reason IS NOT NULL ORDER BY path",
-    )?
-    .query_map([], |row| {
-        Ok(KeptWorktree {
-            path: PathBuf::from(row.get::<_, String>(0)?),
-            reason: row.get(1)?,
-        })
-    })?
-    .collect()
 }
 
 #[cfg(test)]

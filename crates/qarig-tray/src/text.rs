@@ -99,6 +99,16 @@ impl Lang {
                     format!("{waiting} and will start after the login"),
                 ),
             },
+            Reason::DiskLow { node } => match self {
+                Self::Zh => (
+                    format!("{} 的磁盘快满了", machine(node)),
+                    format!("{waiting}，腾出空间后自动开始"),
+                ),
+                Self::En => (
+                    format!("The disk of {} is nearly full", machine(node)),
+                    format!("{waiting} and will start once there is room"),
+                ),
+            },
             Reason::Question { job, text, .. } => (
                 match self {
                     Self::Zh => format!("任务 #{job} 需要你回答"),

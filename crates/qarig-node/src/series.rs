@@ -21,11 +21,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use qarig_platform::paths;
+use qarig_protocol::Timestamp;
 use qarig_protocol::ids::LeaseEpoch;
 use qarig_protocol::node::{KnownEvent, RejectReason, SeriesDirectoryEvent, StartJob};
 use qarig_runtimes::Places;
 use rusqlite::{OptionalExtension, params};
 
+use crate::cleanup;
 use crate::context::Context;
 use crate::db::DbError;
 use crate::executor::{AttemptIds, Executor};
@@ -61,7 +63,11 @@ pub(crate) struct Series {
     /// Its temporary directory.
     pub temp: PathBuf,
     /// Whether it was removed because nothing was in it.
-    emptied: bool,
+    pub emptied: bool,
+    /// Whether its removal has begun ([`crate::cleanup`]).
+    pub removing: bool,
+    /// Whether it was removed.
+    pub removed: bool,
 }
 
 fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Series> {
@@ -70,10 +76,49 @@ fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Series> {
         path: PathBuf::from(row.get::<_, String>(1)?),
         temp: PathBuf::from(row.get::<_, String>(2)?),
         emptied: row.get(3)?,
+        removing: row.get(4)?,
+        removed: row.get(5)?,
     })
 }
 
-const SELECT: &str = "SELECT s.id, s.path, s.temp_path, s.emptied FROM series s";
+const SELECT: &str = "SELECT s.id, s.path, s.temp_path, s.emptied, s.removing_at_ms IS NOT NULL,
+        s.removed_at_ms IS NOT NULL FROM series s";
+
+/// The series that were not removed, oldest first.
+pub(crate) fn all(store: &Store) -> Result<Vec<Series>, DbError> {
+    store.with_conn(|conn| {
+        conn.prepare(&format!(
+            "{SELECT} WHERE s.removed_at_ms IS NULL ORDER BY s.id"
+        ))?
+        .query_map([], from_row)?
+        .collect()
+    })
+}
+
+/// The series `id`.
+pub(crate) fn by_id(store: &Store, id: LeaseEpoch) -> Result<Option<Series>, DbError> {
+    store.with_conn(|conn| {
+        conn.query_row(
+            &format!("{SELECT} WHERE s.id = ?1"),
+            [epoch_i64(id)],
+            from_row,
+        )
+        .optional()
+    })
+}
+
+/// The attempts of the series `id`, oldest first.
+pub(crate) fn members(store: &Store, id: LeaseEpoch) -> Result<Vec<LeaseEpoch>, DbError> {
+    store.with_conn(|conn| {
+        conn.prepare("SELECT lease_epoch FROM series_uses WHERE series = ?1 ORDER BY lease_epoch")?
+            .query_map([epoch_i64(id)], |row| {
+                Ok(LeaseEpoch::new(
+                    u64::try_from(row.get::<_, i64>(0)?).unwrap_or_default(),
+                ))
+            })?
+            .collect()
+    })
+}
 
 /// The series the attempt `epoch` belongs to.
 pub(crate) fn of_epoch(store: &Store, epoch: LeaseEpoch) -> Result<Option<Series>, DbError> {
@@ -155,10 +200,19 @@ pub(crate) async fn open(
     };
     let using = ctx.worktrees.dirs.lock(&series.path).await;
     // As it is now that nobody else changes it.
-    let emptied = fresh
-        || of_epoch(&ctx.store, series.id)
-            .map_err(unreadable)?
-            .is_none_or(|now| now.emptied);
+    let mut current = if fresh {
+        None
+    } else {
+        by_id(&ctx.store, series.id).map_err(unreadable)?
+    };
+    if let Some(row) = current.as_ref().filter(|row| row.removing) {
+        // Its removal was interrupted: it goes, or it is as it was.
+        if let Some(why) = cleanup::go_on(ctx, row).await {
+            return Err(temporary(format!("`{}`: {why}", row.path.display())));
+        }
+        current = by_id(&ctx.store, series.id).map_err(unreadable)?;
+    }
+    let emptied = current.is_none_or(|now| now.emptied);
     let there = series.path.symlink_metadata().is_ok();
     if fresh {
         for dir in [&series.path, &series.temp] {
@@ -233,6 +287,8 @@ fn plan(ctx: &Context, command: &StartJob) -> Result<Series, Rejection> {
         path,
         temp: ctx.temp_dir.join(format!("qarig-{node}-{}", epoch.get())),
         emptied: false,
+        removing: false,
+        removed: false,
     })
 }
 
@@ -363,28 +419,6 @@ fn gone(path: &Path) -> bool {
     matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
 }
 
-/// The bytes of the files below the directories, without following links. What cannot be read
-/// does not count.
-fn size_of(dirs: &[PathBuf]) -> u64 {
-    let mut pending = dirs.to_vec();
-    let mut bytes = 0u64;
-    while let Some(dir) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            match entry.file_type() {
-                Ok(kind) if kind.is_dir() => pending.push(entry.path()),
-                Ok(kind) if kind.is_file() => {
-                    bytes = bytes.saturating_add(entry.metadata().map_or(0, |meta| meta.len()));
-                }
-                _ => {}
-            }
-        }
-    }
-    bytes
-}
-
 /// Tells the hub what an ended attempt's series has left. Nothing is said of a series that never
 /// had anything.
 pub(crate) async fn say_what_is_left(ctx: &Context, ids: AttemptIds) {
@@ -395,15 +429,47 @@ pub(crate) async fn say_what_is_left(ctx: &Context, ids: AttemptIds) {
         return;
     }
     let dirs = [series.path.clone(), series.temp.clone()];
-    let bytes = detached(move || Ok(size_of(&dirs))).await.unwrap_or(0);
+    let bytes = detached(move || Ok(cleanup::kept::size_of(&dirs, || false)))
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(0);
+    let counted = ctx.store.with_conn(|conn| {
+        conn.execute(
+            "UPDATE series SET bytes = ?1, measured_at_ms = ?2 WHERE id = ?3",
+            params![
+                i64::try_from(bytes).unwrap_or(i64::MAX),
+                now_ms(),
+                epoch_i64(series.id)
+            ],
+        )
+    });
+    if let Err(e) = counted {
+        tracing::error!(error = %e, "cannot record the size of a directory");
+    }
+    ctx.hub.storage_due.notify_one();
     let event = KnownEvent::SeriesDirectory(SeriesDirectoryEvent {
         job: ids.job,
         attempt: ids.attempt,
         lease_epoch: ids.epoch,
         path: series.path.to_string_lossy().into_owned(),
         bytes,
+        remove_after: remove_after(ctx, ids.epoch),
     });
     ctx.events.push(event.into()).await;
+}
+
+/// When the directories go at the earliest, if `epoch` was the last to use them.
+fn remove_after(ctx: &Context, epoch: LeaseEpoch) -> Option<Timestamp> {
+    let keep = cleanup::days(ctx.config.node.keep_series_days)?;
+    let ended = ctx.store.with_conn(|conn| {
+        conn.query_row(
+            "SELECT ended_at_ms FROM launches WHERE lease_epoch = ?1",
+            [epoch_i64(epoch)],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+    });
+    Timestamp::from_unix_millis(ended.ok().flatten()?.saturating_add(keep)).ok()
 }
 
 /// Whether a process of the attempt ever started: from then on what is there may be its work.

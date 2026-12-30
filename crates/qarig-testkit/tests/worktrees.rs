@@ -375,7 +375,7 @@ async fn a_job_in_a_repository_runs_on_the_node_it_names() -> TestResult {
 
 /// A job ran and finished after the backup was taken; the restored hub ends it as `lost`.
 /// Its worktree belongs to the node, which knows that an agent used it: it stays until it is
-/// old enough and holds nothing to lose, like any other.
+/// old enough and holds nothing to lose, like any other, also when a person names it.
 #[tokio::test]
 async fn the_worktree_of_a_job_lost_in_a_restore_stays_until_it_may_go() -> TestResult {
     let mut f = Fixture::start(|_, _| Ok(())).await?;
@@ -433,19 +433,51 @@ async fn the_worktree_of_a_job_lost_in_a_restore_stays_until_it_may_go() -> Test
     // Old enough, but with a file git does not have.
     f.age(8)?;
     let kept = || async {
-        qarig_node::kept_worktrees(&f.cluster.node_data_dir())
+        qarig_node::kept_directories(&f.cluster.node_data_dir())
             .ok()?
             .into_iter()
-            .find(|kept| kept.path == dir)
+            .find(|kept| Path::new(&kept.path) == dir)
     };
     let mut node = f.spawn_node()?;
-    let reason = eventually(PATIENCE, kept).await?.reason;
+    let reason = eventually(PATIENCE, || async {
+        kept()
+            .await
+            .filter(|kept| !kept.reason.contains("could not be asked"))
+    })
+    .await?
+    .reason;
     assert!(reason.contains("untracked"), "{reason}");
+    let left: TestResult<Value> = async {
+        let path = json!({ "path": dir.to_string_lossy() });
+        let api = f.cluster.api()?;
+        let listed = |nodes: Value| -> Option<Value> {
+            let kept = nodes[0]["storage"]["kept"].as_array()?.clone();
+            Some(
+                kept.into_iter()
+                    .find(|kept| kept["path"] == path["path"])
+                    .unwrap_or(Value::Null),
+            )
+        };
+        eventually(PATIENCE, || async {
+            let dir = listed(api.get("/api/v1/nodes").await.ok()?)?;
+            (!dir.is_null()).then_some(())
+        })
+        .await?;
+        let (status, body) = api.post("/api/v1/nodes/local/remove-dir", &path).await?;
+        assert_eq!(status, 200, "{body}");
+        let left = eventually(PATIENCE, || async {
+            let dir = listed(api.get("/api/v1/nodes").await.ok()?)?;
+            (dir["removing"] != true).then_some(dir)
+        });
+        left.await
+    }
+    .await;
+    let left = left?;
+    let refused = left["refused"].as_str().unwrap_or_default();
+    assert!(refused.contains("untracked"), "{left}");
     assert!(dir.join("notes.txt").is_file());
-    node.stop(stop)?;
 
     std::fs::remove_file(dir.join("notes.txt"))?;
-    let mut node = f.spawn_node()?;
     eventually(PATIENCE, || async { (!dir.exists()).then_some(()) }).await?;
     node.stop(stop)?;
     f.cluster.shutdown().await

@@ -30,6 +30,7 @@ use tokio::time::Instant;
 
 use crate::blobs;
 use crate::core::{ConnInfo, Core, Effects, Fail, HEARTBEAT_INTERVAL_S, Outgoing, wait_shutdown};
+use crate::removal;
 use crate::store;
 use crate::util::{enum_str, i64_of, ms_of, now_ms, u64_of};
 
@@ -765,6 +766,25 @@ async fn handle(
         NodeFrame::Heartbeat(heartbeat) => on_heartbeat(core, session, heartbeat),
         NodeFrame::NodeInfo(info) => on_info(core, &session.node, &info),
         NodeFrame::ProbeResult(result) => on_probe(core, &session.node, result),
+        NodeFrame::AskRemoval(ask) => {
+            // Without an answer the directory stays.
+            match core.read(|conn| removal::answer(conn, &session.node, &ask)) {
+                Ok(answer) => {
+                    if !send(socket, &HubFrame::RemovalAnswer(answer)).await {
+                        return Err(End::Close);
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(node = %session.node, error = %e, "cannot say whether a directory may go");
+                }
+            }
+        }
+        NodeFrame::Storage(report) => {
+            if let Some(live) = core.live().get_mut(&session.node) {
+                removal::take_report(live, report);
+            }
+            core.publish(crate::core::Change::Node(session.node.clone()));
+        }
         _ => {
             return Err(End::Reject(
                 RejectCode::ProtocolError,
@@ -848,7 +868,9 @@ fn on_heartbeat(core: &Arc<Core>, session: &mut Session, heartbeat: Heartbeat) {
         let entry = live.entry(session.node.clone()).or_default();
         let changed = entry.take_heartbeat_resources(&heartbeat.resources)
             || entry.draining != heartbeat.draining
-            || entry.rate_limits != heartbeat.rate_limits;
+            || entry.rate_limits != heartbeat.rate_limits
+            || entry.work_disk.map(|disk| disk.low) != heartbeat.work_disk.map(|disk| disk.low);
+        entry.work_disk = heartbeat.work_disk;
         entry.rate_limits = heartbeat.rate_limits.clone();
         entry.draining = heartbeat.draining;
         entry.clock_skew_ms = skew;
@@ -913,6 +935,7 @@ fn disconnected(core: &Arc<Core>, node: &str, conn_id: u64) {
         match live.get_mut(node) {
             Some(entry) if entry.conn.as_ref().is_some_and(|c| c.id == conn_id) => {
                 entry.conn = None;
+                entry.storage = None;
                 entry.offline_since_ms = now;
                 entry.offline_since_awake = core.awake.reading(std::time::Instant::now());
                 true

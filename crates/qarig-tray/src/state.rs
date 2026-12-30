@@ -36,6 +36,8 @@ pub enum Reason {
     ScreenLocked { node: Option<String> },
     /// Jobs wait for the agent to be logged in on the machine.
     LoggedOut { node: Option<String> },
+    /// Jobs wait for room on the machine's disk.
+    DiskLow { node: Option<String> },
     /// A job's agent asks something, and nobody answered.
     Question {
         job: u64,
@@ -215,6 +217,9 @@ impl Model {
                 node: node.map(ToString::to_string),
             }),
             WaitReason::LoggedOut => Some(Reason::LoggedOut {
+                node: node.map(ToString::to_string),
+            }),
+            WaitReason::DiskLow => Some(Reason::DiskLow {
                 node: node.map(ToString::to_string),
             }),
             WaitReason::NodeOffline => node.and_then(|n| offline(n.as_str())),

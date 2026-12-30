@@ -353,6 +353,7 @@ fn harness_parts(
     config.policy.mcp_secrets = vec!["MOBILE_TOKEN".into()];
     config.node.max_parallel = 2;
     config.node.min_free_disk_bytes = 0;
+    config.node.min_free_work_disk_bytes = 0;
     configure(&mut config);
     let conn = crate::db::open_in_memory().unwrap_or_else(|e| panic!("{e}"));
     let store = Arc::new(
@@ -380,6 +381,16 @@ fn harness_parts(
     ctx.worktrees.git = crate::testgit::TestGit::new(dir.path()).runner();
     ctx.temp_dir = ctx.data_dir.clone();
     (ctx, runtime, work, dir)
+}
+
+async fn until(what: &str, check: impl Fn() -> bool) {
+    for _ in 0..1500 {
+        if check() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("{what} did not happen");
 }
 
 fn harness(script: Script) -> Harness {

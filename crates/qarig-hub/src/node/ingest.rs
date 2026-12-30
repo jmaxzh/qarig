@@ -915,12 +915,14 @@ fn apply(
                 return Ok(false);
             };
             tx.execute(
-                "UPDATE attempts SET series_path = ?3, series_bytes = ?4 WHERE job = ?1 AND attempt = ?2",
+                "UPDATE attempts SET series_path = ?3, series_bytes = ?4, series_remove_at_ms = ?5
+                  WHERE job = ?1 AND attempt = ?2",
                 params![
                     i64_of(a.job),
                     a.attempt,
                     truncate_text(&e.path, MAX_PATH_BYTES).0,
-                    i64_of(e.bytes)
+                    i64_of(e.bytes),
+                    e.remove_after.as_ref().map(ms_of)
                 ],
             )?;
             fx.job(a.job);

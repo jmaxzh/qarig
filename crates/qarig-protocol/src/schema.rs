@@ -46,6 +46,7 @@ pub fn json_schemas() -> Vec<(&'static str, Schema)> {
         root::<api::AddNodeResponse>("add-node-response"),
         root::<api::NodeActionRequest>("node-action-request"),
         root::<api::NodeActionResponse>("node-action-response"),
+        root::<api::RemoveDirRequest>("remove-dir-request"),
         root::<api::ForgetNodeResponse>("forget-node-response"),
         root::<api::AgentView>("agent-view"),
         root::<api::UploadQuery>("upload-query"),

@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use qarig_protocol::config::NodeConfig;
 use qarig_protocol::domain::RuntimeId;
+use qarig_protocol::node::WorkDisk;
 use qarig_protocol::node::auth::AccountHmacKey;
 use qarig_protocol::usage::RateLimitSnapshot;
 use qarig_runtimes::{Redactor, RuntimeInfo, RuntimeRegistry};
@@ -17,6 +18,7 @@ use crate::node::ScreenLock;
 
 use crate::blob::BlobClient;
 use crate::bundle::BundleCache;
+use crate::hubline::HubLine;
 use crate::layout::WORKTREES_DIR_NAME;
 use crate::otlp;
 use crate::quota;
@@ -64,6 +66,8 @@ pub(crate) struct Context {
     pub heartbeat_due: Notify,
     /// What the node offers changed: `node_info` is sent again.
     pub info_due: Notify,
+    /// Asks the hub whether directories may go, and tells it which stay.
+    pub hub: HubLine,
     /// Asks whether the machine's screen is locked.
     pub screen_lock: ScreenLock,
     /// Where commands get their temporary directories.
@@ -102,6 +106,7 @@ impl Context {
             attempt_ended: Notify::new(),
             heartbeat_due: Notify::new(),
             info_due: Notify::new(),
+            hub: HubLine::default(),
             screen_lock: ScreenLock::default(),
             temp_dir: std::env::temp_dir(),
         }
@@ -157,6 +162,20 @@ impl Context {
     pub fn disk_low(&self, dir: &Path) -> bool {
         let min_free = self.config.node.min_free_disk_bytes;
         min_free > 0 && qarig_platform::free_disk_bytes(dir).is_ok_and(|free| free < min_free)
+    }
+
+    /// The disk jobs work on, unless it cannot be read (it may be away).
+    pub fn work_disk(&self) -> Option<WorkDisk> {
+        // The root is made when the first job needs it.
+        let mut dir = self.worktrees.root.as_path();
+        while !dir.exists() {
+            dir = dir.parent()?;
+        }
+        let free_bytes = qarig_platform::free_disk_bytes(dir).ok()?;
+        Some(WorkDisk {
+            free_bytes,
+            low: free_bytes < self.config.node.min_free_work_disk_bytes,
+        })
     }
 
     /// The redactor every event and archive is masked with.

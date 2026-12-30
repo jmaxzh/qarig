@@ -16,6 +16,7 @@
 # lost_after_s = 900                 # a node offline this long loses its running jobs
 # stop_grace_s = 30                  # how long a stopped agent may take to exit
 # keep_files_days = 30               # raw output, transcripts and telemetry of finished jobs (0: for good)
+# max_job_files_bytes = 21474836480  # files sent along or back; above it the least recently used go (0: no limit)
 
 # An agent definition. Dispatch it by name:
 #   qarig dispatch --agent coder --prompt "..."

@@ -325,7 +325,7 @@ async fn code_that_is_not_pushed_is_tested_and_tested_again() -> TestResult {
         (!dir.exists() && f.local_refs().ok()? == 0).then_some(())
     });
     if gone.await.is_err() {
-        let kept = qarig_node::kept_worktrees(&f.cluster.node_data_dir())?;
+        let kept = qarig_node::kept_directories(&f.cluster.node_data_dir())?;
         return Err(format!("the worktree stays: {kept:?}").into());
     }
     node.stop(Duration::from_secs(30))?;

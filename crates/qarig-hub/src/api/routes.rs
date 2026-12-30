@@ -12,9 +12,10 @@ use axum::response::{IntoResponse, Response};
 use qarig_protocol::Sha256Digest;
 use qarig_protocol::api::{
     AddNodeRequest, ContinueRequest, DispatchRequest, ErrorDetail, HEALTH_CHALLENGE_PARAM,
-    HubChallenge, JobList, ListJobsQuery, ListTasksQuery, NodeActionRequest, ReviewCheckRequest,
-    RunRequest, SendMessageRequest, StepList, StepsQuery, StopRequest, TaskList, UploadQuery,
-    UploadStatus, WaitMode, WaitRequest, WaitRequestError, WaitResponse, hub_proof,
+    HubChallenge, JobList, ListJobsQuery, ListTasksQuery, NodeActionRequest, RemoveDirRequest,
+    ReviewCheckRequest, RunRequest, SendMessageRequest, StepList, StepsQuery, StopRequest,
+    TaskList, UploadQuery, UploadStatus, WaitMode, WaitRequest, WaitRequestError, WaitResponse,
+    hub_proof,
 };
 use qarig_protocol::domain::JobState;
 use qarig_protocol::ids::JobId;
@@ -25,7 +26,7 @@ use super::{ApiFail, Caller};
 use crate::core::{Core, Fail, wait_shutdown};
 use crate::util::now_ms;
 use crate::util::{enum_str, i64_of};
-use crate::{blobs, files, jobs, nodes, reports, views};
+use crate::{blobs, files, jobs, nodes, removal, reports, views};
 
 type ApiResult<T> = Result<T, ApiFail>;
 
@@ -200,6 +201,18 @@ pub(crate) async fn resume_node(
 ) -> ApiResult<Response> {
     node_action(caller, &body)?;
     Ok(Json(nodes::set_draining(&core, &name, false)?).into_response())
+}
+
+/// `POST /api/v1/nodes/{name}/remove-dir`.
+pub(crate) async fn remove_node_dir(
+    State(core): State<Arc<Core>>,
+    caller: Option<Extension<Caller>>,
+    Path(name): Path<String>,
+    body: Bytes,
+) -> ApiResult<Response> {
+    token_only(caller, "manage nodes")?;
+    let request: RemoveDirRequest = parse_body(&body)?;
+    Ok(Json(removal::remove(&core, &name, &request.path)?).into_response())
 }
 
 /// `POST /api/v1/nodes/{name}/forget`.

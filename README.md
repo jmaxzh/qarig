@@ -356,6 +356,11 @@ one is put back with its database, and the command says why. If the command itse
 connection for example, run it again: it first puts the old version back. macOS may ask again for permissions such as screen recording,
 which it grants to one version of a program. `qarig up --install` upgrades the hub in the same way.
 
+**What jobs leave** on a machine goes a week after the last job that used it, once the hub confirms that no waiting job needs it. What has to stay
+(changes that are not committed, a repository, files that did not arrive) is listed with the reason by `qarig status --nodes`;
+`qarig node remove-dir mac-mini <directory>` removes what you no longer need, but never changes or repositories. With less than 5 GiB free on
+the disk of the worktree root a machine gets no new jobs.
+
 **Remove a node**: `qarig node uninstall` there (its data stays), `qarig node forget mac-mini` on the hub.
 
 ### Back up and restore

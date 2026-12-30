@@ -114,6 +114,10 @@ pub enum NodeCommand {
     Drain(DrainArgs),
     /// Let a draining node take new jobs again.
     Resume(NodeNameArgs),
+    /// Remove a directory jobs left on a node that stays there after its time, as `status --nodes`
+    /// lists it: also when the hub does not know its jobs or never got their files. One with changes
+    /// or a repository that could be lost stays, and so does one a job uses or waits for.
+    RemoveDir(RemoveDirArgs),
     /// Revoke a node's token and stop using it. Jobs still running on it end as `lost`
     /// (`node drain --wait` first lets them finish); its history stays, and the name can be
     /// added again.
@@ -177,6 +181,17 @@ pub struct NodeNameArgs {
     /// The node.
     #[arg(value_name = "NAME")]
     pub name: NodeName,
+}
+
+/// `node remove-dir`.
+#[derive(Debug, Args)]
+pub struct RemoveDirArgs {
+    /// The node.
+    #[arg(value_name = "NAME")]
+    pub name: NodeName,
+    /// The directory, as `status --nodes` shows it.
+    #[arg(value_name = "PATH")]
+    pub path: String,
 }
 
 /// `node run`.

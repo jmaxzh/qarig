@@ -250,6 +250,8 @@ pub(crate) struct Housekeeping {
     /// Where the current round of removing expired files is, and the time it judges by;
     /// `None` between rounds.
     removing: Option<(String, i64)>,
+    /// The time by which files over the limit are to be removed, while there are any.
+    trimming: Option<i64>,
     next_warnings: Option<Instant>,
     /// The warnings the board was told about.
     shown: Vec<(StorageWarningKind, Option<NodeName>)>,
@@ -263,6 +265,7 @@ impl Housekeeping {
             clock: AgeClock::new(interval),
             next_round: None,
             removing: None,
+            trimming: None,
             next_warnings: None,
             shown: Vec::new(),
         }
@@ -279,6 +282,7 @@ impl Housekeeping {
             self.next_round = Some(at + self.interval);
             if let Some(judged_at) = self.clock.reading(at, now) {
                 self.removing = Some((String::new(), judged_at));
+                self.trimming = Some(judged_at);
             }
             if !first && let Err(e) = ask_again(core, now) {
                 tracing::warn!(error = %e, "asking for missing files failed");
@@ -288,6 +292,12 @@ impl Housekeeping {
             match remove_expired(core, &after, judged_at) {
                 Ok(next) => self.removing = next.map(|after| (after, judged_at)),
                 Err(e) => tracing::warn!(error = %e, "removing expired files failed"),
+            }
+        } else if let Some(judged_at) = self.trimming.take() {
+            // After the expired ones, which count no more.
+            match remove_over_limit(core, judged_at) {
+                Ok(more) => self.trimming = more.then_some(judged_at),
+                Err(e) => tracing::warn!(error = %e, "removing files over the limit failed"),
             }
         }
         if self.next_warnings.is_none_or(|next| at >= next) {
@@ -386,22 +396,7 @@ fn remove_expired(core: &Core, after: &str, now: i64) -> Result<Option<String>, 
         drop(stmt);
         let mut removed = 0usize;
         for name in &expired {
-            let Ok(sha) = name.parse::<Sha256Digest>() else {
-                continue;
-            };
-            match std::fs::remove_file(blob_path(&core.data_dir, &sha)) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    tracing::warn!(error = %e, blob = %name, "an expired file cannot be removed yet");
-                    continue;
-                }
-            }
-            tx.execute(
-                "UPDATE blobs SET removed_at_ms = ?2 WHERE sha256 = ?1",
-                params![name, now],
-            )?;
-            removed += 1;
+            removed += usize::from(remove_one(core, tx, name, now)?);
         }
         if removed > 0 {
             tracing::info!(removed, "removed expired files");
@@ -411,6 +406,111 @@ fn remove_expired(core: &Core, after: &str, now: i64) -> Result<Option<String>, 
             .filter(|_| expired.len() == REMOVED_PER_BATCH)
             .cloned())
     })
+}
+
+/// Deletes a stored file and marks its row; `false` when it cannot be deleted yet.
+fn remove_one(core: &Core, tx: &Connection, name: &str, now: i64) -> Result<bool, Fail> {
+    let Ok(sha) = name.parse::<Sha256Digest>() else {
+        return Ok(false);
+    };
+    match std::fs::remove_file(blob_path(&core.data_dir, &sha)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            tracing::warn!(error = %e, blob = %name, "a stored file cannot be removed yet");
+            return Ok(false);
+        }
+    }
+    tx.execute(
+        "UPDATE blobs SET removed_at_ms = ?2 WHERE sha256 = ?1",
+        params![name, now],
+    )?;
+    Ok(true)
+}
+
+/// Files that came along with jobs or that commands sent back, and are no evidence.
+const JOB_FILES: &str = "b.removed_at_ms IS NULL
+        AND (b.from_client = 1 OR EXISTS (SELECT 1 FROM saved_files s WHERE s.sha256 = b.sha256))
+        AND NOT EXISTS (SELECT 1 FROM check_evidence e WHERE e.sha256 = b.sha256)";
+
+/// Removes the least recently used of the [`JOB_FILES`] while they are more than `[hub]
+/// max_job_files_bytes`: none a job that has not finished has to do with, and none that was sent, fetched or
+/// asked for within [`HOLD_MS`]. Returns whether there may be more to remove.
+fn remove_over_limit(core: &Core, now: i64) -> Result<bool, Fail> {
+    let limit = core.config.hub.max_job_files_bytes;
+    if limit == 0 {
+        return Ok(false);
+    }
+    core.write(|tx, _| {
+        let stored: i64 = tx.query_row(
+            &format!("SELECT coalesce(sum(b.size), 0) FROM blobs b WHERE {JOB_FILES}"),
+            [],
+            |r| r.get(0),
+        )?;
+        let mut over = u64_of(stored).saturating_sub(limit);
+        if over == 0 {
+            return Ok(false);
+        }
+        let mut stmt = tx.prepare(&format!(
+            "SELECT sha256, size FROM (
+                 SELECT b.sha256, b.size, max(
+                     coalesce(b.held_at_ms, b.created_at_ms), b.created_at_ms,
+                     coalesce((SELECT max(a.ended_at_ms) FROM artifacts f
+                                 JOIN attempts a ON a.job = f.job AND a.attempt = f.attempt
+                                WHERE f.sha256 = b.sha256), 0),
+                     coalesce((SELECT max(j.finished_at_ms) FROM job_files f JOIN jobs j ON j.id = f.job
+                                WHERE f.sha256 = b.sha256), 0)) AS used_at_ms
+                   FROM blobs b
+                  WHERE {JOB_FILES}
+                    AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = b.job AND j.state <> 'finished')
+                    AND NOT EXISTS (SELECT 1 FROM artifacts f JOIN jobs j ON j.id = f.job
+                                     WHERE f.sha256 = b.sha256 AND j.state <> 'finished')
+                    AND NOT EXISTS (SELECT 1 FROM job_files f JOIN jobs j ON j.id = f.job
+                                     WHERE f.sha256 = b.sha256 AND j.state <> 'finished'))
+              WHERE used_at_ms < ?1 ORDER BY used_at_ms, sha256 LIMIT ?2"
+        ))?;
+        let oldest: Vec<(String, i64)> = stmt
+            .query_map(
+                params![
+                    now - HOLD_MS,
+                    i64::try_from(REMOVED_PER_BATCH).unwrap_or(i64::MAX)
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?
+            .collect::<Result<_, _>>()?;
+        let full = oldest.len() == REMOVED_PER_BATCH;
+        let mut removed = 0usize;
+        for (name, size) in &oldest {
+            if over == 0 {
+                break;
+            }
+            if remove_one(core, tx, name, now)? {
+                over = over.saturating_sub(u64_of(*size));
+                removed += 1;
+            }
+        }
+        if removed > 0 {
+            tracing::info!(removed, "removed the least recently used files of jobs");
+        }
+        // Without progress the next round tries again.
+        Ok(full && over > 0 && removed > 0)
+    })
+}
+
+/// Notes that a file was fetched, which counts as use ([`remove_over_limit`]) and holds it for a day.
+fn note_fetched(core: &Core, sha: &Sha256Digest) {
+    let now = now_ms();
+    let noted = core.write(|tx, _| {
+        // A large file is fetched in parts.
+        tx.execute(
+            "UPDATE blobs SET held_at_ms = ?2 WHERE sha256 = ?1 AND coalesce(held_at_ms, 0) < ?2 - 60000",
+            params![sha.to_hex(), now],
+        )?;
+        Ok(())
+    });
+    if let Err(e) = noted {
+        tracing::warn!(error = %e, "cannot note that a file was fetched");
+    }
 }
 
 fn leaves_too_little(free: u64, pending: u64, incoming: u64) -> bool {
@@ -1036,7 +1136,7 @@ pub(crate) async fn serve(core: &Core, sha: Sha256Digest, headers: &HeaderMap) -
         error(
             StatusCode::GONE,
             BlobErrorCode::Expired,
-            "the file has expired: the hub removed it (`[hub] keep_files_days`)",
+            "the file has expired: the hub removed it (`[hub] keep_files_days`, `max_job_files_bytes`)",
             None,
         )
     };
@@ -1052,6 +1152,7 @@ pub(crate) async fn serve(core: &Core, sha: Sha256Digest, headers: &HeaderMap) -
             );
         }
     };
+    note_fetched(core, &sha);
     let range = headers
         .get(header::RANGE)
         .and_then(|v| v.to_str().ok())
@@ -1375,6 +1476,79 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// Over the limit the least recently used go, until the rest fits; what else a file is, and
+    /// who still needs it, keeps it.
+    #[test]
+    fn the_least_recently_used_files_of_jobs_make_room() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut core, _dir) = core()?;
+        let saved = |content: &str, job: i64| -> Result<Sha256Digest, Fail> {
+            let sha = stored(&core, content, job, &[job])?;
+            core.write(|tx, _| {
+                tx.execute(
+                    "INSERT INTO saved_files (job, attempt, position, asked, path, sha256, size)
+                     VALUES (?1, 1, (SELECT count(*) FROM saved_files), 0, 'x', ?2, 10)",
+                    params![job, sha.to_hex()],
+                )?;
+                Ok(())
+            })?;
+            Ok(sha)
+        };
+        // Ten bytes each; job 9 ended first.
+        let oldest = saved("saved nine", 9)?;
+        let older = saved("saved eigh", 8)?;
+        let running = saved("saved seve", 7)?;
+        let newer = saved("saved two!", 2)?;
+        let shown = saved("a picture!", 9)?;
+        let fetched = saved("fetched it", 9)?;
+        let raw = stored(&core, "raw output", 9, &[9])?;
+        let sent = stored(&core, "sent along", 6, &[])?;
+        core.write(|tx, _| {
+            tx.execute_batch(&format!(
+                "UPDATE jobs SET finished_at_ms = {NOW} - id * 10 * {DAY};
+                 UPDATE jobs SET state = 'queued', outcome = NULL, finished_at_ms = NULL WHERE id = 7;
+                 UPDATE blobs SET from_client = 1, node = NULL, job = NULL, attempt = NULL WHERE sha256 = '{sent}';
+                 INSERT INTO job_files (job, position, kind, name, executable, sha256, size)
+                 VALUES (6, 0, 'file', 'x', 0, '{sent}', 10);
+                 UPDATE blobs SET held_at_ms = {NOW} - 1000 WHERE sha256 = '{fetched}';
+                 INSERT INTO check_results (job, attempt, report, check_id, status, observation, node_at_ms, received_at_ms)
+                 VALUES (9, 1, 1, 'A1', 'passed', 'x', 1, 1);
+                 INSERT INTO check_evidence (job, attempt, report, position, name, description, sha256, size)
+                 VALUES (9, 1, 1, 0, 'a.png', 'x', '{shown}', 10);",
+                sent = sent.to_hex(),
+                fetched = fetched.to_hex(),
+                shown = shown.to_hex()
+            ))?;
+            Ok(())
+        })?;
+        let left = |core: &Core| {
+            [
+                &oldest, &older, &running, &newer, &shown, &fetched, &raw, &sent,
+            ]
+            .map(|sha| there(core, sha))
+        };
+        // Six of them count: neither evidence nor raw output does.
+        core.config.hub.max_job_files_bytes = 60;
+        assert!(!remove_over_limit(&core, NOW)?);
+        assert_eq!(left(&core), [true; 8]);
+        core.config.hub.max_job_files_bytes = 45;
+        assert!(!remove_over_limit(&core, NOW)?);
+        assert_eq!(
+            left(&core),
+            [false, false, true, true, true, true, true, true]
+        );
+        // However small the limit.
+        core.config.hub.max_job_files_bytes = 1;
+        remove_over_limit(&core, NOW)?;
+        assert_eq!(
+            left(&core),
+            [false, false, true, false, true, true, true, false]
+        );
+        core.config.hub.max_job_files_bytes = 0;
+        assert!(!remove_over_limit(&core, NOW + 100 * DAY)?);
+        assert!(there(&core, &fetched));
+        Ok(())
+    }
+
     /// One round finds the time; the next removes what both rounds find expired. A clock that
     /// jumps ahead in between makes nothing old.
     #[test]
@@ -1444,6 +1618,20 @@ pub(crate) mod tests {
         // Job 1 ended 10 days ago, job 2 already 20.
         assert_eq!(asked(&core, NOW)?, [1]);
         assert_eq!(asked(&core, NOW + 5 * DAY)?, Vec::<u64>::new());
+        // Evidence is asked for however long ago the job ended: nothing can make it again.
+        core.write(|tx, _| {
+            tx.execute_batch(
+                "INSERT INTO check_results (job, attempt, report, check_id, status, observation, node_at_ms, received_at_ms)
+                 VALUES (8, 1, 1, 'A1', 'passed', 'x', 1, 1);
+                 INSERT INTO check_evidence (job, attempt, report, position, name, description, sha256, size)
+                 VALUES (8, 1, 1, 0, 'a.png', 'x', printf('%064d', 8), 10);",
+            )?;
+            Ok(())
+        })?;
+        assert_eq!(asked(&core, NOW + 500 * DAY)?, [8]);
+        core.write(|tx, _| {
+            Ok(tx.execute_batch("DELETE FROM check_evidence; DELETE FROM check_results")?)
+        })?;
 
         let kinds = |core: &Core| -> Result<Vec<StorageWarningKind>, Fail> {
             let warnings = core.read(|conn| storage_warnings(core, conn))?;

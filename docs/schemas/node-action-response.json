@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "NodeActionResponse",
-  "description": "The answer to `drain` and `resume`. A caller that waits for the node's jobs polls the node\nuntil `node.running` is 0.",
+  "description": "The answer to `drain`, `resume` and `remove-dir`. A caller that waits for the node's jobs polls the node\nuntil `node.running` is 0.",
   "type": "object",
   "properties": {
     "changed": {
@@ -45,6 +45,51 @@
       "type": "integer",
       "format": "uint64",
       "minimum": 0
+    },
+    "KeptDirectory": {
+      "description": "A directory that is old enough to go, but stays.",
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "description": "The bytes in it, if they were measured.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "job": {
+          "description": "The job it was made for.",
+          "$ref": "#/$defs/JobId"
+        },
+        "path": {
+          "description": "The directory on the node.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why it stays.",
+          "type": "string"
+        },
+        "refused": {
+          "description": "Why it was not, the last time a person asked for it.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "removing": {
+          "description": "Whether it is being removed because a person asked for it.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "path",
+        "job",
+        "reason"
+      ]
     },
     "Label": {
       "description": "A scheduling label: `[a-z0-9][a-z0-9._-]{0,63}`.",
@@ -208,6 +253,18 @@
           "items": {
             "$ref": "#/$defs/RuntimeView"
           }
+        },
+        "storage": {
+          "description": "What jobs left on its disk; `null` when it has not said (offline, or a node before protocol\n1.11).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StorageView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "tunnel": {
           "description": "The SSH tunnel the hub keeps to it (`[nodes.<name>] ssh`); `null` when none is\nconfigured.",
@@ -586,6 +643,55 @@
         "runtime",
         "installed",
         "models"
+      ]
+    },
+    "StorageView": {
+      "description": "What jobs left on a node's disk (`NodeView.storage`).",
+      "type": "object",
+      "properties": {
+        "freeBytes": {
+          "description": "The free bytes of its disk.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "kept": {
+          "description": "Those that are old enough to go, but stay. `POST /api/v1/nodes/{name}/remove-dir` removes one.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KeptDirectory"
+          }
+        },
+        "low": {
+          "description": "Whether that is too little for new jobs: the node gets none until there is room.",
+          "type": "boolean"
+        },
+        "more": {
+          "description": "How many more there are.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "root": {
+          "description": "Where worktrees and the directories of series are.",
+          "type": "string"
+        },
+        "usedBytes": {
+          "description": "The bytes in the directories jobs left, as far as they were measured.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "root",
+        "low",
+        "usedBytes",
+        "kept",
+        "more"
       ]
     },
     "Timestamp": {

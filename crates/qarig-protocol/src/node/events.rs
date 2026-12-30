@@ -888,6 +888,10 @@ pub struct SeriesDirectoryEvent {
     pub path: String,
     /// The bytes in it and in the series' temporary directory; 0 when nothing is left.
     pub bytes: u64,
+    /// When the node removes it at the earliest, by its clock (protocol 1.11), if no other job goes on
+    /// from it. `None`: it stays for good, or the node does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remove_after: Option<Timestamp>,
 }
 
 /// The agent reported the result of a check. A check may be reported again: the latest

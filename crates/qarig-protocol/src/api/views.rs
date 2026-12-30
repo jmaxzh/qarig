@@ -11,7 +11,7 @@ use crate::domain::{
     Requirements, RuntimeId, Verdict, VerdictMode,
 };
 use crate::ids::{AgentName, AttemptNo, JobId, Label, NodeName, ResourceName, TaskId};
-use crate::node::{PauseReason, RejectReason, ResourceState};
+use crate::node::{KeptDirectory, PauseReason, RejectReason, ResourceState};
 use crate::steps::StepPayload;
 use crate::usage::{RateLimitSnapshot, TokenCounts};
 use crate::{Sha256Digest, Timestamp};
@@ -165,6 +165,10 @@ pub struct SeriesView {
     pub path: String,
     /// The bytes in it after the last job that ended.
     pub bytes: u64,
+    /// When the node removes it at the earliest (its clock), if no other job goes on from it; `null` when it
+    /// stays for good or the node does not say. `NodeView.storage` lists what stays longer.
+    #[serde(default)]
+    pub remove_after: Option<Timestamp>,
 }
 
 /// The setup of a job (`JobView.setup`). What its steps printed is in its own job.
@@ -293,6 +297,9 @@ pub enum WaitReason {
     Setup,
     /// Another job works in the directory it goes on in: `heldBy`.
     Series,
+    /// The disk jobs work on is nearly full on every eligible node. The job starts by itself once
+    /// there is room.
+    DiskLow,
     /// A reason this version does not know. Read only; the hub never produces it.
     #[serde(other)]
     Other,
@@ -301,7 +308,7 @@ pub enum WaitReason {
 impl WaitReason {
     /// Whether it lasts until a person does something at the machine.
     pub fn needs_person(self) -> bool {
-        matches!(self, Self::ScreenLocked | Self::LoggedOut)
+        matches!(self, Self::ScreenLocked | Self::LoggedOut | Self::DiskLow)
     }
 }
 
@@ -421,8 +428,30 @@ pub struct NodeView {
     /// What `rateLimits` mean for new work, per runtime. A runtime without an entry has no
     /// known quota, like one that is `unknown`.
     pub quota: Vec<QuotaView>,
+    /// What jobs left on its disk; `null` when it has not said (offline, or a node before protocol
+    /// 1.11).
+    #[serde(default)]
+    pub storage: Option<StorageView>,
     /// When it was last heard from (hub clock).
     pub last_seen_at: Option<Timestamp>,
+}
+
+/// What jobs left on a node's disk (`NodeView.storage`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageView {
+    /// Where worktrees and the directories of series are.
+    pub root: String,
+    /// The free bytes of its disk.
+    pub free_bytes: Option<u64>,
+    /// Whether that is too little for new jobs: the node gets none until there is room.
+    pub low: bool,
+    /// The bytes in the directories jobs left, as far as they were measured.
+    pub used_bytes: u64,
+    /// Those that are old enough to go, but stay. `POST /api/v1/nodes/{name}/remove-dir` removes one.
+    pub kept: Vec<KeptDirectory>,
+    /// How many more there are.
+    pub more: u32,
 }
 
 /// The SSH tunnel to a node.

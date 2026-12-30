@@ -24,6 +24,7 @@ mod error;
 mod executor;
 mod files;
 mod fprint;
+mod hubline;
 mod info;
 pub mod inspect;
 pub mod layout;
@@ -41,7 +42,7 @@ mod testgit;
 mod worktree;
 mod writer;
 
-pub use cleanup::{KeptWorktree, kept_worktrees};
+pub use cleanup::kept::kept_directories;
 pub use error::NodeError;
 pub use node::{Node, NodeHandle, NodeOptions, ScreenLock};
 pub use repos::check_git;

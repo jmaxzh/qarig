@@ -90,6 +90,17 @@ impl Executor {
                 "the data directory's disk is below its free-space watermark",
             ));
         }
+        if let Some(disk) = self.ctx.work_disk().filter(|disk| disk.low) {
+            return Some(Rejection::new(
+                RejectReason::DiskFull,
+                format!(
+                    "the disk of `{}` has {} MiB free, too little for new jobs (`[node] \
+                     min_free_work_disk_bytes`)",
+                    self.ctx.worktrees.root.display(),
+                    disk.free_bytes >> 20
+                ),
+            ));
+        }
         None
     }
 

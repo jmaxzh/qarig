@@ -4,6 +4,7 @@ use ts_rs::TS;
 
 use super::commands::JobKey;
 use super::handshake::RuntimeInfo;
+use super::storage::WorkDisk;
 use crate::Timestamp;
 use crate::ids::{AttemptNo, BootId, JobId, LeaseEpoch, ResourceName, SessionId};
 use crate::usage::RateLimitSnapshot;
@@ -24,6 +25,9 @@ pub struct Heartbeat {
     pub resources: Vec<ResourceStatus>,
     /// Free bytes on the disk holding the node's data directory.
     pub free_disk_bytes: Option<u64>,
+    /// The disk of `[node] worktree_root`, where jobs work (protocol 1.11).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_disk: Option<WorkDisk>,
     /// Agent account quotas seen on the node.
     pub rate_limits: Vec<RateLimitSnapshot>,
     /// The outbox backlog.

@@ -28,6 +28,7 @@ mod commands;
 mod events;
 mod handshake;
 mod heartbeat;
+mod storage;
 
 use std::fmt;
 
@@ -56,6 +57,10 @@ pub use heartbeat::{
     AttemptPhase, Heartbeat, OutboxStats, ProbeResult, ProcessIdentity, ResourceState,
     ResourceStatus, RunningAttempt,
 };
+pub use storage::{
+    AskRemoval, KeptDirectory, RemovalAnswer, RemovalVerdict, RemoveDirectory, StorageReport,
+    UsedBy, WorkDisk,
+};
 
 /// The WebSocket path on the node port.
 pub const NODE_WS_PATH: &str = "/v1/node";
@@ -65,7 +70,7 @@ pub const NODE_WS_PATH: &str = "/v1/node";
 pub const DEFAULT_NODE_PORT: u16 = 7601;
 
 /// The protocol version this crate implements.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(1, 10);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(1, 11);
 
 /// Byte and count limits of the node protocol (`docs/protocol.md` §10).
 pub mod limits {
@@ -131,6 +136,12 @@ pub mod limits {
     pub const MAX_SAVED_BYTES_PER_ATTEMPT: u64 = 16 * 1024 * 1024 * 1024;
     /// The longest path in `saved_files`.
     pub const MAX_SAVED_PATH_BYTES: usize = 512;
+    /// The most directories in `storage.kept`.
+    pub const MAX_KEPT_DIRECTORIES: usize = 100;
+    /// The longest `reason` and `refused` there.
+    pub const MAX_KEPT_REASON_BYTES: usize = 1024;
+    /// The most attempts in one `ask_removal`.
+    pub const MAX_ASKED_ATTEMPTS: usize = 2000;
     /// How long either side waits for the next handshake frame, in seconds.
     pub const HANDSHAKE_TIMEOUT_S: u64 = 10;
     /// The most connections the hub keeps open before they authenticated; further ones
@@ -213,6 +224,11 @@ pub enum NodeFrame {
     EventBatch(EventBatch),
     /// The answer to a `probe` command. Latest-only, never queued.
     ProbeResult(ProbeResult),
+    /// Whether a directory jobs used may be removed (protocol 1.11). Answered with
+    /// `removal_answer`.
+    AskRemoval(AskRemoval),
+    /// What jobs left on the node (protocol 1.11). Latest-only, never queued.
+    Storage(StorageReport),
 }
 
 /// A frame from hub to node.
@@ -245,6 +261,10 @@ pub enum HubFrame {
     Probe(Probe),
     /// Changed settings for this node.
     Config(NodeSettings),
+    /// The answer to `ask_removal` (protocol 1.11).
+    RemovalAnswer(RemovalAnswer),
+    /// Remove a directory that stays (protocol 1.11).
+    RemoveDirectory(RemoveDirectory),
 }
 
 /// Errors when encoding or decoding a frame.

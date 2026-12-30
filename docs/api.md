@@ -102,6 +102,7 @@ in the data directory and start the hub again; `qarig up` creates a new token.
 | `POST` | `/api/v1/nodes` | `AddNodeRequest` (API token only) | `201 AddNodeResponse` | `invalid_request`, `conflict` (the name is in use), `forbidden` |
 | `POST` | `/api/v1/nodes/{name}/drain` | `NodeActionRequest` (API token only) | `NodeActionResponse` | `not_found`, `forbidden` |
 | `POST` | `/api/v1/nodes/{name}/resume` | `NodeActionRequest` (API token only) | `NodeActionResponse` | `not_found`, `forbidden` |
+| `POST` | `/api/v1/nodes/{name}/remove-dir` | `RemoveDirRequest` (API token only): a directory of `storage.kept` | `NodeActionResponse`, before it is gone: the entry disappears, or says `refused` | `not_found`, `invalid_request`, `forbidden` |
 | `POST` | `/api/v1/nodes/{name}/forget` | `NodeActionRequest` (API token only) | `ForgetNodeResponse` | `not_found`, `invalid_request`, `forbidden` |
 | `GET` | `/api/v1/jobs` | query `ListJobsQuery` (`task`, `state`, `limit` ≤ 500, `before`) | `JobList` (newest first, `nextBefore`) | `invalid_request` |
 | `POST` | `/api/v1/jobs` | `DispatchRequest` | `201 DispatchResponse`, or `200` when deduplicated | `invalid_request`, `unknown_agent`, `unsatisfiable_requirements`, `task_job_limit`, `job_limit`, `conflict`, `payload_too_large`, `forbidden` |
@@ -238,7 +239,7 @@ away from the job, and when no node is left the job finishes as `infra_error` wi
 `lastActivityAt` is the node time of the latest step. The hub decides quietness: `quietSince` (hub clock) is set when
 a running job has had no activity for `[hub] quiet_after_s`, counting only time while its node is online, and the hub
 sends a `job` event when it changes. `waitingFor` explains why a queued job waits (`resource`, `capacity`, `quota`,
-`node_offline`, `rejected`, `draining`, `screen_locked`, `logged_out`, `setup`, `series`: the job `heldBy` works in the directory this one goes on in); for `quota`, `resetsAt` says when the node's quota resets, if known.
+`node_offline`, `rejected`, `draining`, `screen_locked`, `logged_out`, `disk_low`, `setup`, `series`: the job `heldBy` works in the directory this one goes on in); for `quota`, `resetsAt` says when the node's quota resets, if known.
 
 `targetNode` is the node the dispatch named. `workingDirectory` is where the latest attempt runs on its node, once the
 agent started, and `commit` the commit the node checked out there for a `git_worktree` workspace.
@@ -335,7 +336,7 @@ server do all of this; another client uploads first and then names the digests.
 - **Uploads.** `GET /uploads/{sha256}` says how much the hub has: `{complete, received}`. `PUT /uploads/{sha256}?offset=N&size=S` appends a
   chunk; `offset` must be `received`, else `conflict` (ask again and go on from there). With the last chunk the hub checks the digest;
   bytes that do not match are discarded (`invalid_request`). `payload_too_large`: over 2 GiB, or the hub's disk is almost full. A file no job was
-  dispatched with is removed after a day, the others `[hub] keep_files_days` after the last job that needed them.
+  dispatched with is removed after a day, the others `[hub] keep_files_days` after the last job that needed them, or earlier over `max_job_files_bytes`.
 - **`files`**: at most 32 of `{name, sha256, size, directory, executable}`. A directory is a POSIX `ustar` archive under the rules for skills
   ([protocol §9](protocol.md#9-blob-endpoint)). The agent finds them in `QARIG_FILES`, a directory
   next to its worktree, and its prompt says so. A node before protocol 1.10 takes them only into a worktree.
@@ -363,8 +364,8 @@ program without an agent ([ADR 0033](adr/0033-commands-without-an-agent.md), [AD
 - `JobView.saved` and `JobReport.saved`: per file `asked`, `path` (where it goes, with `/`), `sha256`, `size`, `received` and `state`: `pending`, `available`
   (`GET /files/{sha256}`), `gone` or `failed` with the `problem`. The command may have ended before they are all there, and what became of them does
   not change its outcome. `path` was written by the machine: check it before you create a file from it.
-- `JobView.series` and `JobReport.series`: `{first, path, bytes}`, what the job and those it belongs with have left on the node; `null` when nothing is known to
-  be left.
+- `JobView.series` and `JobReport.series`: `{first, path, bytes, removeAfter}`, what the job and those it belongs with have left on the node, and when it goes at the
+  earliest; `null` when nothing is known to be left. `NodeView.storage` lists what stays longer, with the reason.
 
 ## 4. Errors
 
@@ -532,6 +533,7 @@ parsed too: `invalid_request`, exit 2; `--help` and `--version` still print text
 | `qarig continue <job> --prompt <text> [--ref R \| --local[=DIR]] [--file PATH] [--setup FILE \| --setup-of JOB] [--only unfinished] [--effort E] [--fresh [--agent A] [--model M]]` | `continue_job` | `POST /api/v1/jobs/{job}/continue` |
 | `qarig cancel <job>` | `cancel_job` | `POST /api/v1/jobs/{job}/cancel` |
 | `qarig node add <name> --token-file <file>` | (none: managing nodes is for the owner) | `POST /api/v1/nodes` |
+| `qarig node remove-dir <name> <directory>` | (none) | `POST /api/v1/nodes/{name}/remove-dir`, then `GET /api/v1/nodes` until it is decided |
 | `qarig node drain <name> [--wait]`, `node resume <name>`, `node forget <name>` | (none) | `POST /api/v1/nodes/{name}/drain`, `/resume`, `/forget` |
 | `qarig board` | (none: a login link is for a person) | `POST /api/v1/board/login-links` |
 

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RemoveDirRequest",
+  "description": "`POST /api/v1/nodes/{name}/remove-dir` (API token only): remove a directory of\n`NodeView.storage.kept`. The answer comes before it is gone: `removing` in the node's view\nturns false, with `refused`, or the entry disappears.",
+  "type": "object",
+  "properties": {
+    "path": {
+      "description": "Its path, as listed.",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "path"
+  ]
+}

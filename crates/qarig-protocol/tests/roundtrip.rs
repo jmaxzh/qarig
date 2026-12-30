@@ -12,9 +12,9 @@ use qarig_protocol::api::{
     MissingRequirement, NodeActionRequest, NodeActionResponse, NodeView, QuestionView, QuotaState,
     QuotaView, Rejection, RequirementKind, ResourceView, RuntimeView, SavedState, SavedView,
     SendMessageRequest, SeriesView, SetupRequest, SetupView, StepKindList, StepList, StepView,
-    StepsQuery, StopInfo, StopRequest, StorageWarning, StorageWarningKind, TaskCounts, TaskList,
-    TaskView, TunnelState, TunnelView, WaitMode, WaitReason, WaitRequest, WaitResponse, WaitingFor,
-    mcp,
+    StepsQuery, StopInfo, StopRequest, StorageView, StorageWarning, StorageWarningKind, TaskCounts,
+    TaskList, TaskView, TunnelState, TunnelView, WaitMode, WaitReason, WaitRequest, WaitResponse,
+    WaitingFor, mcp,
 };
 use qarig_protocol::config::McpCommandRule;
 use qarig_protocol::domain::{
@@ -36,18 +36,20 @@ use qarig_protocol::node::blob::{
     BlobError, BlobErrorCode, BlobRef, BlobState, BlobStatus, BlobUploadQuery,
 };
 use qarig_protocol::node::{
-    Ack, ActiveMcpServer, ArtifactEvent, ArtifactKind, AttemptPhase, Authenticate, Challenge,
-    CheckEvidence, CheckResultEvent, CodeBundle, Collect, CollectItem, ContinueFrom, DroppedEvent,
-    EventBatch, EventClass, EventEnvelope, ExitInfo, Heartbeat, Hello, HubFrame, JobAccepted,
-    JobFinished, JobKey, JobMessage, JobRejected, JobStarted, KnownEvent, MessageResultEvent,
-    NodeEvent, NodeFrame, NodeInfo, NodeSettings, NoticeEvent, NoticeLevel, OsInfo, OtelEvent,
-    OtelRecord, OtelSignal, OutboxStats, PROTOCOL_VERSION, PauseReason, Probe, ProbeResult,
-    ProcessEnd, ProcessIdentity, ProtocolVersion, QuestionAnsweredEvent, QuestionEvent,
-    RateLimitEvent, RejectCode, RejectHandling, RejectReason, Rejected, RepoInfo, ResourceInfo,
+    Ack, ActiveMcpServer, ArtifactEvent, ArtifactKind, AskRemoval, AttemptPhase, Authenticate,
+    Challenge, CheckEvidence, CheckResultEvent, CodeBundle, Collect, CollectItem, ContinueFrom,
+    DroppedEvent, EventBatch, EventClass, EventEnvelope, ExitInfo, Heartbeat, Hello, HubFrame,
+    JobAccepted, JobFinished, JobKey, JobMessage, JobRejected, JobStarted, KeptDirectory,
+    KnownEvent, MessageResultEvent, NodeEvent, NodeFrame, NodeInfo, NodeSettings, NoticeEvent,
+    NoticeLevel, OsInfo, OtelEvent, OtelRecord, OtelSignal, OutboxStats, PROTOCOL_VERSION,
+    PauseReason, Probe, ProbeResult, ProcessEnd, ProcessIdentity, ProtocolVersion,
+    QuestionAnsweredEvent, QuestionEvent, RateLimitEvent, RejectCode, RejectHandling, RejectReason,
+    Rejected, RemovalAnswer, RemovalVerdict, RemoveDirectory, RepoInfo, ResourceInfo,
     ResourceState, ResourceStatus, RunningAttempt, RuntimeCapabilities, RuntimeInfo, SavedFile,
     SavedFilesEvent, SeriesDirectoryEvent, SessionInfoEvent, Software, StartJob, StepEvent,
-    StopJob, StopReason, StreamPosition, TurnEndedEvent, TurnStatus, UsageEvent, UsageSummaryEvent,
-    UsageTotalsEvent, Welcome, decode_frame, encode_frame, limits,
+    StopJob, StopReason, StorageReport, StreamPosition, TurnEndedEvent, TurnStatus, UsageEvent,
+    UsageSummaryEvent, UsageTotalsEvent, UsedBy, Welcome, WorkDisk, decode_frame, encode_frame,
+    limits,
 };
 use qarig_protocol::steps::{
     FileChangeKind, PlanEntry, PlanEntryStatus, RawSpan, Step, StepKind, StepPayload, ToolKind,
@@ -495,6 +497,7 @@ fn every_known_event() -> Vec<KnownEvent> {
             lease_epoch,
             path: "C:/worktrees/j-1040-6".into(),
             bytes: 4096,
+            remove_after: Some(ts("2026-12-29T15:00:00Z")),
         }),
         KnownEvent::Notice(NoticeEvent {
             level: NoticeLevel::Warning,
@@ -640,6 +643,10 @@ fn node_frames_round_trip() {
             running: vec![running_attempt()],
             resources: vec![resource_status()],
             free_disk_bytes: Some(50_000_000_000),
+            work_disk: Some(WorkDisk {
+                free_bytes: 4_000_000_000,
+                low: true,
+            }),
             rate_limits: vec![rate_limit()],
             outbox: OutboxStats {
                 pending_events: 3,
@@ -673,6 +680,21 @@ fn node_frames_round_trip() {
             resources: vec![resource_status()],
             runtimes: vec![runtime_info()],
         }),
+        NodeFrame::AskRemoval(AskRemoval {
+            question: 5,
+            attempts: vec![UsedBy {
+                job: JobId::new(1042),
+                attempt: AttemptNo::FIRST,
+                lease_epoch: LeaseEpoch::new(3),
+                job_key: Some(JobKey::random()),
+            }],
+        }),
+        NodeFrame::Storage(StorageReport {
+            root: "C:/worktrees".into(),
+            used_bytes: 8_000_000_000,
+            kept: vec![kept_directory()],
+            more: 2,
+        }),
     ];
     let tags = [
         "hello",
@@ -681,7 +703,10 @@ fn node_frames_round_trip() {
         "node_info",
         "event_batch",
         "probe_result",
+        "ask_removal",
+        "storage",
     ];
+    assert_eq!(frames.len(), tags.len());
     for (frame, tag) in frames.iter().zip(tags) {
         let value = round_trip(frame);
         assert_eq!(value["type"], tag);
@@ -808,6 +833,15 @@ fn hub_frames_round_trip() {
             paused_reason: None,
             heartbeat_interval_s: 10,
         }),
+        HubFrame::RemovalAnswer(RemovalAnswer {
+            question: 5,
+            verdict: RemovalVerdict::Needed,
+            job: Some(JobId::new(1042)),
+            directories: vec!["C:/work/app".into()],
+        }),
+        HubFrame::RemoveDirectory(RemoveDirectory {
+            path: "C:/worktrees/j-1040-6".into(),
+        }),
     ];
     let tags = [
         "challenge",
@@ -820,11 +854,22 @@ fn hub_frames_round_trip() {
         "collect",
         "probe",
         "config",
+        "removal_answer",
+        "remove_directory",
     ];
+    assert_eq!(frames.len(), tags.len());
     for (frame, tag) in frames.iter().zip(tags) {
         let value = round_trip(frame);
         assert_eq!(value["type"], tag);
     }
+}
+
+/// What a later hub says of a directory is no leave to remove it.
+#[test]
+fn an_unknown_verdict_is_not_free() {
+    let answer: RemovalAnswer = serde_json::from_value(json!({ "question": 1, "verdict": "soon" }))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(answer.verdict, RemovalVerdict::Other);
 }
 
 #[test]
@@ -1028,11 +1073,11 @@ fn mcp_command_entries_match_commands_and_argument_prefixes() {
 
 #[test]
 fn version_gating() {
-    assert_eq!(PROTOCOL_VERSION, ProtocolVersion::new(1, 10));
+    assert_eq!(PROTOCOL_VERSION, ProtocolVersion::new(1, 11));
     for kind in ["saved_files", "series_directory"] {
         assert_eq!(
             KnownEvent::version_of(kind),
-            Some(PROTOCOL_VERSION),
+            Some(ProtocolVersion::new(1, 10)),
             "{kind}"
         );
     }
@@ -1366,6 +1411,7 @@ fn job_view() -> JobView {
             first: JobId::new(1040),
             path: "C:/worktrees/j-1040-6".into(),
             bytes: 4096,
+            remove_after: Some(ts("2026-12-29T15:00:00Z")),
         }),
         state: JobState::Finished,
         outcome: Some(Outcome::Completed),
@@ -1483,6 +1529,17 @@ fn task_view() -> TaskView {
     }
 }
 
+fn kept_directory() -> KeptDirectory {
+    KeptDirectory {
+        path: r"C:\wt\j-7-3".into(),
+        job: JobId::new(7),
+        reason: "another repository or worktree lies in it: `out\\7\\x`".into(),
+        bytes: Some(1_000_000),
+        removing: false,
+        refused: Some("a job uses it".into()),
+    }
+}
+
 fn node_view() -> NodeView {
     NodeView {
         name: NodeName::new("win-laptop"),
@@ -1524,6 +1581,14 @@ fn node_view() -> NodeView {
             state: QuotaState::CreditsOnly,
             resets_at: Some(ts("2026-12-22T21:40:00Z")),
         }],
+        storage: Some(StorageView {
+            root: r"C:\wt".into(),
+            free_bytes: Some(50_000_000_000),
+            low: false,
+            used_bytes: 8_000_000_000,
+            kept: vec![kept_directory()],
+            more: 0,
+        }),
         last_seen_at: Some(ts("2026-12-22T15:12:40Z")),
     }
 }

@@ -532,6 +532,11 @@ impl Executor {
             .is_some_and(Attempt::is_active)
     }
 
+    /// Whether any attempt is being prepared or runs.
+    pub fn is_busy(&self) -> bool {
+        self.attempts().values().any(Attempt::is_active)
+    }
+
     /// Whether an attempt that is being prepared or runs works in `dir`, below it or above
     /// it.
     pub fn uses(&self, dir: &std::path::Path) -> bool {

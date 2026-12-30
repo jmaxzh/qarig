@@ -21,7 +21,9 @@ use qarig_protocol::config::HubConfig;
 use qarig_protocol::domain::RuntimeId;
 use qarig_protocol::ids::{JobId, ResourceName};
 use qarig_protocol::node::auth::{AccountHmacKey, BlobToken};
-use qarig_protocol::node::{HubFrame, ProtocolVersion, Rejected, ResourceState, ResourceStatus};
+use qarig_protocol::node::{
+    HubFrame, ProtocolVersion, Rejected, ResourceState, ResourceStatus, StorageReport, WorkDisk,
+};
 use qarig_protocol::usage::RateLimitSnapshot;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use tokio::sync::{Notify, broadcast, mpsc, watch};
@@ -232,6 +234,10 @@ pub(crate) struct NodeLive {
     pub draining: bool,
     /// How far the node's clock is ahead of the hub's, from the latest heartbeat.
     pub clock_skew_ms: i64,
+    /// The disk its jobs work on, from the latest heartbeat.
+    pub work_disk: Option<WorkDisk>,
+    /// What jobs left there, as it said last on this connection.
+    pub storage: Option<StorageReport>,
 }
 
 impl NodeLive {

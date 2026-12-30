@@ -127,6 +127,9 @@ pub struct NodeSection {
     /// The free space the data directory's disk must keep. Below it, the node rejects new
     /// attempts with `disk_full` and reduces its backlog as above.
     pub min_free_disk_bytes: u64,
+    /// The free space the disk of `worktree_root` needs for new jobs. Below it the node gets none;
+    /// those that run go on. `0`: any is enough.
+    pub min_free_work_disk_bytes: u64,
     /// Whether the node receives its agents' OpenTelemetry: on `127.0.0.1`, with one
     /// random endpoint per attempt that the runtime points the agent at (Codex: its OTLP
     /// exporters; Claude Code: its OpenTelemetry variables). `false`: no endpoint; Codex's
@@ -135,12 +138,17 @@ pub struct NodeSection {
     pub telemetry: bool,
     /// How many days a job directory is kept after its job ended, once its files are
     /// uploaded. One with files the hub never took is kept for 14 days, or this long if
-    /// that is longer. `0` keeps them for good.
+    /// that is longer; one with evidence or files to send back that it never took stays until
+    /// a person removes it (`qarig node remove-dir`). `0` keeps them for good.
     pub keep_job_dirs_days: u32,
     /// How many days a worktree qarig created is kept after the last job that used it
     /// ended. One with uncommitted or untracked files, or with a commit no branch or remote
     /// has, is kept however old it is. `0` keeps them all.
     pub keep_worktrees_days: u32,
+    /// How many days the directory of a series of jobs (what came along, what they made, their
+    /// temporary files) is kept after its last job ended. One with a repository in it is kept however old it is.
+    /// `0` keeps them all.
+    pub keep_series_days: u32,
 }
 
 impl Default for NodeSection {
@@ -158,9 +166,11 @@ impl Default for NodeSection {
             labels: Vec::new(),
             max_outbox_bytes: 256 * 1024 * 1024,
             min_free_disk_bytes: 1024 * 1024 * 1024,
+            min_free_work_disk_bytes: 5 * 1024 * 1024 * 1024,
             telemetry: true,
             keep_job_dirs_days: 7,
             keep_worktrees_days: 7,
+            keep_series_days: 7,
         }
     }
 }

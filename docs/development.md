@@ -229,17 +229,21 @@ Configuration of M2 ([ADR 0025](adr/0025-m2-multiple-machines.md)).
 | `node.toml` | `[repos.<name>] path` | none | a git repository's checkout on this machine (absolute). Jobs name the repository, so it has the same name on every node. Names are `[a-z0-9][a-z0-9._-]{0,63}` |
 | `node.toml` | `[node] worktree_root` | `worktrees/` in the node's data directory | where jobs get their worktrees (absolute). Choose a short path on Windows |
 | `node.toml` | `[policy] allow_user_plugins` | `false` | whether agents with `user_plugins` may run: with every plugin and MCP server of the machine's own Codex configuration, whatever `mcp_commands` and `mcp_urls` say |
-| `node.toml` | `[node] keep_job_dirs_days` | `7` | days a job directory is kept after its job ended, once its files are uploaded; for 14 days, or this long if that is longer, when the hub never took them. `0`: for good |
+| `node.toml` | `[node] keep_job_dirs_days` | `7` | days a job directory is kept after its job ended, once its files are uploaded; for 14 days, or this long if that is longer, when the hub never took them; without end when evidence or files to send back are among them. `0`: for good |
 | `node.toml` | `[node] keep_worktrees_days` | `7` | days a worktree is kept after the last job that used it ended; one with something to keep stays. `0`: for good |
+| `node.toml` | `[node] keep_series_days` | `7` | days the directory of a series is kept after its last job ended; one with a repository in it stays. `0`: for good |
+| `node.toml` | `[node] min_free_work_disk_bytes` | 5 GiB | with less on the disk of `worktree_root` the node gets no new jobs. `0`: any is enough |
 | `qarig.toml` | `[agents.<name>] user_plugins` | `false` | run the agent with the node's own Codex plugins; a configuration error unless `runtime = "codex"` and `permissions = "full-access"` |
 | `qarig.toml` | `[nodes.<name>] ssh` | none | the SSH destination the hub keeps a tunnel to: one word that does not start with `-` |
 | `qarig.toml` | `[hub] keep_files_days` | `30` | days the hub keeps the files nodes uploaded for a job after it finished. `0`: for good |
 | `qarig.toml` | `[hub] keep_evidence_days` | `365` | the same for evidence; never shorter than `keep_files_days`. `0`: for good |
+| `qarig.toml` | `[hub] max_job_files_bytes` | 20 GiB | files that went along with jobs or that commands sent back; above it the least recently used go. `0`: no limit |
 
 A repository's checkout and the worktree root count as `workspace_roots` without being listed there. The files and
 worktrees of a job that is still using them are never removed. The rules for removing are in
-[architecture §9.7](architecture.md#97-scope-and-privacy); in the code they are `cleanup::examine` (worktrees) and
-`cleanup::clean_job_dir` in `qarig-node`, and `blobs::remove_expired` in the hub.
+[architecture §9.7](architecture.md#97-scope-and-privacy); in the code they are `cleanup::examine` (worktrees),
+`cleanup::series_dirs`, `cleanup::clean_job_dir` and `cleanup::asking` (what the hub is asked) in `qarig-node`, and `removal::answer`, `blobs::remove_expired`
+and `blobs::remove_over_limit` in the hub.
 
 A worktree is created in `<worktree_root>/<repo>-<job>-<lease epoch>`. git must be 2.31 or later (`doctor` checks it; tested
 with 2.56) and needs a remote named `origin` and a login that works without a prompt (an ssh agent, a credential helper

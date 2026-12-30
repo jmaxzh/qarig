@@ -157,6 +157,7 @@ pub(crate) fn heartbeat(ctx: &Context, executor: &Executor) -> Heartbeat {
         running: executor.running(),
         resources: resource_states(ctx, executor),
         free_disk_bytes: qarig_platform::free_disk_bytes(&ctx.data_dir).ok(),
+        work_disk: ctx.work_disk(),
         rate_limits: ctx.rate_limits(),
         outbox: ctx.store.stats().unwrap_or_default(),
         draining: executor.is_closed(),

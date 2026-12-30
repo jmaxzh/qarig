@@ -515,7 +515,8 @@ digest. Plain text is hashed with known secret values masked. Credential files (
   are removed by age: the hub's copies of raw output, transcripts, telemetry and files commands sent back after `[hub] keep_files_days` (30), evidence after
   `[hub] keep_evidence_days` (365), job
   directories on the nodes after `[node] keep_job_dirs_days` (7) once the hub has their files, or after two weeks
-  without, with a notice on the job. Database rows stay until `qarig purge` (planned) deletes them by age or job.
+  without, with a notice on the job; one with evidence or files to send back that never arrived stays. Files that went along with jobs or that
+  commands sent back go earlier when they are more than `[hub] max_job_files_bytes` (20 GiB). Database rows stay until `qarig purge` (planned) deletes them by age or job.
 - **Worktrees** are removed `[node] keep_worktrees_days` (7) after the last job in them ended, and only when nothing in
   them would be lost:
   - no file is untracked, apart from those the `.gitignore` files in it ignore, such as build output, which go with it;
@@ -535,12 +536,17 @@ digest. Plain text is hashed with known secret values masked. Credential files (
   worktrees on a disk that is not there. Only directories recorded in `node.db` are touched. A file
   `.qarig-worktrees` marks the worktree root: without it the node takes the root's disk to be away, forgets nothing
   and creates nothing there.
-- **The directories of series** are not removed yet, apart from empty ones and those of jobs that never started.
+- **The directories of series** are removed `[node] keep_series_days` (7) after their last job ended, together with the temporary ones, when no
+  repository or other disk is in them.
+- **The hub's word** ([ADR 0037](adr/0037-removing-what-jobs-left.md)). Before a worktree, a series or a job directory goes for its age, the node asks the hub whether it
+  knows the jobs that used it and whether one that has not finished goes on from them. Without a clear yes it stays, and so does what holds files that were to be sent
+  back and did not arrive. `status --nodes` lists what stays and why; `node remove-dir` removes one a person names, though not against a job, changes or a repository.
+- **Room on the nodes.** With less than `[node] min_free_work_disk_bytes` (5 GiB) on the disk of the worktree root a node gets no new job; those that run go on.
 - **Ages.** The node looks when it starts and every hour, the hub every hour. Something is old only when two looks an hour
   apart both find it old, so a system clock that jumps ahead for a moment removes nothing. The first look after a start
   removes nothing for its age.
 - **Room on the hub.** The hub refuses files that would leave its disk less than 1 GiB or exceed 64 GiB per node or 16 GiB
-  per job, counting only what it still stores. It asks nodes for missing files again every hour for two weeks, while it
+  per job, counting only what it still stores. It asks nodes for missing files again every hour for two weeks, for evidence and files to send back without end, while it
   has room, and says on the board and in `doctor` when it has not.
 - Reported costs are client-side estimates; for subscription users the real cost is quota.
 
@@ -611,7 +617,7 @@ directory of other files is refused rather than having their permissions changed
 
 ## 12. Interfaces
 
-- **CLI**: `up [--install]`, `down`, `node add|install|uninstall|run|drain|resume|forget`, `dispatch`, `wait`, `stop`,
+- **CLI**: `up [--install]`, `down`, `node add|install|uninstall|run|drain|resume|remove-dir|forget`, `dispatch`, `wait`, `stop`,
   `cancel`, `status`, `logs`, `label`, `exp create|check`, `reprocess`, `purge`, `doctor`, `init`, `mcp`, `self-update`;
   the ones a later milestone adds (§15) say so and exit with an error. Every command has `--json` output (the API's
   types) and fixed exit codes (`docs/api.md` §8, which maps commands to MCP tools and routes).

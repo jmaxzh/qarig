@@ -404,7 +404,7 @@ pub async fn run_checks(
             ),
         });
     }
-    checks.extend(worktree_checks(&home.node_dir()));
+    checks.extend(kept_checks(&home.node_dir()));
 
     // The session of the node program, if it runs, since it starts the agents; otherwise of
     // this command, as the best guess where a program started from here would run.
@@ -664,22 +664,22 @@ async fn tunnel_checks(config: &HubConfig, client: &ApiClient) -> Vec<Check> {
         .collect()
 }
 
-/// One warning for every worktree the node on this machine keeps although it is old enough
-/// to be removed, with the reason.
-fn worktree_checks(node_dir: &Path) -> Vec<Check> {
-    match qarig_node::kept_worktrees(node_dir) {
+/// One warning for every directory jobs left that the node on this machine keeps although it is old
+/// enough to be removed, with the reason.
+fn kept_checks(node_dir: &Path) -> Vec<Check> {
+    match qarig_node::kept_directories(node_dir) {
         Ok(kept) => kept
             .iter()
-            .map(|worktree| {
+            .map(|dir| {
                 check(
-                    "worktree kept",
+                    "directory kept",
                     Status::Warn,
-                    format!("{}: {}", worktree.path.display(), worktree.reason),
+                    format!("{}: {}", dir.path, dir.reason),
                 )
             })
             .collect(),
         Err(e) => vec![check(
-            "worktree kept",
+            "directory kept",
             Status::Warn,
             format!("the node's database cannot be read: {e}"),
         )],
@@ -726,7 +726,8 @@ fn storage_text(warning: &StorageWarning) -> String {
     };
     format!(
         "{what}: it refuses files (raw output, transcripts, telemetry); jobs go on and the nodes \
-         keep the files for two weeks. Free space, or lower `[hub] keep_files_days`"
+         keep the files for two weeks, evidence until it arrives. Free space, or lower \
+         `[hub] keep_files_days`"
     )
 }
 
@@ -893,11 +894,11 @@ mod tests {
         assert!(node.contains("64.0 GiB of node `win-laptop`"), "{node}");
     }
 
-    /// The worktrees the node recorded a reason for, and no others.
+    /// The directories the node recorded a reason for, and no others.
     #[test]
-    fn kept_worktrees_are_listed_with_their_reason() {
+    fn kept_directories_are_listed_with_their_reason() {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-        assert!(worktree_checks(dir.path()).is_empty());
+        assert!(kept_checks(dir.path()).is_empty());
         let conn = qarig_node::db::open(&dir.path().join(qarig_node::db::DB_FILE_NAME))
             .unwrap_or_else(|e| panic!("{e}"));
         conn.execute_batch(
@@ -907,7 +908,7 @@ mod tests {
                     ('/wt/app-2-2', 'app', 2, 'c0ffee', 'ready', 1, 1, NULL);",
         )
         .unwrap_or_else(|e| panic!("{e}"));
-        let checks = worktree_checks(dir.path());
+        let checks = kept_checks(dir.path());
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].detail, "/wt/app-1-1: it is locked");
         assert_eq!(checks[0].status, Status::Warn);

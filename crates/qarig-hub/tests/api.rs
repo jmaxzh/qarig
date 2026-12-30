@@ -603,6 +603,7 @@ async fn stop_and_cancel() -> TestResult {
         running: vec![],
         resources: vec![],
         free_disk_bytes: None,
+        work_disk: None,
         rate_limits: vec![],
         outbox: Default::default(),
         draining: false,

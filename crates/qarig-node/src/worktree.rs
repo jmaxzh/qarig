@@ -61,7 +61,8 @@ fn claim_root(store: &Store, root: &Path) -> Result<(), Rejection> {
     }
     let recorded = store.with_conn(|conn| {
         conn.prepare(
-            "SELECT path FROM worktrees UNION ALL SELECT path FROM series WHERE emptied = 0",
+            "SELECT path FROM worktrees UNION ALL SELECT path FROM series
+              WHERE emptied = 0 AND removed_at_ms IS NULL",
         )?
         .query_map([], |row| row.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()

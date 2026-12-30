@@ -1,0 +1,192 @@
+//! What jobs left goes a week after the last of them, and only with the hub's word, through the
+//! real binary against a hub and a node in a process of its own.
+
+use std::path::{Path, PathBuf};
+use std::process::Output;
+use std::time::Duration;
+
+use qarig_testkit::{
+    NodeProcess, TestCluster, TestResult, eventually, hub_config, node_config, workspace_binary,
+};
+
+const PATIENCE: Duration = Duration::from_secs(60);
+const STOP: Duration = Duration::from_secs(30);
+
+fn qarig() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_qarig"))
+}
+
+struct Fixture {
+    cluster: TestCluster,
+    work: String,
+    root: PathBuf,
+}
+
+impl Fixture {
+    async fn start() -> TestResult<Self> {
+        let fake_codex = workspace_binary(&qarig(), "fake-codex")?;
+        let cluster = TestCluster::start_hub_only(&fake_codex, hub_config()?).await?;
+        cluster.write_client_config()?;
+        let base = qarig_platform::paths::resolve(&cluster.workspace())?;
+        let base = qarig_platform::paths::plain(&base);
+        let (work, root) = (base.join("repo"), base.join("wt"));
+        std::fs::create_dir_all(&work)?;
+        let mut node = node_config(&cluster.workspace());
+        node.node.worktree_root = Some(root.clone());
+        node.policy.allow_commands = true;
+        node.policy.allow_commands_on_hub = true;
+        std::fs::write(
+            cluster.node_data_dir().join("node.toml"),
+            toml::to_string(&node)?,
+        )?;
+        Ok(Self {
+            work: work.to_string_lossy().into_owned(),
+            root,
+            cluster,
+        })
+    }
+
+    fn node(&self) -> TestResult<NodeProcess> {
+        let program = workspace_binary(&qarig(), "test-node")?;
+        self.cluster
+            .spawn_node_with(&program, &[("TEST_NODE_CLEANUP_MS", Path::new("300"))])
+    }
+
+    /// Stops the node, makes everything it knows eight days older and starts it again.
+    fn a_week_later(&self, node: &mut NodeProcess) -> TestResult<NodeProcess> {
+        node.stop(STOP)?;
+        let db = rusqlite::Connection::open(self.cluster.node_data_dir().join("node.db"))?;
+        db.execute(
+            "UPDATE launches SET ended_at_ms = ended_at_ms - ?1",
+            [8 * 24 * 3600 * 1000i64],
+        )?;
+        drop(db);
+        self.node()
+    }
+
+    async fn cli(&self, args: &[&str]) -> TestResult<Output> {
+        Ok(tokio::process::Command::new(qarig())
+            .env("QARIG_HOME", self.cluster.data_dir())
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("QARIG_JOB_ID")
+            .env_remove("RUST_LOG")
+            .args(args)
+            .output()
+            .await?)
+    }
+
+    /// `git config --file <file> a.round <n>` with `options`, which has to succeed.
+    async fn write(&self, options: &[&str], file: &str) -> TestResult {
+        let mut args = vec!["run"];
+        args.extend(options);
+        // Only a command that uses files has its places filled in.
+        args.extend(["--save", file, "--"]);
+        args.extend(["git", "config", "--file", file, "a.round", "1"]);
+        let done = self.cli(&args).await?;
+        let said = text(&done.stdout) + &text(&done.stderr);
+        assert!(done.status.success(), "{said}");
+        Ok(())
+    }
+
+    /// The directory of the series that began with `job`.
+    fn series(&self, job: u64) -> TestResult<PathBuf> {
+        let start = format!("j-{job}-");
+        std::fs::read_dir(&self.root)?
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with(&start))
+            })
+            .ok_or_else(|| format!("no directory of job {job}").into())
+    }
+
+    /// Why the node keeps `dir`, once it says so.
+    async fn kept(&self, dir: &Path, expected: &str) -> TestResult<()> {
+        eventually(PATIENCE, || async {
+            qarig_node::kept_directories(&self.cluster.node_data_dir())
+                .ok()?
+                .into_iter()
+                .find(|kept| Path::new(&kept.path) == dir && kept.reason.contains(expected))
+                .map(|_| ())
+        })
+        .await
+    }
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).replace("\r\n", "\n")
+}
+
+async fn goes(dir: &Path) -> TestResult {
+    eventually(PATIENCE, || async { (!dir.exists()).then_some(()) }).await
+}
+
+#[tokio::test]
+async fn what_a_job_waits_for_stays_and_the_rest_goes_after_a_week() -> TestResult {
+    let mut f = Fixture::start().await?;
+    let mut node = f.node()?;
+    f.cluster.node_online().await?;
+    let place = ["--node", "local", "--workspace", &f.work.clone()];
+    f.write(&place, "{out}/r.ini").await?;
+    f.write(&place, "{out}/r.ini").await?;
+    let (needed, unused) = (f.series(1)?, f.series(2)?);
+    let shown = text(&f.cli(&["status", "1"]).await?.stdout);
+    assert!(shown.contains("removed after 20"), "{shown}");
+
+    // Job 3 goes on from job 1, and waits for longer than a week.
+    assert!(f.cli(&["node", "drain", "local"]).await?.status.success());
+    let waiting = ["run", "--in", "1", "--detach", "--", "git", "config"];
+    let waiting = [&waiting[..], &["--file", "{out:1}/r.ini", "a.round"]].concat();
+    let waiting = f.cli(&waiting).await?;
+    assert!(waiting.status.success(), "{}", text(&waiting.stderr));
+    let mut node = f.a_week_later(&mut node)?;
+    goes(&unused).await?;
+    f.kept(&needed, "job 3 has not finished").await?;
+    assert!(needed.join("out").join("1").join("r.ini").is_file());
+    let path = needed.to_string_lossy().into_owned();
+    eventually(PATIENCE, || async {
+        let shown = text(&f.cli(&["status", "--nodes"]).await.ok()?.stdout);
+        (shown.contains(&format!("stays: {path}")) && shown.contains("left by jobs")).then_some(())
+    })
+    .await?;
+    // Not even when a person names it.
+    let refused = f.cli(&["node", "remove-dir", "local", &path]).await?;
+    let why = text(&refused.stderr);
+    assert!(!refused.status.success() && why.contains("job 3"), "{why}");
+    let refused = f.cli(&["node", "remove-dir", "local", &f.work]).await?;
+    let why = text(&refused.stderr);
+    assert!(why.contains("is not among"), "{why}");
+    assert!(needed.is_dir() && Path::new(&f.work).is_dir());
+
+    // It finds what it waited for.
+    assert!(f.cli(&["node", "resume", "local"]).await?.status.success());
+    let done = f.cli(&["wait", "3", "--timeout", "60s"]).await?;
+    assert!(done.status.success(), "{}", text(&done.stderr));
+    let shown = text(&f.cli(&["status", "3"]).await?.stdout);
+    assert!(shown.contains("outcome:   completed"), "{shown}");
+
+    // What is gone is not made again without a word.
+    let gone = f
+        .cli(&["run", "--in", "2", "--", "git", "--version"])
+        .await?;
+    let said = text(&gone.stdout) + &text(&gone.stderr);
+    assert!(
+        !gone.status.success() && said.contains("was removed"),
+        "{said}"
+    );
+    assert!(!unused.exists());
+    let shown = text(&f.cli(&["status", "2"]).await?.stdout);
+    assert!(!shown.contains("left:"), "{shown}");
+
+    // Without the hub nothing goes, however old, until it is back.
+    node.stop(STOP)?;
+    f.cluster.stop_hub(true).await?;
+    let mut node = f.a_week_later(&mut f.node()?)?;
+    f.kept(&needed, "could not be asked").await?;
+    assert!(needed.join("out").join("1").join("r.ini").is_file());
+    f.cluster.start_hub_again().await?;
+    goes(&needed).await?;
+    node.stop(STOP)?;
+    f.cluster.shutdown().await
+}

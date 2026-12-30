@@ -248,6 +248,8 @@ const CLAUDE_DIR_NAME: &str = "claude";
 /// `workspace_root`.
 pub fn node_config(workspace_root: &Path) -> NodeConfig {
     let mut config = NodeConfig::default();
+    // Whatever room the machine that runs the tests has.
+    config.node.min_free_work_disk_bytes = 0;
     config.policy.allowed_runtimes = vec![RuntimeId::Codex];
     config.policy.max_permissions = Permissions::WorkspaceWrite;
     config.policy.workspace_roots = vec![workspace_root.to_path_buf()];
