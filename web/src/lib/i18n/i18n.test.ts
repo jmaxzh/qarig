@@ -104,6 +104,7 @@ describe('sentences in Chinese', () => {
     expect(wait({ reason: 'quota' })).toBe('等 mac-mini 上的 Agent 额度');
     expect(wait({ reason: 'quota', node: null })).toBe('等 Agent 额度');
     expect(wait({ reason: 'screen_locked' })).toBe('mac-mini 的屏幕锁着 · 有人解锁后就会开始');
+    expect(wait({ reason: 'disk_low' })).toBe('mac-mini 的磁盘快满了 · 腾出空间后就会开始');
     expect(wait({ reason: 'logged_out' })).toBe('mac-mini 上的 Agent 没登录 · 有人在那里登录后就会开始');
     expect(wait({ reason: 'draining' })).toBe('mac-mini 暂停派新任务 · 恢复后就会开始');
     expect(wait({ reason: 'node_offline' })).toBe('等 mac-mini 上线');

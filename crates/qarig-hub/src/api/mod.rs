@@ -70,6 +70,7 @@ pub(crate) fn router(core: Arc<Core>) -> Router {
         .route(paths::NODE_DRAIN, post(routes::drain_node))
         .route(paths::NODE_RESUME, post(routes::resume_node))
         .route(paths::NODE_FORGET, post(routes::forget_node))
+        .route(paths::NODE_REMOVE_DIR, post(routes::remove_node_dir))
         .route(paths::JOBS, get(routes::list_jobs).post(routes::dispatch))
         .route(paths::COMMANDS, post(routes::run))
         .route(paths::JOB, get(routes::job))

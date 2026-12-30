@@ -8,10 +8,12 @@ use std::time::Duration;
 use common::{DEFAULT_CONFIG, FakeNode, NodeSpec, TestHub, TestResult, node_info};
 use qarig_protocol::Timestamp;
 use qarig_protocol::domain::RuntimeId;
+use qarig_protocol::ids::JobId;
 use qarig_protocol::node::auth::NodeToken;
 use qarig_protocol::node::{
-    AttemptPhase, HubFrame, JobAccepted, JobRejected, KnownEvent, RateLimitEvent, RejectCode,
-    RejectReason, RunningAttempt, StartJob,
+    AttemptPhase, HubFrame, JobAccepted, JobRejected, KeptDirectory, KnownEvent, NodeFrame,
+    RateLimitEvent, RejectCode, RejectReason, RemovalVerdict, RunningAttempt, StartJob,
+    StorageReport, UsedBy, WorkDisk,
 };
 use qarig_protocol::usage::{CreditsSnapshot, RateLimitSnapshot};
 use serde_json::{Value, json};
@@ -417,7 +419,13 @@ async fn node_management_is_for_the_token_only() -> TestResult {
         .and_then(|c| c.split(';').next())
         .ok_or("no cookie")?
         .to_owned();
-    for path in ["", "/node-a/drain", "/node-a/resume", "/node-a/forget"] {
+    for path in [
+        "",
+        "/node-a/drain",
+        "/node-a/resume",
+        "/node-a/remove-dir",
+        "/node-a/forget",
+    ] {
         let response = hub
             .api
             .client
@@ -526,5 +534,142 @@ async fn a_quota_reported_by_an_event_counts_at_once_and_after_a_restart() -> Te
     // The node knows better.
     a.heartbeat_quota(vec![primary(1.0, false, 3600)]).await?;
     assert_eq!(start_job(&mut a).await?.job.get(), job);
+    hub.shutdown().await
+}
+
+/// A node whose disk is nearly full gets no job, and the job says what it waits for; what runs there
+/// goes on.
+#[tokio::test]
+async fn a_nearly_full_disk_keeps_new_jobs_away() -> TestResult {
+    let hub = TestHub::start().await?;
+    let mut node = hub.node("node-a", node_info(&[])).await?;
+    let disk = |free_bytes: u64, low: bool| Some(WorkDisk { free_bytes, low });
+    node.heartbeat_disk(vec![], disk(4_000, true)).await?;
+    let job = dispatch_to(&hub, "node-a").await?;
+    let waiting = waits_for(&hub, job, "disk_low").await?;
+    assert_eq!(waiting["node"], "node-a");
+    node.no_command(QUIET).await?;
+    node.heartbeat_disk(vec![], disk(9_000, false)).await?;
+    let start = start_job(&mut node).await?;
+    assert_eq!(start.job.get(), job);
+    let running = RunningAttempt {
+        job: start.job,
+        attempt: start.attempt,
+        lease_epoch: start.lease_epoch,
+        job_key: start.job_key,
+        phase: AttemptPhase::Preparing,
+        process: None,
+        session_id: None,
+        stop_requested: false,
+    };
+    node.heartbeat_disk(vec![running], disk(1_000, true))
+        .await?;
+    node.no_command(QUIET).await?;
+    hub.shutdown().await
+}
+
+/// What a node says of its disk is shown while it is connected; only what it lists can be named,
+/// and only the node decides.
+#[tokio::test]
+async fn a_person_names_a_directory_a_node_keeps() -> TestResult {
+    let hub = TestHub::start().await?;
+    let mut node = hub.node("node-a", node_info(&[])).await?;
+    assert_eq!(node_view(&hub, "node-a").await?["storage"], Value::Null);
+    let name = |path: &'static str| {
+        let api = hub.api.clone();
+        async move {
+            api.post("/api/v1/nodes/node-a/remove-dir", &json!({ "path": path }))
+                .await
+        }
+    };
+    assert_eq!(name("/wt/j-1-1").await?.0, 400);
+    let report = |removing: bool, refused: Option<&str>| {
+        NodeFrame::Storage(StorageReport {
+            root: "/wt".into(),
+            used_bytes: 7,
+            kept: vec![KeptDirectory {
+                path: "/wt/j-1-1".into(),
+                job: JobId::new(1),
+                reason: "the hub has no record of job 1".into(),
+                bytes: Some(7),
+                removing,
+                refused: refused.map(str::to_owned),
+            }],
+            more: 0,
+        })
+    };
+    let entry = |hub: &TestHub| {
+        let api = hub.api.clone();
+        async move {
+            let nodes: Vec<Value> = api.get("/api/v1/nodes").await?;
+            TestResult::Ok(nodes[0]["storage"]["kept"][0].clone())
+        }
+    };
+    let until = |removing: bool, refused: Value| {
+        let entry = &entry;
+        let hub = &hub;
+        common::eventually(move || {
+            let refused = refused.clone();
+            async move {
+                let dir = entry(hub).await?;
+                Ok((dir["removing"] == removing && dir["refused"] == refused).then_some(()))
+            }
+        })
+    };
+    node.send(&report(false, None)).await?;
+    until(false, Value::Null).await?;
+    assert_eq!(name("/wt").await?.0, 400);
+    let (status, body) = name("/wt/j-1-1").await?;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["node"]["storage"]["kept"][0]["removing"], true,
+        "{body}"
+    );
+    let HubFrame::RemoveDirectory(asked) = node.command().await? else {
+        return Err("expected remove_directory".into());
+    };
+    assert_eq!(asked.path, "/wt/j-1-1");
+    // Sent before the node heard of it.
+    node.send(&report(false, None)).await?;
+    node.ask(vec![]).await?;
+    until(true, Value::Null).await?;
+    node.send(&report(false, Some("a repository lies in it")))
+        .await?;
+    until(false, json!("a repository lies in it")).await?;
+    node.close().await?;
+    common::eventually(|| async {
+        let nodes: Vec<Value> = hub.api.get("/api/v1/nodes").await?;
+        Ok(nodes[0]["storage"].is_null().then_some(()))
+    })
+    .await?;
+    hub.shutdown().await
+}
+
+/// Over the wire: free once nothing waits any more.
+#[tokio::test]
+async fn a_node_asks_before_it_removes() -> TestResult {
+    let hub = TestHub::start().await?;
+    let mut node = hub.node("node-a", node_info(&[])).await?;
+    let job = dispatch_to(&hub, "node-a").await?;
+    let start = start_job(&mut node).await?;
+    let used = UsedBy {
+        job: start.job,
+        attempt: start.attempt,
+        lease_epoch: start.lease_epoch,
+        job_key: start.job_key,
+    };
+    let (verdict, needed_by) = node.ask(vec![used.clone()]).await?;
+    assert_eq!((verdict, needed_by), (RemovalVerdict::Needed, Some(job)));
+    node.events(vec![KnownEvent::JobRejected(JobRejected {
+        job: start.job,
+        attempt: start.attempt,
+        lease_epoch: start.lease_epoch,
+        reason: RejectReason::PolicyDenied,
+        detail: None,
+        truncated: false,
+    })])
+    .await?;
+    hub.api.job_until(job, |j| j["state"] == "finished").await?;
+    assert_eq!(node.ask(vec![used]).await?.0, RemovalVerdict::Free);
     hub.shutdown().await
 }

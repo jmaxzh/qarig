@@ -4,11 +4,15 @@
 
 use qarig_protocol::config::{NodeConfig, RepoDef};
 use qarig_protocol::ids::{BootId, RepoName};
+use qarig_protocol::node::{
+    NodeFrame, PROTOCOL_VERSION, ProtocolVersion, RemovalAnswer, RemovalVerdict,
+};
 use qarig_runtimes::RuntimeRegistry;
 use serde_json::Value;
 
 use super::*;
 use crate::blob::BlobClient;
+use crate::db;
 use crate::store::{OutboxLimits, Store};
 use crate::testgit::{TestGit, TestRepo};
 use crate::writer::EventQueue;
@@ -25,7 +29,46 @@ struct Fixture {
     repo: TestRepo,
     root: PathBuf,
     now: i64,
+    hub: Arc<std::sync::Mutex<Hub>>,
     dir: tempfile::TempDir,
+}
+
+/// What the hub of the fixture answers, and the attempts it was asked about.
+struct Hub {
+    verdict: RemovalVerdict,
+    job: Option<u64>,
+    ended_ms_ago: Option<u64>,
+    directories: Vec<String>,
+    asked: Vec<Vec<u64>>,
+}
+
+/// A hub that answers every question for as long as the node is there.
+fn hub(ctx: &Arc<Context>) -> Arc<std::sync::Mutex<Hub>> {
+    let hub = Arc::new(std::sync::Mutex::new(Hub {
+        verdict: RemovalVerdict::Free,
+        job: None,
+        ended_ms_ago: None,
+        directories: Vec::new(),
+        asked: Vec::new(),
+    }));
+    let mut questions = ctx.hub.open(Some(PROTOCOL_VERSION));
+    let (says, ctx) = (Arc::clone(&hub), Arc::downgrade(ctx));
+    tokio::spawn(async move {
+        while let Some(NodeFrame::AskRemoval(ask)) = questions.recv().await {
+            let Some(ctx) = ctx.upgrade() else { return };
+            let mut says = says.lock().unwrap_or_else(|e| e.into_inner());
+            let epochs = ask.attempts.iter().map(|used| used.lease_epoch.get());
+            says.asked.push(epochs.collect());
+            ctx.hub.answered(RemovalAnswer {
+                question: ask.question,
+                verdict: says.verdict,
+                job: says.job.map(JobId::new),
+                ended_ms_ago: says.ended_ms_ago,
+                directories: says.directories.clone(),
+            });
+        }
+    });
+    hub
 }
 
 fn check<T, E: std::fmt::Display>(result: Result<T, E>) -> T {
@@ -72,6 +115,7 @@ fn fixture_with(configure: impl FnOnce(&mut NodeConfig)) -> Fixture {
     ctx.worktrees.git = git.runner();
     ctx.temp_dir = ctx.data_dir.clone();
     let ctx = Arc::new(ctx);
+    let hub = hub(&ctx);
     Fixture {
         executor: Executor::new(ctx.clone()),
         ctx,
@@ -79,6 +123,7 @@ fn fixture_with(configure: impl FnOnce(&mut NodeConfig)) -> Fixture {
         repo,
         root,
         now: now_ms(),
+        hub,
         dir,
     }
 }
@@ -137,9 +182,11 @@ impl Fixture {
     }
 
     fn reason(&self, path: &Path) -> Option<String> {
-        check(self.ctx.store.with_conn(kept))
+        self::kept::report(&self.ctx)
+            .unwrap_or_default()
+            .kept
             .into_iter()
-            .find(|kept| kept.path == path)
+            .find(|kept| Path::new(&kept.path) == path)
             .map(|kept| kept.reason)
     }
 
@@ -766,10 +813,10 @@ fn a_mounted_disk_is_a_foreign_place() {
     check(std::fs::create_dir_all(mounted.join("deep")));
     let device = |path: &Path| Ok(if path.starts_with(&mounted) { 2 } else { 1 });
     assert_eq!(
-        check(foreign_place(dir.path(), device)),
+        check(foreign_place(dir.path(), true, device)),
         Some(("another disk", mounted.clone()))
     );
-    assert_eq!(check(foreign_place(dir.path(), device_of)), None);
+    assert_eq!(check(foreign_place(dir.path(), true, device_of)), None);
 }
 
 /// The tests hold nothing open in their directory, which would leave it behind.
@@ -1016,10 +1063,12 @@ async fn a_job_directory_being_collected_stays() {
 #[test]
 fn a_database_that_is_missing_or_older_lists_nothing() {
     let dir = check(tempfile::tempdir());
-    assert_eq!(check(kept_worktrees(dir.path())), []);
+    assert_eq!(check(kept::kept_directories(dir.path())), []);
     let conn = check(rusqlite::Connection::open(
         dir.path().join(db::DB_FILE_NAME),
     ));
     check(conn.pragma_update(None, "user_version", 2));
-    assert_eq!(check(kept_worktrees(dir.path())), []);
+    assert_eq!(check(kept::kept_directories(dir.path())), []);
 }
+
+mod series;

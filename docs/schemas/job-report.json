@@ -658,6 +658,18 @@
         "path": {
           "description": "The directory on the node.",
           "type": "string"
+        },
+        "removeAfter": {
+          "description": "When the node removes it at the earliest (its clock), if no other job goes on from it; `null` when it\nstays for good or the node does not say. `NodeView.storage` lists what stays longer.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [

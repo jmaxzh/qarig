@@ -137,6 +137,8 @@ export function waitingText({ waitingFor: wait, setup }: Pick<JobView, 'waitingF
       return text.screenLocked(wait.node);
     case 'logged_out':
       return text.loggedOut(wait.node);
+    case 'disk_low':
+      return text.diskLow(wait.node);
     case 'draining':
       return text.draining(wait.node);
     case 'setup':

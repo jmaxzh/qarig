@@ -142,6 +142,34 @@
       "required": [
         "type"
       ]
+    },
+    {
+      "description": "The answer to `ask_removal` (protocol 1.11).",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "removal_answer"
+        }
+      },
+      "$ref": "#/$defs/RemovalAnswer",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "Remove a directory that stays (protocol 1.11).",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "remove_directory"
+        }
+      },
+      "$ref": "#/$defs/RemoveDirectory",
+      "required": [
+        "type"
+      ]
     }
   ],
   "$defs": {
@@ -768,6 +796,86 @@
       "required": [
         "code",
         "message"
+      ]
+    },
+    "RemovalAnswer": {
+      "description": "The answer to `ask_removal`.",
+      "type": "object",
+      "properties": {
+        "directories": {
+          "description": "The directories unfinished jobs name that may run on this node, as they were written. The node, which\nknows what a path leads to, keeps whatever overlaps one of them.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "endedMsAgo": {
+          "description": "How long ago the last of the attempts' jobs finished, by the hub's clock, in milliseconds. A node\nwhose clock was wrong when it noted the end does not take it for older than that.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 0
+        },
+        "job": {
+          "description": "The job that needs the directory, or that the hub does not know.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "question": {
+          "description": "The `question` it answers.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "verdict": {
+          "description": "What the hub knows.",
+          "$ref": "#/$defs/RemovalVerdict"
+        }
+      },
+      "required": [
+        "question",
+        "verdict"
+      ]
+    },
+    "RemovalVerdict": {
+      "description": "Whether a directory may be removed. Nodes keep it for every value but `free`.",
+      "type": "string",
+      "anyOf": [
+        {
+          "enum": [
+            "free",
+            "needed",
+            "unknown",
+            "later"
+          ]
+        },
+        {
+          "description": "A value defined by a later version; receivers treat it as unknown."
+        }
+      ]
+    },
+    "RemoveDirectory": {
+      "description": "Remove a directory of `storage.kept` that a person named, whatever its age, and although the\nhub does not know its jobs or has not got their files. Everything else that keeps it\nstill does. The next `storage` says what became of it.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "Its path, as in `storage`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
       ]
     },
     "RepoName": {

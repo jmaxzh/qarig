@@ -25,6 +25,7 @@ use crate::agents;
 use crate::core::{Core, Fail};
 use crate::files;
 use crate::quota;
+use crate::removal;
 use crate::reports;
 use crate::sched::{self, Needs, NodeCaps};
 use crate::store;
@@ -598,7 +599,7 @@ fn node_view(
         leased.insert(resource, u64_of(job));
     }
     let caps = sched::node_caps(core, name.to_owned(), local, info.clone());
-    let (online_since, live_resources, rate_limits, quota) = {
+    let (online_since, live_resources, rate_limits, quota, storage) = {
         let live = core.live();
         match live.get(name) {
             Some(n) => (
@@ -606,8 +607,9 @@ fn node_view(
                 n.resources.clone(),
                 n.rate_limits.clone(),
                 quota::views(n.quota(now_ms())),
+                removal::view(n),
             ),
-            None => (None, Vec::new(), Vec::new(), Vec::new()),
+            None => (None, Vec::new(), Vec::new(), Vec::new(), None),
         }
     };
     let online = online_since.is_some();
@@ -670,6 +672,7 @@ fn node_view(
             .unwrap_or_default(),
         rate_limits,
         quota,
+        storage,
         last_seen_at: last_seen.map(ts),
     }))
 }

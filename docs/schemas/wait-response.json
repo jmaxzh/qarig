@@ -1007,6 +1007,18 @@
         "path": {
           "description": "The directory on the node.",
           "type": "string"
+        },
+        "removeAfter": {
+          "description": "When the node removes it at the earliest (its clock), if no other job goes on from it; `null` when it\nstays for good or the node does not say. `NodeView.storage` lists what stays longer.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -1245,6 +1257,11 @@
           "description": "Another job works in the directory it goes on in: `heldBy`.",
           "type": "string",
           "const": "series"
+        },
+        {
+          "description": "The disk jobs work on is nearly full on every eligible node. The job starts by itself once\nthere is room.",
+          "type": "string",
+          "const": "disk_low"
         },
         {
           "description": "A reason this version does not know. Read only; the hub never produces it.",

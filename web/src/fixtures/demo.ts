@@ -1321,6 +1321,7 @@ const NODES: NodeView[] = [
     runtimes: [{ runtime: 'claude-code', installed: true, version: '2.1.357', loggedIn: true, billingMode: 'subscription', models: [], automaticModel: null }, { runtime: 'codex', installed: true, version: '0.180.0', loggedIn: true, billingMode: 'subscription', models: [], automaticModel: null }],
     rateLimits: [rateLimit('claude-code', 300, 35, at('18:10:00')), rateLimit('codex', 300, 18, at('19:55:00'))],
     quota: [],
+    storage: null,
     lastSeenAt: at('15:42:27'),
   },
   {
@@ -1342,6 +1343,7 @@ const NODES: NodeView[] = [
     runtimes: [{ runtime: 'codex', installed: true, version: '0.180.0', loggedIn: true, billingMode: 'subscription', models: [], automaticModel: null }],
     rateLimits: [rateLimit('codex', 300, 62, at('21:40:00'))],
     quota: [],
+    storage: null,
     lastSeenAt: at('15:42:26'),
   },
   {
@@ -1363,6 +1365,7 @@ const NODES: NodeView[] = [
     runtimes: [{ runtime: 'claude-code', installed: true, version: '2.1.357', loggedIn: true, billingMode: 'api', models: [], automaticModel: null }, { runtime: 'codex', installed: true, version: '0.180.0', loggedIn: false, billingMode: null, models: [], automaticModel: null }],
     rateLimits: [rateLimit('claude-code', 300, 81, at('17:30:00'))],
     quota: [],
+    storage: null,
     lastSeenAt: at('15:42:25'),
   },
   {
@@ -1384,6 +1387,7 @@ const NODES: NodeView[] = [
     runtimes: [{ runtime: 'acp:gemini', installed: true, version: '1.4.0', loggedIn: null, billingMode: null, models: [], automaticModel: null }],
     rateLimits: [rateLimit('acp:gemini', 1_440, 23, at('24:00:00'))],
     quota: [],
+    storage: null,
     lastSeenAt: at('15:42:28'),
   },
 ];

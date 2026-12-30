@@ -7,6 +7,7 @@ import type { QuotaView } from "./QuotaView";
 import type { RateLimitSnapshot } from "./RateLimitSnapshot";
 import type { ResourceView } from "./ResourceView";
 import type { RuntimeView } from "./RuntimeView";
+import type { StorageView } from "./StorageView";
 import type { TunnelView } from "./TunnelView";
 
 /**
@@ -91,6 +92,11 @@ rateLimits: Array<RateLimitSnapshot>,
  * known quota, like one that is `unknown`.
  */
 quota: Array<QuotaView>, 
+/**
+ * What jobs left on its disk; `null` when it has not said (offline, or a node before protocol
+ * 1.11).
+ */
+storage: StorageView | null, 
 /**
  * When it was last heard from (hub clock).
  */

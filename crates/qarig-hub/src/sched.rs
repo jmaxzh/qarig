@@ -458,6 +458,8 @@ pub(crate) struct NodeState {
     pub resources: HashMap<String, (ResourceState, Option<u64>)>,
     /// The resources that are busy because the screen is locked.
     pub locked: HashSet<String>,
+    /// Whether the disk its jobs work on is nearly full.
+    pub disk_low: bool,
     /// When its latest heartbeat or probe result arrived.
     pub last_heartbeat_ms: i64,
     /// When its `node_info` last changed.
@@ -677,6 +679,8 @@ pub(crate) enum Block {
     Locked(String),
     /// The agent is not logged in.
     LoggedOut,
+    /// The disk its jobs work on is nearly full.
+    DiskLow,
     /// It rejected the job and has not reported a change since, or the wait after
     /// temporary rejections in a row ([`retry_wait_ms`]) has not passed yet.
     Rejected,
@@ -699,6 +703,10 @@ pub(crate) fn availability(
     }
     if !state.accepts {
         return Err(Block::Paused);
+    }
+    // Before a rejection, which is the same said without a reason.
+    if state.disk_low {
+        return Err(Block::DiskLow);
     }
     if rejections
         .iter()
@@ -977,6 +985,7 @@ pub(crate) fn node_states(
             state.draining |= node.draining;
             state.quota = node.quota(now);
             state.last_heartbeat_ms = node.last_heartbeat_ms;
+            state.disk_low = node.work_disk.is_some_and(|disk| disk.low);
             state.reconciled_at_ms = node.reconciled_at_ms;
             state.resources = node
                 .resources
@@ -1222,6 +1231,9 @@ fn waiting_for(blocks: &[(String, Block)], target: Option<&String>) -> WaitingFo
     }
     if let Some((node, _)) = blocks.iter().find(|(_, b)| *b == Block::LoggedOut) {
         return pick(WaitReason::LoggedOut, Some(node), None, None);
+    }
+    if let Some((node, _)) = blocks.iter().find(|(_, b)| *b == Block::DiskLow) {
+        return pick(WaitReason::DiskLow, Some(node), None, None);
     }
     if !blocks.is_empty() && blocks.iter().all(|(_, b)| *b == Block::Draining) {
         let node = blocks.first().map(|(n, _)| n);

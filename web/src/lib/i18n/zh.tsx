@@ -198,6 +198,7 @@ export const zh: Messages = {
       `等${node === null ? '' : `${within(node)}上的`} Agent 额度${resets === null ? '' : ` · ${resets} 重置`}`,
     screenLocked: (node) => `${node === null ? '机器' : before(node)}的屏幕锁着 · 有人解锁后就会开始`,
     loggedOut: (node) => `${node === null ? '机器' : before(node)}上的 Agent 没登录 · 有人在那里登录后就会开始`,
+    diskLow: (node) => `${node === null ? '机器' : before(node)}的磁盘快满了 · 腾出空间后就会开始`,
     draining: (node) => `${node === null ? '机器' : before(node)}暂停派新任务 · 恢复后就会开始`,
     nodeOffline: (node) => (node === null ? '等机器上线' : `等${within(node)}上线`),
     rejected: (node) => `${node === null ? '机器' : before(node)}没有接这个任务 · 稍后会再试`,

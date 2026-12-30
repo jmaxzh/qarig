@@ -41,7 +41,17 @@ impl fmt::Debug for AddNodeResponse {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NodeActionRequest {}
 
-/// The answer to `drain` and `resume`. A caller that waits for the node's jobs polls the node
+/// `POST /api/v1/nodes/{name}/remove-dir` (API token only): remove a directory of
+/// `NodeView.storage.kept`. The answer comes before it is gone: `removing` in the node's view
+/// turns false, with `refused`, or the entry disappears.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoveDirRequest {
+    /// Its path, as listed.
+    pub path: String,
+}
+
+/// The answer to `drain`, `resume` and `remove-dir`. A caller that waits for the node's jobs polls the node
 /// until `node.running` is 0.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

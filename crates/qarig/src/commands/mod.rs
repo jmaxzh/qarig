@@ -48,6 +48,9 @@ pub async fn run(cli: Cli, env: Environment) -> Result<u8, Failure> {
             NodeCommand::Resume(args) => {
                 nodes::resume(&Home::locate()?.api_client()?, args, out).await
             }
+            NodeCommand::RemoveDir(args) => {
+                nodes::remove_dir(&Home::locate()?.api_client()?, args, out).await
+            }
             NodeCommand::Forget(args) => {
                 nodes::forget(&Home::locate()?.api_client()?, args, out).await
             }

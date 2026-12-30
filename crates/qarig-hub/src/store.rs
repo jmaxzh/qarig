@@ -744,8 +744,9 @@ pub(crate) fn collect_frame(
     })
 }
 
-/// How long after its end the hub keeps asking a node for an attempt's files.
-/// Nodes keep them as long (`[node] keep_job_dirs_days`, at least 14 days without the hub).
+/// How long after its end the hub keeps asking a node for an attempt's files, apart from evidence and
+/// files to send back. Nodes keep them as long (`[node] keep_job_dirs_days`, at least 14 days without
+/// the hub).
 pub(crate) const COLLECT_WINDOW_MS: i64 = 14 * 24 * 60 * 60 * 1000;
 
 /// The most attempts [`uncollected_attempts`] returns per item.
@@ -762,7 +763,8 @@ pub(crate) struct Uncollected {
 
 /// The attempts of `node` that the node reported ended after their process started,
 /// within [`COLLECT_WINDOW_MS`] before `now`, with those of `items` whose artifact has not
-/// arrived, oldest first. A transcript is asked for only when the attempt has a session.
+/// arrived, oldest first; those with evidence or files to send back that has not arrived
+/// however long ago, since nothing can make that again and nodes keep it. A transcript is asked for only when the attempt has a session.
 /// Each item is looked up on its own, for at most the [`UNCOLLECTED_PER_ITEM`] newest
 /// attempts: attempts that never get an item (telemetry off, a transcript the runtime
 /// cannot collect) then never keep a recent attempt, whose `collect` was missed, from
@@ -788,7 +790,7 @@ pub(crate) fn uncollected_attempts(
     for item in items {
         // Evidence is named by the results; what of it has not arrived is missing.
         if *item == CollectItem::Files {
-            for (job, attempt, epoch) in attempts_without_evidence(conn, node, now)? {
+            for (job, attempt, epoch) in attempts_without_evidence(conn, node)? {
                 missing
                     .entry(epoch)
                     .or_insert_with(|| (job, attempt, Vec::new()))
@@ -831,15 +833,10 @@ pub(crate) fn uncollected_attempts(
 
 /// The ended attempts of `node` with evidence or files sent back that have not arrived: job, attempt and lease
 /// epoch.
-fn attempts_without_evidence(
-    conn: &Connection,
-    node: &str,
-    now: i64,
-) -> Result<Vec<(u64, u32, u64)>, Fail> {
+fn attempts_without_evidence(conn: &Connection, node: &str) -> Result<Vec<(u64, u32, u64)>, Fail> {
     let mut stmt = conn.prepare(
         "SELECT a.job, a.attempt, a.lease_epoch FROM attempts a
           WHERE a.node = ?1 AND a.node_outcome IS NOT NULL
-            AND coalesce(a.ended_at_ms, a.assigned_at_ms) >= ?2
             AND EXISTS (SELECT 1 FROM (SELECT job, attempt, sha256 FROM check_evidence
                                        UNION ALL SELECT job, attempt, sha256 FROM saved_files
                                                   WHERE sha256 IS NOT NULL) e
@@ -847,19 +844,16 @@ fn attempts_without_evidence(
                            AND NOT EXISTS (SELECT 1 FROM artifacts f
                                             WHERE f.job = a.job AND f.attempt = a.attempt AND f.kind = 'file'
                                               AND f.sha256 = e.sha256))
-          ORDER BY a.lease_epoch DESC LIMIT ?3",
+          ORDER BY a.lease_epoch DESC",
     )?;
     let rows = stmt
-        .query_map(
-            params![node, now - COLLECT_WINDOW_MS, UNCOLLECTED_PER_ITEM],
-            |r| {
-                Ok((
-                    u64_of(r.get::<_, i64>(0)?),
-                    u32_of(r.get::<_, i64>(1)?),
-                    u64_of(r.get::<_, i64>(2)?),
-                ))
-            },
-        )?
+        .query_map([node], |r| {
+            Ok((
+                u64_of(r.get::<_, i64>(0)?),
+                u32_of(r.get::<_, i64>(1)?),
+                u64_of(r.get::<_, i64>(2)?),
+            ))
+        })?
         .collect::<Result<_, _>>()?;
     Ok(rows)
 }

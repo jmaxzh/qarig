@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 
 use crate::client::ApiClient;
 use crate::failure::Failure;
-use crate::output::{bytes_text, local_code, wire};
+use crate::output::{bytes_text, left_size, local_code, wire};
 
 /// The directory in the data directory the MCP server fetches evidence to.
 pub const DOWNLOADS_DIR_NAME: &str = "downloads";
@@ -215,11 +215,7 @@ pub fn text(report: &JobReport) -> String {
 pub fn left_text(report: &JobReport) -> String {
     match (&report.series, &report.node) {
         (Some(left), Some(node)) => {
-            format!(
-                "  left on {node}: {} ({})\n",
-                left.path,
-                bytes_text(left.bytes)
-            )
+            format!("  left on {node}: {} ({})\n", left.path, left_size(left))
         }
         _ => String::new(),
     }

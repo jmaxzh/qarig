@@ -371,6 +371,24 @@ Version 1.10 ([ADR 0036](adr/0036-a-directory-for-a-series-of-jobs.md)), optiona
 - The hub starts no job of a series while another of it runs. A node also waits until the files of the attempt before are copied.
 - `saved_files` follows `job_finished`; the files follow as `file` artifacts, and `collect` with `files` asks for those that did not arrive.
 
+### 5.11 What 1.11 adds
+
+Version 1.11 ([ADR 0037](adr/0037-removing-what-jobs-left.md)). A node sends the new frames only when 1.11 was negotiated:
+
+| Where | What |
+|---|---|
+| node → hub | `ask_removal`: may a directory these attempts used be removed? `storage`: what jobs left on the node and why it stays (§8.1) |
+| hub → node | `removal_answer`, `remove_directory` (§8.2) |
+| `heartbeat` | `workDisk` `{freeBytes, low}`: the disk of the worktree root. While `low` the hub gives the node no new job |
+| `series_directory` | `removeAfter`: when the node removes the directory at the earliest (its clock). Also sent with `bytes` 0 when it was removed |
+
+- A node removes a directory only after the answer `free`, and asks right before it does. No answer within 30 seconds, `needed`, `unknown`, `later` and any value it
+  does not know keep it. With a hub before 1.11 it removes worktrees and job directories as before and no directory of a series.
+- The hub answers `free` when it gave every listed attempt to this node (job, attempt, lease epoch and, if given, job key) and no unfinished job belongs to the series of
+  one. `needed` comes before `unknown`. `directories` are the paths of `directory` workspaces of unfinished jobs that name this node or none; the node keeps
+  whatever overlaps one.
+- The node does not ask about attempts of an earlier registration; the hub cannot know them.
+
 ## 6. Node → hub: the outbox
 
 ### 6.1 Streams, generations, sequence numbers
@@ -621,6 +639,8 @@ gets a `start_job` with an epoch it knows, but with another key, does not take i
 | `heartbeat` | latest only | `nodeTime`, `bootId`, `running`, `resources` (state `free`/`held`/`busy`/`missing`/`unknown`, `heldBy`), `freeDiskBytes`, `rateLimits`, `outbox` statistics, `draining`. Sent every `heartbeatIntervalS`; the hub estimates clock skew from it. Heartbeats run no probe commands: a resource that has a probe is `unknown` unless an attempt holds it (`held`) or processes of an ended attempt still run (`busy`). |
 | `node_info` | latest only | OS, interactive session, detected runtimes (each with `capabilities {skills, telemetry, structuredVerdict}` from 1.1; missing or `false` means not supported, so a node of 1.0 supports none), resources, labels, `maxParallel`, the node's policy (allowed runtimes, maximum permissions, inline definitions, `mcpCommands`, `workspaceRoots`, and from 1.1 `mcpUrls` and `mcpSecrets`), and from 1.2 `repos` and `userPlugins`. An `mcpCommands` entry is a command, allowed with any arguments, or (from 1.1) an array of a command and the argument prefix every allowed invocation starts with (§5.1). `mcpUrls` are prefixes of the URLs of streamable HTTP MCP servers the node allows, compared after parsing: scheme, user, host and port equal, and the path equal to the prefix's or continuing it after a `/`. `mcpSecrets` are the `${node:NAME}` names MCP servers may refer to in `env` and `headers`. Both are empty unless the owner lists entries, and missing (a node of 1.0) means none. `repos` are the names of the repositories registered in `node.toml` (`[repos.<name>]`), never their paths; the same name on several nodes means the same repository. The checkout of each and the node's `worktree_root` are listed in `workspaceRoots` like any other root, so a directory workspace may lie in them (for example an earlier job's worktree) and the hub needs no path rule of its own for them. `userPlugins` says that the owner allows agents that use the machine's own Codex plugins (`[policy] allow_user_plugins`) |
 | `event_batch` | from the outbox | §6 |
+| `ask_removal` | latest only | 1.11. `question` (a number the answer repeats), `attempts` `[{job, attempt, leaseEpoch, jobKey}]`, at most 2000 |
+| `storage` | latest only | 1.11. `root`, `usedBytes`, `kept` `[{path, job, reason, bytes, removing, refused}]` (at most 100) and how many `more` there are. After `welcome` and whenever the node has looked |
 | `probe_result` | latest only | the answer to `probe`, which the hub does not send yet. The hub keeps a `free`, `busy` or `missing` without `heldBy` from it until the node's second heartbeat after it: the first one's `unknown` for that resource does not replace it, since heartbeats run no probe commands. Any other state a heartbeat reports replaces it at once. |
 
 ### 8.2 Hub → node
@@ -635,6 +655,8 @@ gets a `start_job` with an epoch it knows, but with another key, does not take i
 | `message` | 1.4. `job`, `attempt`, `leaseEpoch`, `message` (a UUID), `question` (the question it answers; `null`: a message of the sender's own accord), `text` (≤ 32 KiB) | `message_result` events, and `question_answered` for an answer |
 | `probe` | `probeId`, `resources` (empty = all), `runtimes` | `probe_result` |
 | `config` | `acceptsNewWork`, `pausedReason`, `heartbeatIntervalS` | |
+| `removal_answer` | 1.11. `question`, `verdict` (`free`, `needed`, `unknown`, `later`), `job` (the one that needs the directory, or is not known), `endedMsAgo` (since the last of the jobs finished, by the hub's clock: the directory's age is no more than that), `directories` | |
+| `remove_directory` | 1.11. `path`: one of `storage.kept` that a person named. The node looks again; its age, use, changes and repositories still keep it | `storage` |
 
 Workspaces:
 
@@ -742,7 +764,8 @@ SHA-256 and served over HTTP on the node port, with `Authorization: Bearer <welc
 - The hub removes uploaded files some time after the last attempt they belong to ended (`[hub] keep_files_days`, evidence `keep_evidence_days`, found by
   two looks an hour apart), never within a day of answering `complete` for them. A removed blob counts against no budget, its status is `missing`, a
   download answers `410 expired`, and it can be uploaded again. Skill bundles are not removed.
-  Files the dispatching machine sent (`start_job.code`, `start_job.files`) are kept as long after the last job dispatched with them.
+  Files the dispatching machine sent (`start_job.code`, `start_job.files`) are kept as long after the last job dispatched with them. These and the files of
+  `start_job.save` go earlier when they are more than `[hub] max_job_files_bytes`, the least recently used first.
 - Uploads are resumable and kept per node until verified: ask for the status, then send chunks starting at
   `received`. `offset` must equal `received` (otherwise `409 offset_mismatch` with the current status) and `size` must
   be the same in every chunk (`409 size_mismatch`). One node's partial upload never affects another's.

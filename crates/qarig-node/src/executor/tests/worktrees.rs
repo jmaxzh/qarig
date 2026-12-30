@@ -5,6 +5,7 @@ use qarig_protocol::config::{RepoDef, ResourceDef};
 use qarig_protocol::ids::RepoName;
 
 use super::*;
+use crate::hubline::lets_everything_go;
 use crate::testgit::{TestGit, TestRepo};
 use crate::worktree::{self, State};
 
@@ -34,6 +35,7 @@ fn fixture_with(runtime: FakeRuntime, configure: impl FnOnce(&mut NodeConfig)) -
         config.node.worktree_root = Some(base.join("wt"));
         configure(config);
     });
+    lets_everything_go(&h.ctx);
     let base = h.work.with_file_name("");
     let git = TestGit::new(&base);
     let repo = git.repository();
@@ -150,16 +152,6 @@ fn link_dir(target: &Path, link: &Path) {
         .stdout(std::process::Stdio::null())
         .status();
     assert!(status.is_ok_and(|s| s.success()));
-}
-
-async fn until(what: &str, check: impl Fn() -> bool) {
-    for _ in 0..1500 {
-        if check() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("{what} did not happen");
 }
 
 #[tokio::test]
@@ -718,6 +710,7 @@ async fn a_worktree_in_use_is_not_removed() {
     ctx.worktrees.git = f.git.runner();
     ctx.temp_dir = ctx.data_dir.clone();
     let ctx = Arc::new(ctx);
+    lets_everything_go(&ctx);
     let executor = Executor::new(ctx.clone());
     let raw = serde_json::to_value(&later).unwrap_or_else(|e| panic!("{e}"));
     executor.start_job(&raw);

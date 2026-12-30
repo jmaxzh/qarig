@@ -63,7 +63,7 @@ impl Executor {
         }
     }
 
-    /// Goes on with what an earlier run of the node did not get to: files to send back, and what
+    /// Goes on with what an earlier run of the node, or an earlier try, did not get to: files to send back, and what
     /// the attempts it lost have left.
     pub async fn put_away_rest(self: &Arc<Self>, mut rest: Vec<AttemptIds>) {
         let rows: Result<Vec<(i64, i64, u32)>, _> = self.ctx.store.with_conn(|conn| {
@@ -152,19 +152,27 @@ impl Executor {
                 return false;
             }
         };
+        // With its disk away every file would pass for one that was never made.
+        if let Some(places) = &asked.places
+            && !worktree::root_is_there(&places.root)
+        {
+            tracing::warn!(job = %ids.job, "the disk with the files to send back is away; trying again later");
+            return false;
+        }
         let copies = JobDir::for_attempt(&self.ctx.data_dir, ids.job, ids.attempt, ids.epoch)
             .path()
             .join(report::EVIDENCE_DIR_NAME);
         let ctx = Arc::clone(&self.ctx);
-        let files = worktree::detached(move || Ok(take(&ctx, &asked, &copies)))
+        let Taken { files, missed } = worktree::detached(move || Ok(take(&ctx, &asked, &copies)))
             .await
-            .unwrap_or_else(|e| {
-                vec![SavedFile {
+            .unwrap_or_else(|e| Taken {
+                files: vec![SavedFile {
                     asked: 0,
                     path: String::new(),
                     blob: None,
                     problem: Some(e.to_string()),
-                }]
+                }],
+                missed: true,
             });
         let event = KnownEvent::SavedFiles(SavedFilesEvent {
             job: ids.job,
@@ -195,8 +203,8 @@ impl Executor {
                     )?;
                 }
                 tx.execute(
-                    "UPDATE saves SET done = 1 WHERE lease_epoch = ?1",
-                    [epoch_i64(ids.epoch)],
+                    "UPDATE saves SET done = 1, missed = ?2 WHERE lease_epoch = ?1",
+                    params![epoch_i64(ids.epoch), missed],
                 )
             });
             match result {
@@ -215,9 +223,40 @@ impl Executor {
     }
 }
 
+/// What was copied.
+struct Taken {
+    files: Vec<SavedFile>,
+    /// Whether something that is there was not: then the original is the only one.
+    missed: bool,
+}
+
+/// Why something asked for is not taken.
+struct Refused {
+    problem: String,
+    /// Whether it is, or may be, there.
+    there: bool,
+}
+
+impl From<String> for Refused {
+    fn from(problem: String) -> Self {
+        Self {
+            problem,
+            there: true,
+        }
+    }
+}
+
+fn not_there(problem: &str) -> Refused {
+    Refused {
+        problem: problem.to_owned(),
+        there: false,
+    }
+}
+
 /// Copies what was asked for; what cannot be taken says why.
-fn take(ctx: &Context, asked: &Asked, copies: &Path) -> Vec<SavedFile> {
+fn take(ctx: &Context, asked: &Asked, copies: &Path) -> Taken {
     let mut files: Vec<SavedFile> = Vec::new();
+    let mut missed = false;
     let mut names = HashSet::new();
     let mut room = MAX_SAVED_BYTES_PER_ATTEMPT;
     let mut left = MAX_SAVED_FILES;
@@ -230,7 +269,8 @@ fn take(ctx: &Context, asked: &Asked, copies: &Path) -> Vec<SavedFile> {
         };
         let found = match find(ctx, asked, index, text, left) {
             Ok(found) => found,
-            Err(problem) => {
+            Err(Refused { problem, there }) => {
+                missed |= there;
                 files.push(refused(text.clone(), problem));
                 continue;
             }
@@ -266,11 +306,14 @@ fn take(ctx: &Context, asked: &Asked, copies: &Path) -> Vec<SavedFile> {
                     blob: Some(blob),
                     problem: None,
                 },
-                Err(problem) => refused(file.path, problem),
+                Err(problem) => {
+                    missed = true;
+                    refused(file.path, problem)
+                }
             });
         }
     }
-    files
+    Taken { files, missed }
 }
 
 /// The files `text` stands for, at most `most`.
@@ -280,26 +323,26 @@ fn find(
     index: usize,
     text: &str,
     most: usize,
-) -> Result<Vec<Found>, String> {
+) -> Result<Vec<Found>, Refused> {
     let filled = match &asked.places {
-        Some(places) => places.fill(text)?,
+        Some(places) => places.fill(text).map_err(|why| not_there(&why))?,
         None => text.to_owned(),
     };
     let path = asked.working_dir.join(filled);
     if report::names_another_machine(&path) {
-        return Err("it is not on this machine".to_owned());
+        return Err(not_there("it is not on this machine"));
     }
     // Links are followed here, and only here.
     let resolved =
         std::fs::canonicalize(&path).and_then(|path| qarig_platform::paths::resolve(&path));
     let resolved = resolved.map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => "it does not exist".to_owned(),
-        _ => format!("it cannot be read: {e}"),
+        std::io::ErrorKind::NotFound => not_there("it does not exist"),
+        _ => format!("it cannot be read: {e}").into(),
     })?;
     if policy::is_protected(&ctx.data_dir, &ctx.worktrees.root, &resolved) {
-        return Err(
-            "it lies in a directory that holds an agent's or qarig's configuration".to_owned(),
-        );
+        return Err(not_there(
+            "it lies in a directory that holds an agent's or qarig's configuration",
+        ));
     }
     // What is in the job's own directory goes to the top.
     let own = asked.places.as_ref().is_some_and(|places| {
@@ -352,16 +395,17 @@ fn find(
                 if found.len() > most {
                     return Err(format!(
                         "it has more than the {MAX_SAVED_FILES} files a job sends back: pack them into one"
-                    ));
+                    )
+                    .into());
                 }
             }
         }
         found.sort_by(|a, b| a.path.cmp(&b.path));
         if found.is_empty() {
-            return Err("no file is in it".to_owned());
+            return Err(not_there("no file is in it"));
         }
     } else {
-        return Err("it is neither a file nor a directory".to_owned());
+        return Err("it is neither a file nor a directory".to_owned().into());
     }
     for file in &mut found {
         if let Some(why) = qarig_platform::paths::relative_path_problem(&file.path) {

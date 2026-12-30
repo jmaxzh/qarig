@@ -12,7 +12,7 @@ use qarig_protocol::steps::truncate_text;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::core::Fail;
-use crate::util::{i64_of, u64_of};
+use crate::util::{i64_of, ts, u64_of};
 
 /// Refuses what no node could send back.
 pub(crate) fn check(save: &[String]) -> Result<(), Fail> {
@@ -154,21 +154,24 @@ pub(crate) fn views(conn: &Connection, job: u64) -> Result<Vec<SavedView>, Fail>
 
 /// What the series of a job has left, as its node said last.
 pub(crate) fn left(conn: &Connection, job: u64) -> Result<Option<SeriesView>, Fail> {
-    let found: Option<(i64, String, i64)> = conn
+    let found: Option<(i64, String, i64, Option<i64>)> = conn
         .prepare_cached(
-            "SELECT j.series, a.series_path, a.series_bytes
+            "SELECT j.series, a.series_path, a.series_bytes, a.series_remove_at_ms
                FROM jobs own JOIN jobs j ON j.series = own.series
                JOIN attempts a ON a.job = j.id
               WHERE own.id = ?1 AND a.series_path IS NOT NULL
               ORDER BY a.lease_epoch DESC LIMIT 1",
         )?
-        .query_row([i64_of(job)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .query_row([i64_of(job)], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
         .optional()?;
     Ok(found
-        .filter(|(_, _, bytes)| *bytes > 0)
-        .map(|(first, path, bytes)| SeriesView {
+        .filter(|(_, _, bytes, _)| *bytes > 0)
+        .map(|(first, path, bytes, remove_at)| SeriesView {
             first: JobId::new(u64_of(first)),
             path,
             bytes: u64_of(bytes),
+            remove_after: remove_at.map(ts),
         }))
 }

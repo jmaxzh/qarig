@@ -5,7 +5,8 @@ use std::fmt::Write as _;
 
 use qarig_protocol::api::{
     AgentView, AttentionKind, AttentionView, DispatchResponse, JobActionResponse, JobView,
-    NodeView, QuestionView, QuotaState, SetupView, StepView, TaskView, TunnelState, WaitReason,
+    NodeView, QuestionView, QuotaState, SeriesView, SetupView, StepView, StorageView, TaskView,
+    TunnelState, WaitReason,
 };
 use qarig_protocol::domain::{JobFile, JobState, LocalChanges, LocalCode, Verdict};
 use qarig_protocol::steps::StepPayload;
@@ -185,12 +186,7 @@ pub fn job_detail(job: &JobView) -> String {
         );
     }
     if let Some(left) = &job.series {
-        let _ = writeln!(
-            out,
-            "  left:      {} ({})",
-            left.path,
-            bytes_text(left.bytes)
-        );
+        let _ = writeln!(out, "  left:      {} ({})", left.path, left_size(left));
     }
     let _ = writeln!(out, "  state:     {}", wire(&job.state));
     let _ = writeln!(out, "  outcome:   {}", opt(job.outcome.as_ref()));
@@ -345,6 +341,11 @@ pub fn attention_line(item: &AttentionView) -> String {
                 Some(WaitReason::LoggedOut) => {
                     format!("the agent is not logged in on {machine}: log in there")
                 }
+                Some(WaitReason::DiskLow) => {
+                    format!(
+                        "the disk of {machine} is nearly full: make room (qarig status --nodes)"
+                    )
+                }
                 _ => format!("the screen of {machine} is locked: unlock it"),
             };
             format!("{} waits: {what}, and it starts by itself", item.job)
@@ -405,6 +406,15 @@ pub fn bytes_text(bytes: u64) -> String {
         size /= 1000.0;
     }
     format!("{size:.1} GB")
+}
+
+/// How much a series has left, and how long it stays at least.
+pub fn left_size(left: &SeriesView) -> String {
+    let until = left
+        .remove_after
+        .map(|at| format!(", removed after {at} unless a job goes on"))
+        .unwrap_or_default();
+    format!("{}{until}", bytes_text(left.bytes))
 }
 
 fn file_names(files: &[JobFile]) -> String {
@@ -491,8 +501,47 @@ pub fn nodes_table(nodes: &[NodeView]) -> String {
             runtimes.join(", "),
             node_notes(node)
         );
+        if let Some(storage) = &node.storage {
+            storage_lines(&mut out, node, storage);
+        }
     }
     out
+}
+
+/// What jobs left on a node's disk, and what of it stays after its time.
+fn storage_lines(out: &mut String, node: &NodeView, storage: &StorageView) {
+    let free = storage
+        .free_bytes
+        .map_or_else(|| "?".to_owned(), bytes_text);
+    let _ = writeln!(
+        out,
+        "  {}: {free} free, {} left by jobs",
+        storage.root,
+        bytes_text(storage.used_bytes)
+    );
+    for dir in &storage.kept {
+        let size = dir
+            .bytes
+            .map(|bytes| format!(" ({})", bytes_text(bytes)))
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "  stays: {}{size}, job {}: {}",
+            dir.path,
+            dir.job.get(),
+            dir.reason
+        );
+    }
+    if storage.more > 0 {
+        let _ = writeln!(out, "  ... and {} more", storage.more);
+    }
+    if !storage.kept.is_empty() {
+        let _ = writeln!(
+            out,
+            "  what nobody needs: qarig node remove-dir {} <directory>",
+            node.name
+        );
+    }
 }
 
 /// What is wrong with a node's tunnel, and why it gets no new jobs, or only the last ones:
@@ -515,6 +564,9 @@ fn node_notes(node: &NodeView) -> String {
     }
     if node.draining {
         notes.push("draining".to_owned());
+    }
+    if node.storage.as_ref().is_some_and(|storage| storage.low) {
+        notes.push("disk nearly full, gets no new jobs".to_owned());
     }
     for quota in &node.quota {
         let state = match quota.state {

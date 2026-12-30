@@ -30,6 +30,7 @@ mod node;
 mod nodes;
 pub mod pack;
 mod quota;
+mod removal;
 mod reports;
 mod saved;
 mod sched;

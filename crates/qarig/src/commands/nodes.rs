@@ -1,5 +1,5 @@
-//! The commands that manage the hub's nodes: `node add`, `node drain`, `node resume` and
-//! `node forget` (`docs/api.md` §8). They are for people and scripts, not MCP tools.
+//! The commands that manage the hub's nodes: `node add`, `node drain`, `node resume`,
+//! `node remove-dir` and `node forget` (`docs/api.md` §8). They are for people and scripts, not MCP tools.
 
 use std::io::Write as _;
 use std::path::Path;
@@ -8,12 +8,12 @@ use std::time::Duration;
 use qarig_platform::create_private_file;
 use qarig_protocol::api::{
     AddNodeRequest, AddNodeResponse, ForgetNodeResponse, NodeActionRequest, NodeActionResponse,
-    NodeView,
+    NodeView, RemoveDirRequest,
 };
 use qarig_protocol::ids::NodeName;
 use serde_json::json;
 
-use crate::cli::{AddNodeArgs, DrainArgs, NodeNameArgs};
+use crate::cli::{AddNodeArgs, DrainArgs, NodeNameArgs, RemoveDirArgs};
 use crate::client::{ApiClient, REQUEST_TIMEOUT, decode};
 use crate::commands::jobs::is_transient;
 use crate::failure::Failure;
@@ -147,6 +147,53 @@ pub async fn forget(client: &ApiClient, args: NodeNameArgs, out: Output) -> Resu
     } else {
         format!("{} was already forgotten", args.name)
     };
+    print(out, &response, &text)
+}
+
+/// `qarig node remove-dir`: the node looks again, and says why when the directory stays.
+pub async fn remove_dir(
+    client: &ApiClient,
+    args: RemoveDirArgs,
+    out: Output,
+) -> Result<u8, Failure> {
+    let value = client
+        .post(
+            &["api", "v1", "nodes", args.name.as_str(), "remove-dir"],
+            &RemoveDirRequest {
+                path: args.path.clone(),
+            },
+            REQUEST_TIMEOUT,
+        )
+        .await?;
+    let mut response: NodeActionResponse = decode(value)?;
+    loop {
+        let conflict = |message: String| {
+            Failure::new(
+                qarig_protocol::api::ErrorDetail::Conflict { job: None },
+                message,
+            )
+        };
+        let Some(storage) = &response.node.storage else {
+            return Err(conflict(format!(
+                "{} went away; `qarig status --nodes` says later whether `{}` is still there",
+                args.name, args.path
+            )));
+        };
+        let Some(dir) = storage.kept.iter().find(|dir| dir.path == args.path) else {
+            break;
+        };
+        if !dir.removing {
+            let why = dir.refused.as_ref().unwrap_or(&dir.reason);
+            return Err(conflict(format!("`{}` stays: {why}", args.path)));
+        }
+        tokio::time::sleep(DRAIN_POLL).await;
+        match view(client, &args.name).await {
+            Ok(node) => response.node = node,
+            Err(failure) if is_transient(&failure) => tracing::warn!("{failure}; retrying"),
+            Err(failure) => return Err(failure),
+        }
+    }
+    let text = format!("removed {} on {}", args.path, args.name);
     print(out, &response, &text)
 }
 

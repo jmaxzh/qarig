@@ -86,6 +86,34 @@
       "required": [
         "type"
       ]
+    },
+    {
+      "description": "Whether a directory jobs used may be removed (protocol 1.11). Answered with\n`removal_answer`.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "ask_removal"
+        }
+      },
+      "$ref": "#/$defs/AskRemoval",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "What jobs left on the node (protocol 1.11). Latest-only, never queued.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "storage"
+        }
+      },
+      "$ref": "#/$defs/StorageReport",
+      "required": [
+        "type"
+      ]
     }
   ],
   "$defs": {
@@ -201,6 +229,29 @@
         ]
       },
       "pattern": "^[^/\\\\:\\u0000]+$"
+    },
+    "AskRemoval": {
+      "description": "Asks whether a directory these attempts used may be removed. The node removes it only when\nthe answer is [`RemovalVerdict::Free`]; without one it stays. Latest-only, never queued.",
+      "type": "object",
+      "properties": {
+        "attempts": {
+          "description": "The attempts that used the directory, all of this registration of the node.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UsedBy"
+          }
+        },
+        "question": {
+          "description": "Echoed in the answer.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "question",
+        "attempts"
+      ]
     },
     "AttemptNo": {
       "description": "The number of an attempt within its job. The first attempt is 1; a retry is a new\nattempt with the next number.",
@@ -882,6 +933,17 @@
           "items": {
             "$ref": "#/$defs/RunningAttempt"
           }
+        },
+        "workDisk": {
+          "description": "The disk of `[node] worktree_root`, where jobs work (protocol 1.11).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkDisk"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -1204,6 +1266,51 @@
         "leaseEpoch",
         "process",
         "workingDirectory"
+      ]
+    },
+    "KeptDirectory": {
+      "description": "A directory that is old enough to go, but stays.",
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "description": "The bytes in it, if they were measured.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "job": {
+          "description": "The job it was made for.",
+          "$ref": "#/$defs/JobId"
+        },
+        "path": {
+          "description": "The directory on the node.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why it stays.",
+          "type": "string"
+        },
+        "refused": {
+          "description": "Why it was not, the last time a person asked for it.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "removing": {
+          "description": "Whether it is being removed because a person asked for it.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "path",
+        "job",
+        "reason"
       ]
     },
     "KnownEvent": {
@@ -3039,6 +3146,17 @@
         "path": {
           "description": "The directory (at most [`super::limits::MAX_PATH_BYTES`]).",
           "type": "string"
+        },
+        "removeAfter": {
+          "description": "When the node removes it at the earliest, by its clock (protocol 1.11), if no other job goes on\nfrom it. `None`: it stays for good, or the node does not say.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -3556,6 +3674,41 @@
         }
       ]
     },
+    "StorageReport": {
+      "description": "What jobs left on the node. Sent after `welcome` and whenever the node has looked. Latest-only,\nnever queued.",
+      "type": "object",
+      "properties": {
+        "kept": {
+          "description": "What is old enough to go, but stays (at most\n[`super::limits::MAX_KEPT_DIRECTORIES`]).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KeptDirectory"
+          }
+        },
+        "more": {
+          "description": "How many more there are.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 0,
+          "minimum": 0
+        },
+        "root": {
+          "description": "Where worktrees and the directories of series are.",
+          "type": "string"
+        },
+        "usedBytes": {
+          "description": "The bytes in them, as far as they were measured.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "root",
+        "usedBytes",
+        "kept"
+      ]
+    },
     "StreamId": {
       "description": "A node's event stream. Created together with the node's outbox; replaced when the\noutbox is recreated or found to have been restored from a copy.",
       "type": "string",
@@ -4006,6 +4159,40 @@
         "totals"
       ]
     },
+    "UsedBy": {
+      "description": "An attempt that used a directory.",
+      "type": "object",
+      "properties": {
+        "attempt": {
+          "description": "Its number.",
+          "$ref": "#/$defs/AttemptNo"
+        },
+        "job": {
+          "description": "Its job.",
+          "$ref": "#/$defs/JobId"
+        },
+        "jobKey": {
+          "description": "Its job's key, if it came with one.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobKey"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "leaseEpoch": {
+          "description": "Its lease epoch.",
+          "$ref": "#/$defs/LeaseEpoch"
+        }
+      },
+      "required": [
+        "job",
+        "attempt",
+        "leaseEpoch"
+      ]
+    },
     "Verdict": {
       "description": "The agent's own judgement of the thing under test, reported in a structured way.",
       "oneOf": [
@@ -4042,6 +4229,26 @@
       },
       "required": [
         "verdict"
+      ]
+    },
+    "WorkDisk": {
+      "description": "The disk new jobs work on, in every heartbeat.",
+      "type": "object",
+      "properties": {
+        "freeBytes": {
+          "description": "Its free bytes.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "low": {
+          "description": "Whether that is too little for new jobs (`[node] min_free_work_disk_bytes`). The hub gives the node\nnone meanwhile; those that run go on.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "freeBytes",
+        "low"
       ]
     }
   }

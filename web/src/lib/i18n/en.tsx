@@ -209,6 +209,8 @@ export const en = {
       `The screen of ${node ?? 'the machine'} is locked · starts once somebody unlocks it`,
     loggedOut: (node: string | null) =>
       `The agent is not logged in on ${node ?? 'the machine'} · starts once somebody logs in there`,
+    diskLow: (node: string | null) =>
+      `The disk of ${node ?? 'the machine'} is nearly full · starts once there is room`,
     draining: (node: string | null) => `Waiting for ${node ?? 'a node'} to be resumed · it is draining`,
     nodeOffline: (node: string | null) =>
       node === null ? 'Waiting for a node to come online' : `Waiting for ${node} to come online`,

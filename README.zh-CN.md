@@ -214,6 +214,8 @@ permissions = "workspace-write"
 
 **升级节点**：把新版本的文件拷过去，在调度端运行 `qarig node drain mac-mini --wait`，在那台机器上运行 `./qarig node install`，再回调度端运行 `qarig node resume mac-mini`。新版本启动不了时，会自动换回旧程序和旧数据库，并说明原因。如果安装命令自己被打断（比如 SSH 连接断了），再运行一次即可，它会先换回旧版本。macOS 的屏幕录制等权限只授予某个版本的程序，升级后可能要重新授权。调度端用 `qarig up --install` 升级，做法相同。
 
+**任务留下的东西**：最后一个用到它的任务结束一周后删除，删之前先问调度端有没有排队的任务还要用。必须留着的（没提交的改动、里面有 git 仓库、文件还没传回来）会连同原因列在 `qarig status --nodes` 里；确定不要的用 `qarig node remove-dir mac-mini <目录>` 删，但没提交的改动和仓库不会被它删掉。工作目录所在的盘剩余不到 5 GiB 时，这台机器不接新任务。
+
 **移除节点**：在那台机器上运行 `qarig node uninstall`（数据保留），在调度端运行 `qarig node forget mac-mini`。
 
 ### 屏幕和手机

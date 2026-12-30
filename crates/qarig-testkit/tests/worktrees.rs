@@ -125,11 +125,17 @@ impl Fixture {
             .await
     }
 
-    /// Moves the end of every attempt the (stopped) node knows back by `days`.
+    /// Moves every end the (stopped) node and the hub know back by `days`.
     fn age(&self, days: i64) -> TestResult {
         let db = rusqlite::Connection::open(self.cluster.node_data_dir().join("node.db"))?;
         db.execute(
             "UPDATE launches SET ended_at_ms = ended_at_ms - ?1",
+            [days * 24 * 3600 * 1000],
+        )?;
+        let hub = rusqlite::Connection::open(self.cluster.data_dir().join("qarig.db"))?;
+        hub.busy_timeout(PATIENCE)?;
+        hub.execute(
+            "UPDATE jobs SET finished_at_ms = finished_at_ms - ?1",
             [days * 24 * 3600 * 1000],
         )?;
         Ok(())
@@ -374,8 +380,8 @@ async fn a_job_in_a_repository_runs_on_the_node_it_names() -> TestResult {
 }
 
 /// A job ran and finished after the backup was taken; the restored hub ends it as `lost`.
-/// Its worktree belongs to the node, which knows that an agent used it: it stays until it is
-/// old enough and holds nothing to lose, like any other.
+/// The hub has no record that the node ran it, so its worktree does not go for its age. A person
+/// may name it, and then it goes once it holds nothing to lose.
 #[tokio::test]
 async fn the_worktree_of_a_job_lost_in_a_restore_stays_until_it_may_go() -> TestResult {
     let mut f = Fixture::start(|_, _| Ok(())).await?;
@@ -384,6 +390,13 @@ async fn the_worktree_of_a_job_lost_in_a_restore_stays_until_it_may_go() -> Test
     let mut node = f.spawn_node()?;
     f.cluster.node_online().await?;
     node.stop(stop)?;
+    // While the hub still counts it as online it would assign the job, and the backup have that.
+    let api = f.cluster.api()?;
+    eventually(PATIENCE, || async {
+        let nodes = api.get("/api/v1/nodes").await.ok()?;
+        (nodes[0]["online"] == false).then_some(())
+    })
+    .await?;
     let job = f.dispatch(json!({})).await?;
     f.cluster.stop_hub(true).await?;
     let backup = f.base.join("backup");
@@ -433,19 +446,49 @@ async fn the_worktree_of_a_job_lost_in_a_restore_stays_until_it_may_go() -> Test
     // Old enough, but with a file git does not have.
     f.age(8)?;
     let kept = || async {
-        qarig_node::kept_worktrees(&f.cluster.node_data_dir())
+        qarig_node::kept_directories(&f.cluster.node_data_dir())
             .ok()?
             .into_iter()
-            .find(|kept| kept.path == dir)
+            .find(|kept| Path::new(&kept.path) == dir)
     };
     let mut node = f.spawn_node()?;
-    let reason = eventually(PATIENCE, kept).await?.reason;
-    assert!(reason.contains("untracked"), "{reason}");
+    let reason = eventually(PATIENCE, || async {
+        kept()
+            .await
+            .filter(|kept| !kept.reason.contains("could not be asked"))
+    })
+    .await?
+    .reason;
+    assert!(reason.contains("has no record of job"), "{reason}");
+    let api = f.cluster.api()?;
+    let path = json!({ "path": dir.to_string_lossy() });
+    // As the board shows it; null when it is not listed.
+    let listed = || async {
+        let nodes = api.get("/api/v1/nodes").await.ok()?;
+        let kept = nodes[0]["storage"]["kept"].as_array()?;
+        let found = kept.iter().find(|kept| kept["path"] == path["path"]);
+        Some(found.cloned().unwrap_or(Value::Null))
+    };
+    eventually(PATIENCE, || async {
+        listed().await.filter(|dir| !dir.is_null())
+    })
+    .await?;
+    let (status, body) = api.post("/api/v1/nodes/local/remove-dir", &path).await?;
+    assert_eq!(status, 200, "{body}");
+    let left = eventually(PATIENCE, || async {
+        listed().await.filter(|dir| dir["removing"] != true)
+    })
+    .await?;
+    let refused = left["refused"].as_str().unwrap_or_default();
+    assert!(refused.contains("untracked"), "{left}");
     assert!(dir.join("notes.txt").is_file());
-    node.stop(stop)?;
 
+    // With nothing to lose in it, it still does not go by itself.
     std::fs::remove_file(dir.join("notes.txt"))?;
-    let mut node = f.spawn_node()?;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(dir.is_dir());
+    let (status, body) = api.post("/api/v1/nodes/local/remove-dir", &path).await?;
+    assert_eq!(status, 200, "{body}");
     eventually(PATIENCE, || async { (!dir.exists()).then_some(()) }).await?;
     node.stop(stop)?;
     f.cluster.shutdown().await

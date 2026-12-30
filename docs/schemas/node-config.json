@@ -11,11 +11,13 @@
         "data_dir": null,
         "hub_url": "ws://127.0.0.1:7601/v1/node",
         "keep_job_dirs_days": 7,
+        "keep_series_days": 7,
         "keep_worktrees_days": 7,
         "labels": [],
         "max_outbox_bytes": 268435456,
         "max_parallel": 1,
         "min_free_disk_bytes": 1073741824,
+        "min_free_work_disk_bytes": 5368709120,
         "telemetry": true,
         "token_file": null,
         "worktree_root": null
@@ -215,7 +217,14 @@
           "default": "ws://127.0.0.1:7601/v1/node"
         },
         "keep_job_dirs_days": {
-          "description": "How many days a job directory is kept after its job ended, once its files are\nuploaded. One with files the hub never took is kept for 14 days, or this long if\nthat is longer. `0` keeps them for good.",
+          "description": "How many days a job directory is kept after its job ended, once its files are\nuploaded. One with files the hub never took is kept for 14 days, or this long if\nthat is longer; one with evidence or files to send back that it never took stays until\na person removes it (`qarig node remove-dir`). `0` keeps them for good.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 7,
+          "minimum": 0
+        },
+        "keep_series_days": {
+          "description": "How many days the directory of a series of jobs (what came along, what they made, their\ntemporary files) is kept after its last job ended. One with a repository in it is kept however old it is.\n`0` keeps them all.",
           "type": "integer",
           "format": "uint32",
           "default": 7,
@@ -255,6 +264,13 @@
           "type": "integer",
           "format": "uint64",
           "default": 1073741824,
+          "minimum": 0
+        },
+        "min_free_work_disk_bytes": {
+          "description": "The free space the disk of `worktree_root` needs for new jobs. Below it the node gets none;\nthose that run go on. `0`: any is enough.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 5368709120,
           "minimum": 0
         },
         "telemetry": {

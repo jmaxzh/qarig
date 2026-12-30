@@ -80,6 +80,10 @@ pub struct HubSettings {
     /// The same for the files shown as evidence for a check, which nothing can make again; never
     /// shorter than `keep_files_days`. `0` keeps them for good.
     pub keep_evidence_days: u32,
+    /// The most bytes of files that came along with jobs or that commands sent back. Above it the
+    /// hub removes the least recently used ones, but none a job that has not finished needs, none used within a
+    /// day and no evidence. `0`: no limit.
+    pub max_job_files_bytes: u64,
 }
 
 impl Default for HubSettings {
@@ -97,6 +101,7 @@ impl Default for HubSettings {
             stop_grace_s: 30,
             keep_files_days: 30,
             keep_evidence_days: 365,
+            max_job_files_bytes: 20 * 1024 * 1024 * 1024,
         }
     }
 }

@@ -30,6 +30,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0008_person_needed.sql"),
     include_str!("../migrations/0009_setup.sql"),
     include_str!("../migrations/0010_series.sql"),
+    include_str!("../migrations/0011_series_removal.sql"),
 ];
 
 /// The schema version this build writes and reads.
@@ -273,7 +274,7 @@ mod tests {
         )
         .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(migrate(&mut conn).ok(), Some(SCHEMA_VERSION));
-        assert_eq!(SCHEMA_VERSION, 10);
+        assert_eq!(SCHEMA_VERSION, 11);
         let status: Option<String> = conn
             .query_row("SELECT status FROM rate_limits", [], |row| row.get(0))
             .unwrap_or_else(|e| panic!("{e}"));
@@ -377,7 +378,13 @@ mod tests {
         assert!(key.parse::<qarig_protocol::node::JobKey>().is_ok(), "{key}");
         let mut after = rows(&conn);
         for row in &mut after {
-            for added in ["series_bytes", "series_path", "checks_json", "git_commit"] {
+            for added in [
+                "series_remove_at_ms",
+                "series_bytes",
+                "series_path",
+                "checks_json",
+                "git_commit",
+            ] {
                 assert_eq!(row.pop(), Some((added.to_owned(), "Null".to_owned())));
             }
         }

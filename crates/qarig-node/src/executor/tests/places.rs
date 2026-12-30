@@ -3,6 +3,7 @@
 use qarig_protocol::node::SavedFile;
 
 use super::*;
+use crate::hubline::lets_everything_go;
 
 /// A harness whose node runs commands.
 fn commands() -> Harness {
@@ -144,7 +145,7 @@ async fn an_attempt_that_never_started_leaves_nothing() {
 }
 
 /// What a crash left of an attempt that was being prepared goes with the next look; what a job
-/// made stays, however old.
+/// made stays, however old, while the hub cannot be asked.
 #[tokio::test]
 async fn cleaning_up_removes_only_what_no_job_used() {
     let h = commands();
@@ -160,6 +161,79 @@ async fn cleaning_up_removes_only_what_no_job_used() {
     cleanup::pass(&h.ctx, &h.executor, Some(i64::MAX)).await;
     assert_eq!(trees(&h), ["j-7-3"]);
     assert!(!places.temp.exists());
+}
+
+/// A series that was removed for its age is not made again without a word, and one whose removal a
+/// crash interrupted before it was decided can be gone on from.
+#[tokio::test]
+async fn a_job_does_not_go_on_from_a_series_that_was_removed() {
+    let h = commands();
+    lets_everything_go(&h.ctx);
+    for (job, epoch) in [(7, 3), (8, 4)] {
+        h.send(&write(&h, job, epoch, "{out}/r.ini")).await;
+        h.settle().await;
+    }
+    let sql = |sql: &str| {
+        let done = h.ctx.store.with_conn(|conn| conn.execute_batch(sql));
+        done.unwrap_or_else(|e| panic!("{e}"));
+    };
+    sql("UPDATE launches SET ended_at_ms = 1 WHERE lease_epoch = 3");
+    cleanup::pass(&h.ctx, &h.executor, Some(now_ms())).await;
+    assert_eq!(trees(&h), ["j-8-4"]);
+    h.send(&after(write(&h, 9, 5, "{out}/r.ini"), 7, 3)).await;
+    h.settle().await;
+    let rejected = h.of_kind("job_rejected");
+    let detail = rejected[0]["detail"].as_str().unwrap_or_default();
+    assert!(detail.contains("was removed: start a new job"), "{detail}");
+    assert_eq!(rejected[0]["reason"], "workspace_unavailable");
+    assert_eq!(trees(&h), ["j-8-4"]);
+
+    sql("UPDATE series SET removing_at_ms = 5 WHERE id = 4");
+    h.send(&after(write(&h, 10, 6, "{out}/r.ini"), 8, 4)).await;
+    h.settle().await;
+    let out = h.ctx.worktrees.root.join("j-8-4").join("out");
+    assert_eq!(round(&out.join("8").join("r.ini")), "[a]\n\tround = 4\n");
+    assert_eq!(round(&out.join("10").join("r.ini")), "[a]\n\tround = 6\n");
+    // Its time counts from the last job, which has just ended.
+    sql("UPDATE launches SET ended_at_ms = 1 WHERE lease_epoch = 4");
+    cleanup::pass(&h.ctx, &h.executor, Some(now_ms())).await;
+    assert_eq!(trees(&h), ["j-8-4"]);
+}
+
+/// While a job runs, or another of its series, nothing of it goes, whatever the clock says.
+#[tokio::test]
+async fn a_series_stays_while_a_job_of_it_runs() {
+    let h = harness(Script::Hang);
+    lets_everything_go(&h.ctx);
+    let first = h.start_job(7, 3);
+    h.send(&first).await;
+    let runs = |epoch: u64| {
+        let running = h.executor.running();
+        running
+            .iter()
+            .any(|r| r.lease_epoch.get() == epoch && r.phase == AttemptPhase::Running)
+    };
+    until("the first job", || runs(3)).await;
+    let out = h.ctx.worktrees.root.join("j-7-3").join("out").join("7");
+    std::fs::write(out.join("made"), "x").unwrap_or_else(|e| panic!("{e}"));
+    let late = Some(now_ms() + 1000 * 24 * 3600 * 1000);
+    cleanup::pass(&h.ctx, &h.executor, late).await;
+    assert!(out.join("made").is_file());
+    h.executor.stop_job(&stop(7, 3)).await;
+    h.settle().await;
+    h.send(&after(h.start_job(8, 4), 7, 3)).await;
+    until("the second job", || runs(4)).await;
+    cleanup::pass(&h.ctx, &h.executor, late).await;
+    assert!(out.join("made").is_file());
+    h.executor.stop_job(&stop(8, 4)).await;
+    h.settle().await;
+    let tree_gone = h
+        .ctx
+        .store
+        .with_conn(|conn| conn.execute("UPDATE launches SET tree_gone = 1", []));
+    tree_gone.unwrap_or_else(|e| panic!("{e}"));
+    cleanup::pass(&h.ctx, &h.executor, late).await;
+    assert_eq!(trees(&h), [""; 0]);
 }
 
 /// Files the node had not sent back when it stopped are sent after the next start.
@@ -195,6 +269,13 @@ async fn files_are_sent_back_after_a_restart_too() {
     });
     undo.unwrap_or_else(|e| panic!("{e}"));
     let next = Executor::new(h.ctx.clone());
+    // While its disk is away nothing is said of a file, or it would pass for never made.
+    let marker = h.ctx.worktrees.root.join(worktree::ROOT_MARKER);
+    std::fs::remove_file(&marker).unwrap_or_else(|e| panic!("{e}"));
+    next.put_away_rest(Vec::new()).await;
+    next.idle().await;
+    assert!(h.of_kind("saved_files").is_empty());
+    std::fs::write(&marker, "").unwrap_or_else(|e| panic!("{e}"));
     next.put_away_rest(Vec::new()).await;
     let again: Vec<SavedFile> =
         serde_json::from_value(saved().await[0]["files"].clone()).unwrap_or_else(|e| panic!("{e}"));

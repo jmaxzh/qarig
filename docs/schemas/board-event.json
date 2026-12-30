@@ -926,6 +926,51 @@
         "untrusted"
       ]
     },
+    "KeptDirectory": {
+      "description": "A directory that is old enough to go, but stays.",
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "description": "The bytes in it, if they were measured.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "job": {
+          "description": "The job it was made for.",
+          "$ref": "#/$defs/JobId"
+        },
+        "path": {
+          "description": "The directory on the node.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why it stays.",
+          "type": "string"
+        },
+        "refused": {
+          "description": "Why it was not, the last time a person asked for it.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "removing": {
+          "description": "Whether it is being removed because a person asked for it.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "path",
+        "job",
+        "reason"
+      ]
+    },
     "Label": {
       "description": "A scheduling label: `[a-z0-9][a-z0-9._-]{0,63}`.",
       "type": "string",
@@ -1131,6 +1176,18 @@
           "items": {
             "$ref": "#/$defs/RuntimeView"
           }
+        },
+        "storage": {
+          "description": "What jobs left on its disk; `null` when it has not said (offline, or a node before protocol\n1.11).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StorageView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "tunnel": {
           "description": "The SSH tunnel the hub keeps to it (`[nodes.<name>] ssh`); `null` when none is\nconfigured.",
@@ -1795,6 +1852,18 @@
         "path": {
           "description": "The directory on the node.",
           "type": "string"
+        },
+        "removeAfter": {
+          "description": "When the node removes it at the earliest (its clock), if no other job goes on from it; `null` when it\nstays for good or the node does not say. `NodeView.storage` lists what stays longer.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -2225,6 +2294,55 @@
         "requestedBy"
       ]
     },
+    "StorageView": {
+      "description": "What jobs left on a node's disk (`NodeView.storage`).",
+      "type": "object",
+      "properties": {
+        "freeBytes": {
+          "description": "The free bytes of its disk.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "kept": {
+          "description": "Those that are old enough to go, but stay. `POST /api/v1/nodes/{name}/remove-dir` removes one.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KeptDirectory"
+          }
+        },
+        "low": {
+          "description": "Whether that is too little for new jobs: the node gets none until there is room.",
+          "type": "boolean"
+        },
+        "more": {
+          "description": "How many more there are.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "root": {
+          "description": "Where worktrees and the directories of series are.",
+          "type": "string"
+        },
+        "usedBytes": {
+          "description": "The bytes in the directories jobs left, as far as they were measured.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "root",
+        "low",
+        "usedBytes",
+        "kept",
+        "more"
+      ]
+    },
     "StorageWarning": {
       "description": "A limit that keeps the hub from storing files of nodes. Jobs run on and their steps, usage\nand results arrive; the nodes keep the files and the hub asks for them again once it has\nroom.",
       "type": "object",
@@ -2623,6 +2741,11 @@
           "description": "Another job works in the directory it goes on in: `heldBy`.",
           "type": "string",
           "const": "series"
+        },
+        {
+          "description": "The disk jobs work on is nearly full on every eligible node. The job starts by itself once\nthere is room.",
+          "type": "string",
+          "const": "disk_low"
         },
         {
           "description": "A reason this version does not know. Read only; the hub never produces it.",

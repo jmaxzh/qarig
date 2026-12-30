@@ -18,10 +18,10 @@ use qarig_protocol::ids::{
 };
 use qarig_protocol::node::auth::{AuthRole, AuthTranscript, NodeToken, Nonce};
 use qarig_protocol::node::{
-    Authenticate, EventBatch, EventEnvelope, Heartbeat, Hello, HubFrame, KnownEvent, NodeEvent,
-    NodeFrame, NodeInfo, OsInfo, OutboxStats, PROTOCOL_VERSION, ProtocolVersion, Rejected,
-    ResourceInfo, ResourceStatus, RunningAttempt, RuntimeInfo, Software, Welcome, decode_frame,
-    encode_frame,
+    AskRemoval, Authenticate, EventBatch, EventEnvelope, Heartbeat, Hello, HubFrame, KnownEvent,
+    NodeEvent, NodeFrame, NodeInfo, OsInfo, OutboxStats, PROTOCOL_VERSION, ProtocolVersion,
+    Rejected, RemovalVerdict, ResourceInfo, ResourceStatus, RunningAttempt, RuntimeInfo, Software,
+    UsedBy, Welcome, WorkDisk, decode_frame, encode_frame,
 };
 use qarig_protocol::usage::RateLimitSnapshot;
 use serde::Serialize;
@@ -578,6 +578,33 @@ impl FakeNode {
         self.send_heartbeat(running, resources, vec![]).await
     }
 
+    /// A heartbeat with the state of the disk jobs work on.
+    pub async fn heartbeat_disk(
+        &mut self,
+        running: Vec<RunningAttempt>,
+        work_disk: Option<WorkDisk>,
+    ) -> TestResult {
+        let mut heartbeat = self.heartbeat_of(running);
+        heartbeat.work_disk = work_disk;
+        self.send(&NodeFrame::Heartbeat(heartbeat)).await
+    }
+
+    /// Asks whether what these attempts used may go; the verdict and the job it names.
+    pub async fn ask(
+        &mut self,
+        attempts: Vec<UsedBy>,
+    ) -> TestResult<(RemovalVerdict, Option<u64>)> {
+        let question = 40 + attempts.len() as u64;
+        self.send(&NodeFrame::AskRemoval(AskRemoval { question, attempts }))
+            .await?;
+        match self.command().await? {
+            HubFrame::RemovalAnswer(answer) if answer.question == question => {
+                Ok((answer.verdict, answer.job.map(JobId::get)))
+            }
+            other => Err(format!("expected removal_answer, got {other:?}").into()),
+        }
+    }
+
     /// A heartbeat of an idle node that reports these quotas.
     pub async fn heartbeat_quota(&mut self, rate_limits: Vec<RateLimitSnapshot>) -> TestResult {
         self.send_heartbeat(vec![], vec![], rate_limits).await
@@ -589,17 +616,24 @@ impl FakeNode {
         resources: Vec<ResourceStatus>,
         rate_limits: Vec<RateLimitSnapshot>,
     ) -> TestResult {
-        let frame = NodeFrame::Heartbeat(Heartbeat {
+        let mut heartbeat = self.heartbeat_of(running);
+        heartbeat.resources = resources;
+        heartbeat.rate_limits = rate_limits;
+        self.send(&NodeFrame::Heartbeat(heartbeat)).await
+    }
+
+    fn heartbeat_of(&self, running: Vec<RunningAttempt>) -> Heartbeat {
+        Heartbeat {
             node_time: Timestamp::now(),
             boot_id: self.spec.boot.clone(),
             running,
-            resources,
+            resources: vec![],
             free_disk_bytes: None,
-            rate_limits,
+            work_disk: None,
+            rate_limits: vec![],
             outbox: OutboxStats::default(),
             draining: false,
-        });
-        self.send(&frame).await
+        }
     }
 
     pub async fn close(mut self) -> TestResult {

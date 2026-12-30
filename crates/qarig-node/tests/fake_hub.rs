@@ -210,11 +210,20 @@ impl HubConn {
         let _ = self.outgoing.send(None);
     }
 
-    /// The next frame, or `None` when the node closed the connection.
+    /// The next frame, or `None` when the node closed the connection. What it asks before it
+    /// removes something is answered.
     async fn next(&mut self) -> Option<Value> {
-        tokio::time::timeout(WAIT, self.incoming.recv())
-            .await
-            .unwrap_or_else(|_| panic!("no frame from the node in time"))
+        loop {
+            let frame = tokio::time::timeout(WAIT, self.incoming.recv())
+                .await
+                .unwrap_or_else(|_| panic!("no frame from the node in time"))?;
+            if frame["type"] != "ask_removal" {
+                return Some(frame);
+            }
+            self.send_value(&serde_json::json!({
+                "type": "removal_answer", "question": frame["question"], "verdict": "free",
+            }));
+        }
     }
 
     /// The next frame of type `kind`, skipping heartbeats and other latest-only frames.
@@ -228,8 +237,14 @@ impl HubConn {
                 return serde_json::from_value(frame).unwrap_or_else(|e| panic!("{e}"));
             }
             assert!(
-                ["heartbeat", "node_info", "event_batch", "probe_result"]
-                    .contains(&frame["type"].as_str().unwrap_or_default()),
+                [
+                    "heartbeat",
+                    "node_info",
+                    "event_batch",
+                    "probe_result",
+                    "storage"
+                ]
+                .contains(&frame["type"].as_str().unwrap_or_default()),
                 "unexpected frame while waiting for `{kind}`: {frame}"
             );
         }
@@ -711,6 +726,7 @@ impl Setup {
         config.policy.workspace_roots = vec![self.work()];
         config.policy.mcp_commands = self.mcp_commands.clone();
         config.node.min_free_disk_bytes = 0;
+        config.node.min_free_work_disk_bytes = 0;
         let mut runtimes = RuntimeRegistry::new();
         runtimes.register(self.runtime.clone());
         let mut options = NodeOptions::new(
@@ -1375,22 +1391,28 @@ async fn a_job_directory_goes_a_week_after_its_files_were_uploaded() -> TestResu
     let mut conn = hub.connection().await;
     hub.accept(&mut conn, &setup.key(), |_, _| {}).await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let mut events = Vec::new();
     while dir.path().exists() {
         assert!(
             tokio::time::Instant::now() < deadline,
             "the directory stays"
         );
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        // Answers what the node asks first.
+        let next = tokio::time::timeout(Duration::from_millis(50), conn.next()).await;
+        if let Ok(Some(frame)) = next {
+            events.extend(frame["events"].as_array().cloned().unwrap_or_default());
+        }
     }
     // Ignored, not answered with notices about missing files; the next job's events follow.
     conn.send_value(&collect);
     conn.send_value(&setup.start_job(2, 2));
-    let events = conn
+    let later = conn
         .events_until(|e| {
             e.iter()
                 .any(|e| e["event"]["kind"] == "job_finished" && e["event"]["job"] == 2)
         })
         .await;
+    events.extend(later);
     let artifacts = events
         .iter()
         .filter(|e| e["event"]["kind"] == "artifact")

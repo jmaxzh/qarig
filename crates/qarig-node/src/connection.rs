@@ -25,8 +25,10 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{self, Message};
 use url::Url;
 
+use crate::cleanup::kept;
 use crate::context::Context;
 use crate::executor::Executor;
+use crate::hubline::HubLine;
 use crate::info;
 use crate::quota;
 use crate::store::{AckOutcome, SendCursor};
@@ -143,6 +145,7 @@ impl Connector {
                 return;
             }
             let closed = self.connect_once(shutdown).await;
+            self.ctx.hub.close();
             self.ctx.blobs.set_token(None);
             let delay = match closed {
                 Closed::Shutdown => return,
@@ -331,6 +334,8 @@ impl Connector {
         heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut last_seen = Instant::now();
         store.committed().notify_one();
+        let mut asked = self.ctx.hub.open(negotiated);
+        self.ctx.hub.storage_due.notify_one();
 
         loop {
             tokio::select! {
@@ -375,6 +380,19 @@ impl Connector {
                 () = self.ctx.info_due.notified() => {
                     let frame = NodeFrame::NodeInfo(info::node_info(&self.ctx, negotiated));
                     if send(&mut sink, &frame).await.is_err() {
+                        return Closed::Established;
+                    }
+                }
+                Some(frame) = asked.recv() => {
+                    if send(&mut sink, &frame).await.is_err() {
+                        return Closed::Established;
+                    }
+                }
+                () = self.ctx.hub.storage_due.notified() => {
+                    if HubLine::known(negotiated)
+                        && let Some(report) = kept::report(&self.ctx)
+                        && send(&mut sink, &NodeFrame::Storage(report)).await.is_err()
+                    {
                         return Closed::Established;
                     }
                 }
@@ -496,6 +514,10 @@ impl Connector {
                 tracing::info!(accepts_new_work = settings.accepts_new_work,
                     paused = ?settings.paused_reason, "the hub changed this node's settings");
                 *interval = heartbeat_interval(settings.heartbeat_interval_s);
+            }
+            HubFrame::RemovalAnswer(answer) => self.ctx.hub.answered(answer),
+            HubFrame::RemoveDirectory(remove) if compatible => {
+                kept::remove_named(&self.ctx, &self.executor, &remove.path);
             }
             HubFrame::Rejected(rejected) => return Next::Close(Closed::Rejected(rejected)),
             _ => {}

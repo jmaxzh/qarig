@@ -16,4 +16,9 @@ path: string,
 /**
  * The bytes in it after the last job that ended.
  */
-bytes: number, };
+bytes: number, 
+/**
+ * When the node removes it at the earliest (its clock), if no other job goes on from it; `null` when it
+ * stays for good or the node does not say. `NodeView.storage` lists what stays longer.
+ */
+removeAfter: string | null, };
