@@ -208,6 +208,7 @@ function job(input: AuthoredJob): DemoJob {
     continues: demoContinues(input.id),
     setup: null,
     setupFor: null,
+    repairFor: null,
     attempts: input.state === 'queued' ? 0 : 1,
     queuedAt: input.queuedAt,
     startedAt: input.startedAt,

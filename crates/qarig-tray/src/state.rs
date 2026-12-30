@@ -410,7 +410,10 @@ mod tests {
             assert_eq!(needs.len(), usize::from(full), "{free:?}");
             said.extend(needs);
         }
-        assert!(said.iter().all(|need| need.reason == Reason::HereFull && need.reason.interrupts()));
+        assert!(
+            said.iter()
+                .all(|need| need.reason == Reason::HereFull && need.reason.interrupts())
+        );
         model.free_here(gib(1), 0);
         assert_eq!(model.view(&at(0)).needs, []);
     }

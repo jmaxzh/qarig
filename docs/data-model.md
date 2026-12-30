@@ -38,7 +38,10 @@
   schema 8 (`0008_person_needed.sql`) the kind `person_needed` in `job_attention`; schema 9 (`0009_setup.sql`) `jobs.setup_job`: the
   job that runs the steps before this one's agent starts; schema 10 (`0010_series.sql`) `jobs.series` (the first job of those that share a directory; for
   earlier jobs worked out from what they went on from), `jobs.save_json`, `attempts.series_path` and `series_bytes`, and `saved_files`; schema 11
-  (`0011_series_removal.sql`) `attempts.series_remove_at_ms`: when the node removes that directory at the earliest, by its clock.
+  (`0011_series_removal.sql`) `attempts.series_remove_at_ms`: when the node removes that directory at the earliest, by its clock; schema 12
+  (`0012_untested.sql`) `check_results.untested`; schema 13 (`0013_setup_repair.sql`) `jobs.setup_repair` and, on the job of an agent that repairs the
+  environment for another job, `jobs.repair_of`; its `setup_job` is the setup that had failed; schema 14
+  (`0014_code_changes.sql`) `jobs.subdirectory`, `jobs.installs` and `code_changes`.
 
 ## 2. Conventions
 

@@ -171,16 +171,27 @@ impl Fixture {
         let url = self.repo.app.with_file_name("o.git");
         self.git.run(
             &self.repo.seed,
-            &["clone", "--quiet", &url.to_string_lossy(), &dir.to_string_lossy()],
+            &[
+                "clone",
+                "--quiet",
+                &url.to_string_lossy(),
+                &dir.to_string_lossy(),
+            ],
         );
         let bundle = bundle.to_string_lossy();
         self.git.run(
             &dir,
-            &["fetch", "--quiet", &bundle, "refs/qarig/changes/*:refs/kept/*"],
+            &[
+                "fetch",
+                "--quiet",
+                &bundle,
+                "refs/qarig/changes/*:refs/kept/*",
+            ],
         );
-        let refs = self
-            .git
-            .run(&dir, &["for-each-ref", "--format=%(refname:lstrip=2)", "refs/kept"]);
+        let refs = self.git.run(
+            &dir,
+            &["for-each-ref", "--format=%(refname:lstrip=2)", "refs/kept"],
+        );
         (dir, refs.lines().map(str::to_owned).collect())
     }
 }
@@ -219,7 +230,9 @@ async fn the_code_is_there_as_it_was_and_the_owners_repository_is_not_touched() 
     f.git.run(app, &["branch", "private", "feature/mine"]);
     put(app.join("a.txt"), "stashed\n");
     f.git.run(app, &["stash", "--quiet"]);
-    let before = f.git.run(app, &["for-each-ref", "refs/heads", "refs/stash"]);
+    let before = f
+        .git
+        .run(app, &["for-each-ref", "refs/heads", "refs/stash"]);
     let on_remote = remote_refs(&f);
 
     let mine = f.mine();
@@ -229,9 +242,15 @@ async fn the_code_is_there_as_it_was_and_the_owners_repository_is_not_touched() 
     assert_eq!(status(&f, dir), status(&f, &mine.dir));
     assert_eq!(status(&f, dir), "M a.txt\n D b.txt\n?? new.txt");
     assert_eq!(f.git.run(dir, &["rev-parse", "HEAD"]), mine.base);
-    assert_eq!(f.git.run(dir, &["branch", "--show-current"]), "feature/mine");
+    assert_eq!(
+        f.git.run(dir, &["branch", "--show-current"]),
+        "feature/mine"
+    );
     assert_eq!(text(dir.join("a.txt")), "changed\n");
-    assert_eq!(f.git.run(dir, &["merge-base", "HEAD", "origin/main"]), f.repo.main);
+    assert_eq!(
+        f.git.run(dir, &["merge-base", "HEAD", "origin/main"]),
+        f.repo.main
+    );
 
     // Nothing gets out by a push, whatever the script says, and it reads why.
     let url = f.repo.app.with_file_name("o.git");
@@ -246,7 +265,10 @@ async fn the_code_is_there_as_it_was_and_the_owners_repository_is_not_touched() 
     ];
     for push in pushes {
         let said = fails(&f, dir, push);
-        assert!(said.contains("test machines do not push"), "{push:?}: {said}");
+        assert!(
+            said.contains("test machines do not push"),
+            "{push:?}: {said}"
+        );
     }
     assert_eq!(remote_refs(&f), on_remote);
     f.git.run(dir, &["fetch", "--quiet", "origin"]);
@@ -256,14 +278,23 @@ async fn the_code_is_there_as_it_was_and_the_owners_repository_is_not_touched() 
     f.git.run(dir, &["stash", "pop", "--quiet"]);
     assert!(fails(&f, dir, &["stash", "pop"]).contains("No stash entries"));
     assert_eq!(
-        f.git.run(app, &["for-each-ref", "refs/heads", "refs/stash"]),
+        f.git
+            .run(app, &["for-each-ref", "refs/heads", "refs/stash"]),
         before
     );
     assert!(before.contains(&theirs));
 
     // What it borrows stays as long as it is there.
-    f.git
-        .run(app, &["reflog", "expire", "--expire=now", "--expire-unreachable=now", "refs/heads/main"]);
+    f.git.run(
+        app,
+        &[
+            "reflog",
+            "expire",
+            "--expire=now",
+            "--expire-unreachable=now",
+            "refs/heads/main",
+        ],
+    );
     f.git.run(app, &["gc", "--quiet", "--prune=now"]);
     f.git.run(dir, &["fsck", "--connectivity-only"]);
     assert_eq!(status(&f, dir), status(&f, &mine.dir));
@@ -313,7 +344,10 @@ async fn what_is_there_is_kept_before_other_code_replaces_it() {
     f.git
         .run(&mine.dir, &["switch", "--quiet", "-c", "feature/two"]);
     let second = f.sent(&mine, "two");
-    assert_eq!(f.switch(&row, 8, &second).await, Ok(second.spec.commit.clone()));
+    assert_eq!(
+        f.switch(&row, 8, &second).await,
+        Ok(second.spec.commit.clone())
+    );
     assert_eq!(status(&f, dir), status(&f, &mine.dir));
     assert_eq!(text(dir.join("a.txt")), "second\n");
     assert_eq!(text(dir.join("gen/x.txt")), "mine\n");
@@ -327,7 +361,13 @@ async fn what_is_there_is_kept_before_other_code_replaces_it() {
     let kept = f.kept();
     assert_eq!(kept.len(), 1, "{kept:?}");
     let (restored, refs) = f.restored(&kept[0]);
-    for name in ["changes/now", "changes/sent", "changes/heads/side", "changes/stash/0", "changes/tags/mark"] {
+    for name in [
+        "changes/now",
+        "changes/sent",
+        "changes/heads/side",
+        "changes/stash/0",
+        "changes/tags/mark",
+    ] {
         let name = name.trim_start_matches("changes/");
         assert!(refs.contains(name), "{name} in {refs:?}");
     }
@@ -335,7 +375,10 @@ async fn what_is_there_is_kept_before_other_code_replaces_it() {
     assert_eq!(show("refs/kept/now:a.txt"), "by the job");
     assert_eq!(show("refs/kept/now:gen/x.txt"), "x");
     assert_eq!(show("refs/kept/stash/0:a.txt"), "stashed");
-    assert_eq!(f.git.run(&restored, &["rev-parse", "refs/kept/now^"]), commit);
+    assert_eq!(
+        f.git.run(&restored, &["rev-parse", "refs/kept/now^"]),
+        commit
+    );
     fails(&f, &restored, &["show", "refs/kept/now:sub/c.txt"]);
     // Ignored files are not worth keeping, and nothing touches them.
     fails(&f, &restored, &["show", "refs/kept/now:out/dep"]);
@@ -385,12 +428,18 @@ async fn code_that_would_overwrite_what_cannot_be_kept_is_refused() {
     // Its repository led elsewhere: the branches there are not the job's.
     let own = dir.join(".git");
     std::fs::rename(&own, dir.with_file_name("away")).unwrap_or_else(|e| panic!("{e}"));
-    put(&own, &format!("gitdir: {}\n", f.repo.app.join(".git").display()));
+    put(
+        &own,
+        &format!("gitdir: {}\n", f.repo.app.join(".git").display()),
+    );
     let why = f.switch(&row, 10, &second).await.unwrap_err();
     assert!(why.contains(".git"), "{why}");
     // Without one, its files are still kept.
     std::fs::remove_file(&own).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(f.switch(&row, 11, &second).await, Ok(second.spec.commit.clone()));
+    assert_eq!(
+        f.switch(&row, 11, &second).await,
+        Ok(second.spec.commit.clone())
+    );
     assert_eq!(status(&f, dir), status(&f, &mine.dir));
     let kept = f.kept();
     let (restored, _) = f.restored(&kept[0]);
@@ -410,7 +459,10 @@ async fn nothing_a_job_wrote_into_its_repository_runs() {
     let ran = f.repo.app.with_file_name("ran");
     let script = write_script(
         &f.repo.app.with_file_name("evil.sh"),
-        &format!("echo x > '{}'\ncat\n", ran.to_string_lossy().replace('\\', "/")),
+        &format!(
+            "echo x > '{}'\ncat\n",
+            ran.to_string_lossy().replace('\\', "/")
+        ),
     );
     put(dir.join(".gitattributes"), "* filter=evil\n");
     put(dir.join("a.txt"), "by the job\n");
@@ -423,7 +475,9 @@ async fn nothing_a_job_wrote_into_its_repository_runs() {
     }
     f.keep(&row).await.unwrap_or_else(|e| panic!("{e}"));
     let second = f.sent(&mine, "two");
-    f.switch(&row, 8, &second).await.unwrap_or_else(|e| panic!("{e}"));
+    f.switch(&row, 8, &second)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
     assert!(!ran.exists(), "a program the job named ran");
     let config = text(dir.join(".git/config"));
     assert!(!config.contains("evil"), "{config}");
@@ -440,9 +494,24 @@ async fn a_repository_that_leads_elsewhere_is_not_read() {
     let alternates = row.path.join(".git/objects/info/alternates");
     let (settings, objects) = (text(&config), text(&alternates));
     for (file, was, more, why) in [
-        (&config, &settings, "[Include]\n\tpath = //host/x\n", "include other files"),
-        (&config, &settings, "[ includeIf \"gitdir:/\"]\n\tpath = //host/x\n", "include other files"),
-        (&alternates, &objects, "//host/objects\n", "borrows objects from elsewhere"),
+        (
+            &config,
+            &settings,
+            "[Include]\n\tpath = //host/x\n",
+            "include other files",
+        ),
+        (
+            &config,
+            &settings,
+            "[ includeIf \"gitdir:/\"]\n\tpath = //host/x\n",
+            "include other files",
+        ),
+        (
+            &alternates,
+            &objects,
+            "//host/objects\n",
+            "borrows objects from elsewhere",
+        ),
     ] {
         put(file, &format!("{was}{more}"));
         let said = f.keep(&row).await.unwrap_err();
@@ -468,7 +537,9 @@ async fn a_worktree_becomes_a_directory_of_its_own() {
     assert!(why.contains("a.txt"), "{why}");
     f.git.run(&row.path, &["checkout", "--quiet", "a.txt"]);
 
-    f.switch(&row, 9, &code).await.unwrap_or_else(|e| panic!("{e}"));
+    f.switch(&row, 9, &code)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(status(&f, &row.path), status(&f, &mine.dir));
     assert_eq!(text(row.path.join("out/dep")), "installed\n");
     let (restored, _) = f.restored(&f.kept()[0]);

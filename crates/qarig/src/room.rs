@@ -33,8 +33,7 @@ pub async fn note(client: &ApiClient, home: &Home, dir: Option<&Path>) -> Option
 
 /// The machine with the most room that takes commands.
 async fn roomiest(client: &ApiClient, room: u64) -> Option<String> {
-    let nodes: Vec<NodeView> =
-        decode(client.get(&["api", "v1", "nodes"], &[]).await.ok()?).ok()?;
+    let nodes: Vec<NodeView> = decode(client.get(&["api", "v1", "nodes"], &[]).await.ok()?).ok()?;
     nodes
         .iter()
         .filter(|node| node.online && node.commands && !node.local)

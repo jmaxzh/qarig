@@ -23,8 +23,8 @@ use tokio::time::Instant;
 use crate::apply::Applied;
 use crate::changes;
 use crate::cli::{
-    AnswerArgs, ApplyArgs, ContinueArgs, DispatchArgs, LogsArgs, MessageArgs, ReportArgs, ReviewArgs,
-    RunCommandArgs, SetupArgs, StatusArgs, StopArgs, WaitArgs,
+    AnswerArgs, ApplyArgs, ContinueArgs, DispatchArgs, LogsArgs, MessageArgs, ReportArgs,
+    ReviewArgs, RunCommandArgs, SetupArgs, StatusArgs, StopArgs, WaitArgs,
 };
 use crate::client::{
     ApiClient, MESSAGE_TIMEOUT, REQUEST_TIMEOUT, WAIT_MARGIN, decode, query_pairs,
@@ -259,6 +259,7 @@ fn setup_request(args: SetupArgs) -> Result<Option<SetupRequest>, Failure> {
         steps,
         args.setup_of,
         args.setup_timeout_s,
+        args.no_setup_repair.then_some(false),
     ))
 }
 
@@ -644,7 +645,9 @@ pub async fn run(
     };
     let finished: JobView = decode(view.clone())?;
     let changed = match &request.local {
-        Some(_) => Some(after_local(client, home, &finished, args.local.as_deref(), args.apply).await),
+        Some(_) => {
+            Some(after_local(client, home, &finished, args.local.as_deref(), args.apply).await)
+        }
         None => None,
     };
     if out.json {
@@ -759,14 +762,20 @@ fn say_changes(
                 }
             }
         }
-        None => println!("what it changed in the code is not known yet: qarig status {}", job.get()),
+        None => println!(
+            "what it changed in the code is not known yet: qarig status {}",
+            job.get()
+        ),
     }
     match applied {
         Some(Ok(applied)) => print!("{}", changes::applied_text(applied)),
         Some(Err(e)) => eprintln!("{}", e.error.message),
         None => {}
     }
-    println!("next round: qarig run --in {} --local -- COMMAND", job.get());
+    println!(
+        "next round: qarig run --in {} --local -- COMMAND",
+        job.get()
+    );
 }
 
 /// `qarig apply`.

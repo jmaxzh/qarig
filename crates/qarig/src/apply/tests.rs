@@ -26,7 +26,9 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .unwrap_or_else(|e| panic!("{e}"));
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "git {args:?}: {error}");
-    String::from_utf8_lossy(&output.stdout).trim_end().to_owned()
+    String::from_utf8_lossy(&output.stdout)
+        .trim_end()
+        .to_owned()
 }
 
 fn put(path: PathBuf, text: &str) {
@@ -72,12 +74,23 @@ impl Fixture {
         let commit = |name: &str| {
             git(&there, &["add", "--all", "--force", ":!out"]);
             git(&there, &["commit", "-q", "--allow-empty", "-m", name]);
-            git(&there, &["update-ref", &format!("refs/qarig/changes/{name}"), "HEAD"]);
+            git(
+                &there,
+                &["update-ref", &format!("refs/qarig/changes/{name}"), "HEAD"],
+            );
         };
-        for name in git(&self.top, &["ls-files", "--cached", "--others", "--exclude-standard"]).lines() {
+        for name in git(
+            &self.top,
+            &["ls-files", "--cached", "--others", "--exclude-standard"],
+        )
+        .lines()
+        {
             let from = self.top.join(name);
             if from.exists() {
-                put(there.join(name), &std::fs::read_to_string(from).unwrap_or_default());
+                put(
+                    there.join(name),
+                    &std::fs::read_to_string(from).unwrap_or_default(),
+                );
             } else {
                 let _ = std::fs::remove_file(there.join(name));
             }
@@ -171,7 +184,12 @@ fn files_are_written_and_nothing_else_changes() -> TestResult {
     let left = std::fs::read_dir(f.top.join(".git"))?
         .flatten()
         .filter(|entry| entry.path().is_dir())
-        .any(|entry| entry.file_name().to_string_lossy().starts_with("qarig-apply"));
+        .any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("qarig-apply")
+        });
     assert!(!left);
     Ok(())
 }
@@ -186,9 +204,24 @@ fn one_conflict_and_nothing_is_written() {
         put(there.join("new"), "theirs\n");
     };
     let cases: [(&str, Work, Meanwhile, &str); 6] = [
-        ("changed here", other, |f| put(f.top.join("b"), "mine\n"), "you changed it meanwhile"),
-        ("made here", other, |f| put(f.top.join("new"), "mine\n"), "you changed it meanwhile"),
-        ("deleted here", other, |f| drop(std::fs::remove_file(f.top.join("b"))), "you changed it meanwhile"),
+        (
+            "changed here",
+            other,
+            |f| put(f.top.join("b"), "mine\n"),
+            "you changed it meanwhile",
+        ),
+        (
+            "made here",
+            other,
+            |f| put(f.top.join("new"), "mine\n"),
+            "you changed it meanwhile",
+        ),
+        (
+            "deleted here",
+            other,
+            |f| drop(std::fs::remove_file(f.top.join("b"))),
+            "you changed it meanwhile",
+        ),
         (
             "hidden here",
             other,
@@ -220,7 +253,10 @@ fn one_conflict_and_nothing_is_written() {
         meanwhile(&f);
         let before = f.all();
         let said = f.apply(&bundle).unwrap_err();
-        assert!(said.starts_with("nothing was written") && said.contains(why), "{name}: {said}");
+        assert!(
+            said.starts_with("nothing was written") && said.contains(why),
+            "{name}: {said}"
+        );
         assert_eq!(f.all(), before, "{name}");
     }
 }

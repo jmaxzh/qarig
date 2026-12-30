@@ -39,9 +39,10 @@ A decision is changed by adding a new ADR that supersedes the old one, never by 
 | [0032](0032-waiting-for-a-person.md) | What only a person can do: the job waits, says so once and starts by itself | Accepted |
 | [0033](0033-commands-without-an-agent.md) | Commands without an agent: a job that is only a program | Amended by 0035, 0036, 0038 |
 | [0034](0034-tray.md) | A tray program: the board one click away, and what needs a person said once | Accepted |
-| [0035](0035-setup-before-the-agent.md) | A setup before the agent: a job can wait for another one | Accepted |
+| [0035](0035-setup-before-the-agent.md) | A setup before the agent: a job can wait for another one | Amended by 0040 |
 | [0036](0036-a-directory-for-a-series-of-jobs.md) | A directory for a series of jobs, files in and out of it, and evidence for a year | Amended by 0037 |
 | [0037](0037-removing-what-jobs-left.md) | Removing what jobs left: by age, and only with the hub's word | Accepted |
 | [0038](0038-what-an-agent-is-told.md) | What an agent is told: work goes through qarig, and the machine picks its shell | Accepted |
 | [0039](0039-what-was-not-tried.md) | What was not tried: a check that passed in part is not passed | Accepted |
+| [0040](0040-repairing-the-environment.md) | Repairing the environment: a failed setup step is looked into before anybody is asked | Accepted |
 | [0041](0041-heavy-work-elsewhere.md) | Heavy work elsewhere: a command on the code as it is here, round after round | Accepted |

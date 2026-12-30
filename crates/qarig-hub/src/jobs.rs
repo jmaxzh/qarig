@@ -156,6 +156,7 @@ pub(crate) fn dispatch(core: &Core, request: DispatchRequest) -> Result<Dispatch
             Some(Before::New(Box::new(NewSetup {
                 steps,
                 done: 0,
+                repair: setup::repairs(asked, def.permissions)?,
                 timeout_s: asked.timeout_s.unwrap_or(DEFAULT_SETUP_TIMEOUT_S),
                 continues: None,
                 local: request.local.clone(),
@@ -566,6 +567,8 @@ struct NewSetup {
     steps: Vec<SetupStep>,
     /// How many of them have passed in the directory it goes on in.
     done: usize,
+    /// Whether an agent repairs what keeps one from passing.
+    repair: bool,
     timeout_s: u64,
     continues: Option<Continues>,
     local: Option<LocalCode>,
@@ -794,6 +797,12 @@ fn insert(
             new.needs.installs
         ],
     )?;
+    if let Some(Before::New(made)) = new.before {
+        tx.execute(
+            "UPDATE jobs SET setup_repair = ?2 WHERE id = ?1",
+            params![i64_of(job_id), made.repair],
+        )?;
+    }
     reports::store_specs(tx, job_id, new.checks)?;
     files::store(tx, job_id, new.local, new.files)?;
     store::log_event(tx, "job", &job_id.to_string(), "queued", None, now)?;
@@ -898,7 +907,7 @@ pub(crate) fn continue_job(
             .optional()?;
         let its_setup = setup::earlier(conn, &earlier)?;
         let setup_for: Option<i64> = conn.query_row(
-            "SELECT max(id) FROM jobs WHERE setup_job = ?1",
+            "SELECT max(coalesce(repair_of, id)) FROM jobs WHERE setup_job = ?1",
             [i64_of(job)],
             |r| r.get(0),
         )?;
@@ -906,6 +915,11 @@ pub(crate) fn continue_job(
             earlier, attempt, source, session, title, ran_with, its_setup, setup_for,
         ))
     })?;
+    if let Some(id) = earlier.repair_of {
+        return Err(conflict(&format!(
+            "the job repaired the environment for job {id}: continue that one"
+        )));
+    }
     if earlier.agent == COMMAND_AGENT
         && !core
             .config
@@ -1153,9 +1167,17 @@ pub(crate) fn continue_job(
                 .as_ref()
                 .filter(|setup| !other_version && !setup.passed && became == Since::AsLeft)
                 .map_or(0, |setup| setup.still_done(&steps));
+            let repair = match &request.setup {
+                Some(asked) if asked.repair.is_some() || !own_setup => {
+                    setup::repairs(asked, snapshot.definition.permissions)?
+                }
+                _ if own_setup => earlier.setup_repair,
+                _ => snapshot.definition.permissions == Permissions::FullAccess,
+            };
             Some(Before::New(Box::new(NewSetup {
                 steps,
                 done,
+                repair,
                 timeout_s: timeout_s
                     .or(its_setup.and_then(|setup| setup.timeout_s))
                     .unwrap_or(DEFAULT_SETUP_TIMEOUT_S),

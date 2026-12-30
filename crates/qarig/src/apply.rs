@@ -115,14 +115,19 @@ pub fn apply(
         .map_err(|e| Failure::internal(format!("the checkout cannot be locked: {e}")))?;
 
     let head = real.run(&["rev-parse", "--verify", "HEAD^{commit}"])?;
-    let branch = real.run(&["symbolic-ref", "--quiet", "--short", "HEAD"]).ok();
+    let branch = real
+        .run(&["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .ok();
     if head != sent.base || branch != sent.branch {
         return Err(conflict(
             job,
             format!(
                 "nothing was written: {} is on another commit or branch than when the code was sent ({}{})",
                 top.display(),
-                sent.branch.as_deref().map(|b| format!("{b}, ")).unwrap_or_default(),
+                sent.branch
+                    .as_deref()
+                    .map(|b| format!("{b}, "))
+                    .unwrap_or_default(),
                 sent.base.get(..12).unwrap_or(&sent.base)
             ),
         ));

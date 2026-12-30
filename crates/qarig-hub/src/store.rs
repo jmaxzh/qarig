@@ -52,6 +52,10 @@ pub(crate) struct JobCore {
     pub series: u64,
     /// What a command is to send back.
     pub save: Vec<String>,
+    /// Whether an agent repairs what keeps a step of its setup from passing.
+    pub setup_repair: bool,
+    /// The job whose setup its agent repairs.
+    pub repair_of: Option<u64>,
 }
 
 /// The ended attempt a job goes on from.
@@ -68,7 +72,7 @@ impl JobCore {
     const COLUMNS: &'static str = "id, task, agent, agent_def, inline_definition, runtime, prompt, \
         workspace_json, requires_json, timeout_s, state, attempts, target_node, job_key, \
         continues_job, continues_attempt, continues_new_session, continues_ref, setup_job, \
-        coalesce(series, id), save_json";
+        coalesce(series, id), save_json, setup_repair, repair_of";
 
     fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         let state: String = row.get(10)?;
@@ -107,6 +111,8 @@ impl JobCore {
                 .get::<_, Option<String>>(20)?
                 .and_then(|json| serde_json::from_str(&json).ok())
                 .unwrap_or_default(),
+            setup_repair: row.get::<_, Option<bool>>(21)?.unwrap_or(false),
+            repair_of: row.get::<_, Option<i64>>(22)?.map(u64_of),
         })
     }
 
@@ -626,7 +632,13 @@ pub(crate) fn start_job_frame(
         agent,
         workspace,
         prompt: match job.setup {
-            Some(setup) => job.prompt.clone() + &crate::setup::told_of(conn, setup)?,
+            // Its own prompt says what became of the steps.
+            Some(_) if job.repair_of.is_some() => job.prompt.clone(),
+            Some(setup) => {
+                job.prompt.clone()
+                    + &crate::setup::told_of(conn, setup)?
+                    + &crate::repair::told_of(conn, job.id)?
+            }
             None => job.prompt.clone(),
         },
         checks: crate::reports::specs(conn, job.id)?,

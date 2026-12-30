@@ -114,15 +114,17 @@ describe('sentences in Chinese', () => {
 
   it('say how far the steps before the agent are', () => {
     const setup: SetupView = {
-      job: 7, state: 'running', outcome: null, verdict: null, step: 2, steps: 3, name: 'build', stepSince: null,
+      job: 7, state: 'running', outcome: null, verdict: null, step: 2, steps: 3, name: 'build', stepSince: null, repairs: [], repairing: false,
     };
     const waitingFor: WaitingFor = { reason: 'setup', resource: null, node: 'mac-mini', heldBy: 7, resetsAt: null };
     expect(waitingText({ waitingFor, setup })).toBe('Setting up: build (step 2 of 3)');
-    expect(jobTitle({ title: 'Try it (setup)', setupFor: 8 })).toBe('Try it (setup)');
+    expect(jobTitle({ title: 'Try it (setup)', setupFor: 8, repairFor: null })).toBe('Try it (setup)');
     setLang('zh');
     expect(waitingText({ waitingFor, setup })).toBe('正在准备：build（第 2 步，共 3 步）');
-    expect(jobTitle({ title: 'Try it (setup)', setupFor: 8 })).toBe('Try it（准备）');
-    expect(jobTitle({ title: 'Try it (setup)', setupFor: null })).toBe('Try it (setup)');
+    expect(jobTitle({ title: 'Try it (setup)', setupFor: 8, repairFor: null })).toBe('Try it（准备）');
+    expect(jobTitle({ title: 'Try it (setup)', setupFor: null, repairFor: null })).toBe('Try it (setup)');
+    expect(waitingText({ waitingFor, setup: { ...setup, repairing: true } })).toBe('“build”没成功，Agent 正在修环境');
+    expect(jobTitle({ title: 'Try it (repair)', setupFor: null, repairFor: 8 })).toBe('Try it（修环境）');
   });
 
   it('say what a job does and how it ended', () => {

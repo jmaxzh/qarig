@@ -326,7 +326,7 @@
       "type": "string"
     },
     "SetupRequest": {
-      "description": "Steps that run in a job's directory, without an agent, before its agent starts. They are a\njob of their own (`JobView.setup`), which holds none of the job's devices. The agent starts\nonce all of them ended with exit code 0; otherwise the job ends without starting it.",
+      "description": "Steps that run in a job's directory, without an agent, before its agent starts. They are a\njob of their own (`JobView.setup`), which holds none of the job's devices. The agent starts\nonce all of them ended with exit code 0. When one fails, an agent is started to repair what kept\nit from passing, and the steps go on ([`SetupRequest::repair`]); otherwise the job ends without\nstarting its agent.",
       "type": "object",
       "properties": {
         "of": {
@@ -338,6 +338,13 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "repair": {
+          "description": "Whether an agent repairs the environment when a step fails: a job of its own in the same\ndirectory, with the job's agent but none of its devices. `None`: yes for an agent with\n`full-access`; others could not repair much, and `true` is refused for them.",
+          "type": [
+            "boolean",
+            "null"
           ]
         },
         "steps": {

@@ -245,6 +245,10 @@ pub struct DispatchJobParams {
     /// How long the steps may take together, in seconds (default two hours).
     #[serde(default)]
     pub setup_timeout_s: Option<u64>,
+    /// `false`: when a step fails, end the job at once. By default an agent with full access is
+    /// started to repair what kept the step from passing, and the steps go on.
+    #[serde(default)]
+    pub setup_repair: Option<bool>,
 }
 
 impl DispatchJobParams {
@@ -287,7 +291,12 @@ impl DispatchJobParams {
             effort: self.effort,
             local: None,
             files: Vec::new(),
-            setup: SetupRequest::given(self.setup, self.setup_of, self.setup_timeout_s),
+            setup: SetupRequest::given(
+                self.setup,
+                self.setup_of,
+                self.setup_timeout_s,
+                self.setup_repair,
+            ),
         })
     }
 }
@@ -603,6 +612,10 @@ pub struct ContinueJobParams {
     /// How long the steps may take together, in seconds (default two hours).
     #[serde(default)]
     pub setup_timeout_s: Option<u64>,
+    /// `false`: when a step fails, end the job at once. By default an agent with full access is
+    /// started to repair what kept the step from passing, and the steps go on.
+    #[serde(default)]
+    pub setup_repair: Option<bool>,
 }
 
 impl ContinueJobParams {
@@ -623,7 +636,12 @@ impl ContinueJobParams {
             dispatcher,
             local: None,
             files: Vec::new(),
-            setup: SetupRequest::given(self.setup, self.setup_of, self.setup_timeout_s),
+            setup: SetupRequest::given(
+                self.setup,
+                self.setup_of,
+                self.setup_timeout_s,
+                self.setup_repair,
+            ),
         }
     }
 }

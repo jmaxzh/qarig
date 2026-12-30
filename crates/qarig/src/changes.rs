@@ -51,9 +51,8 @@ pub async fn arrived(
             _ => PATIENCE,
         };
         // Nothing will come of one that is not over, never ran, or got no code of ours.
-        let pointless = view.state != JobState::Finished
-            || view.started_at.is_none()
-            || view.local.is_none();
+        let pointless =
+            view.state != JobState::Finished || view.started_at.is_none() || view.local.is_none();
         if there || pointless || started.elapsed() >= limit.unwrap_or(patience).min(patience) {
             return Ok(view);
         }
@@ -154,7 +153,8 @@ pub fn line(changes: &CodeChangesView) -> Option<String> {
         .take(MAX_NAMED)
         .map(|file| file.path.escape_debug().to_string())
         .collect();
-    let more = usize::try_from(changes.count).unwrap_or(usize::MAX) - named.len().min(changes.count as usize);
+    let more = usize::try_from(changes.count).unwrap_or(usize::MAX)
+        - named.len().min(changes.count as usize);
     if more > 0 {
         named.push(format!("{more} more"));
     }

@@ -42,9 +42,8 @@ pub use commands::{
 };
 pub use events::{
     Ack, ActiveMcpServer, ArtifactEvent, ArtifactKind, CheckEvidence, CheckResultEvent,
-    CodeChangesEvent,
-    DroppedEvent, ENV_FINGERPRINT_DOMAIN, EventBatch, EventClass, EventEnvelope, ExitInfo,
-    InvalidEvent, JobAccepted, JobFinished, JobRejected, JobStarted, KnownEvent,
+    CodeChangesEvent, DroppedEvent, ENV_FINGERPRINT_DOMAIN, EventBatch, EventClass, EventEnvelope,
+    ExitInfo, InvalidEvent, JobAccepted, JobFinished, JobRejected, JobStarted, KnownEvent,
     MessageResultEvent, NodeEvent, NoticeEvent, NoticeLevel, OtelEvent, OtelRecord, OtelSignal,
     ProcessEnd, QuestionAnsweredEvent, QuestionEvent, RateLimitEvent, RejectHandling, RejectReason,
     SavedFile, SavedFilesEvent, SeriesDirectoryEvent, SessionInfoEvent, StepEvent, StreamPosition,

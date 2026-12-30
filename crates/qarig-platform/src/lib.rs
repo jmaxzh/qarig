@@ -34,9 +34,9 @@ pub mod logfile;
 pub mod paths;
 pub mod private_file;
 pub mod process;
+pub mod search_path;
 pub mod service;
 pub mod session;
-pub mod search_path;
 mod system;
 
 pub use clock::AgeClock;
@@ -53,6 +53,6 @@ pub use process::{
     ATTEMPT_MARKER_ENV_VAR, AttemptMarker, ProcessIdentity, ProcessTree, RecordedLaunch,
     RecordedTree, kill_recorded_tree, process_identity, recorded_tree_alive,
 };
-pub use session::{interactive_session, session_id};
 pub use search_path::search_path;
+pub use session::{interactive_session, session_id};
 pub use system::{boot_id, free_disk_bytes};

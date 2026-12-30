@@ -1,4 +1,4 @@
--- qarig hub database, schema version 13: what jobs changed in code that was sent along, and commands that install something.
+-- qarig hub database, schema version 14: what jobs changed in code that was sent along, and commands that install something.
 
 -- The directory in the repository a command with such code runs in, names separated by `/`; NULL for its top.
 ALTER TABLE jobs ADD COLUMN subdirectory TEXT;

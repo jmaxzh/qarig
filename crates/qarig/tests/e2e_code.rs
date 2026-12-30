@@ -94,7 +94,9 @@ impl Fixture {
             let error = String::from_utf8_lossy(&output.stderr);
             return Err(format!("git {args:?}: {error}").into());
         }
-        Ok(String::from_utf8_lossy(&output.stdout).trim_end().to_owned())
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .trim_end()
+            .to_owned())
     }
 
     fn write(&self, path: &str, text: &str) -> TestResult {
@@ -151,7 +153,9 @@ async fn rounds_on_another_machine_are_like_rounds_here() -> TestResult {
     let status = f.git(&f.dev, &["status", "--porcelain"])?;
     let first = f.cli(
         "web",
-        &["run", "--local", "--", "git", "config", "--file", "b.ini", "x.y", "1"],
+        &[
+            "run", "--local", "--", "git", "config", "--file", "b.ini", "x.y", "1",
+        ],
     )?;
     let (out, err) = (text(&first.stdout), text(&first.stderr));
     assert_eq!(first.status.code(), Some(0), "{out}{err}");
@@ -165,11 +169,23 @@ async fn rounds_on_another_machine_are_like_rounds_here() -> TestResult {
     }
     // Nothing changed here until it is asked for.
     assert_eq!(f.git(&f.dev, &["status", "--porcelain"])?, status);
-    let seen = f.json("", &["run", "--in", "1", "--", "git", "status", "--porcelain"])?;
-    let there = seen["untrusted"]["finalMessage"].as_str().unwrap_or_default();
+    let seen = f.json(
+        "",
+        &["run", "--in", "1", "--", "git", "status", "--porcelain"],
+    )?;
+    let there = seen["untrusted"]["finalMessage"]
+        .as_str()
+        .unwrap_or_default();
     for line in [" M a.txt", " M b.ini", "?? new.txt"] {
-        let line = line.replace(" M b.ini", " M web/b.ini").replace("new.txt", "web/new.txt");
-        assert!(there.replace("../", "").contains(line.trim_start_matches(' ')), "{line}: {there}");
+        let line = line
+            .replace(" M b.ini", " M web/b.ini")
+            .replace("new.txt", "web/new.txt");
+        assert!(
+            there
+                .replace("../", "")
+                .contains(line.trim_start_matches(' ')),
+            "{line}: {there}"
+        );
     }
 
     let applied = f.json("web", &["apply", "1"])?;
@@ -180,29 +196,50 @@ async fn rounds_on_another_machine_are_like_rounds_here() -> TestResult {
     let before = applied["before"].as_str().unwrap_or_default();
     f.git(&f.base, &["clone", "--quiet", "app.git", "restored"])?;
     let restored = f.base.join("restored");
-    f.git(&restored, &["fetch", "--quiet", before, "refs/qarig/snapshot:refs/heads/before"])?;
-    assert_eq!(f.git(&restored, &["show", "before:web/b.ini"])?, "[x]\n\ty = 0");
+    f.git(
+        &restored,
+        &[
+            "fetch",
+            "--quiet",
+            before,
+            "refs/qarig/snapshot:refs/heads/before",
+        ],
+    )?;
+    assert_eq!(
+        f.git(&restored, &["show", "before:web/b.ini"])?,
+        "[x]\n\ty = 0"
+    );
     // Again: it is there already.
     assert_eq!(f.json("", &["apply", "1"])?["written"], json!([]));
 
     // The next round, from another directory, with what it changes written here at once.
     f.write("a.txt", "second\n")?;
     let next = [
-        "run", "--in", "1", "--local", "--apply", "--", "git", "config", "--file", "made.ini", "z.z", "2",
+        "run", "--in", "1", "--local", "--apply", "--", "git", "config", "--file", "made.ini",
+        "z.z", "2",
     ];
     let second = f.json("", &next)?;
     assert_eq!(second["verdict"], "passed", "{second}");
     assert_eq!(paths(&second["codeChanges"]), [("made.ini", "added")]);
-    assert_eq!(second["applied"]["written"], json!(["made.ini"]), "{second}");
+    assert_eq!(
+        second["applied"]["written"],
+        json!(["made.ini"]),
+        "{second}"
+    );
     assert_eq!(f.read("made.ini").as_deref(), Some("[z]\n\tz = 2\n"));
     let dir = |job: &Value| PathBuf::from(job["workingDirectory"].as_str().unwrap_or_default());
-    assert_eq!(std::fs::read_to_string(dir(&second).join("a.txt"))?, "second\n");
+    assert_eq!(
+        std::fs::read_to_string(dir(&second).join("a.txt"))?,
+        "second\n"
+    );
     assert_eq!(second["commit"].as_str().map(str::len), Some(40));
 
     // Changed on both sides: nothing is written, and it says which.
     let third = f.json(
         "",
-        &["run", "--in", "2", "--local", "--", "git", "config", "--file", "made.ini", "z.z", "3"],
+        &[
+            "run", "--in", "2", "--local", "--", "git", "config", "--file", "made.ini", "z.z", "3",
+        ],
     )?;
     assert_eq!(third["codeChanges"]["count"], 1, "{third}");
     f.write("made.ini", "mine\n")?;
@@ -214,7 +251,17 @@ async fn rounds_on_another_machine_are_like_rounds_here() -> TestResult {
     // A command that throws away what is not committed throws nothing away here.
     let undone = f.json(
         "",
-        &["run", "--in", "3", "--local", "--apply", "--", "git", "stash", "--include-untracked"],
+        &[
+            "run",
+            "--in",
+            "3",
+            "--local",
+            "--apply",
+            "--",
+            "git",
+            "stash",
+            "--include-untracked",
+        ],
     )?;
     let why = undone["applyError"].as_str().unwrap_or_default();
     assert!(why.contains("undid a change of yours"), "{undone}");
@@ -223,10 +270,18 @@ async fn rounds_on_another_machine_are_like_rounds_here() -> TestResult {
 
     // Nobody pushes from there; whoever reads the output learns what to do.
     let remote = f.git(&f.base.join("app.git"), &["for-each-ref"])?;
-    let pushed = f.cli("", &["run", "--in", "4", "--local", "--", "git", "push", "origin", "HEAD:x"])?;
+    let pushed = f.cli(
+        "",
+        &[
+            "run", "--in", "4", "--local", "--", "git", "push", "origin", "HEAD:x",
+        ],
+    )?;
     assert_eq!(pushed.status.code(), Some(128), "{}", text(&pushed.stdout));
     let err = text(&pushed.stderr);
-    assert!(err.contains("push here") && err.contains("split it"), "{err}");
+    assert!(
+        err.contains("push here") && err.contains("split it"),
+        "{err}"
+    );
     assert_eq!(f.git(&f.base.join("app.git"), &["for-each-ref"])?, remote);
     node.stop(Duration::from_secs(30))?;
     f.cluster.shutdown().await
@@ -266,12 +321,23 @@ async fn what_cannot_be_is_refused() -> TestResult {
         "machine's owner",
     )?;
     // Nothing went along with it.
-    refused("", &["apply", &last], "did not run with code of this machine")?;
+    refused(
+        "",
+        &["apply", &last],
+        "did not run with code of this machine",
+    )?;
     // Another branch now.
     f.write("a.txt", "x\n")?;
-    let job = f.json("", &["run", "--local", "--", "git", "checkout", "--", "a.txt"])?;
+    let job = f.json(
+        "",
+        &["run", "--local", "--", "git", "checkout", "--", "a.txt"],
+    )?;
     f.git(&f.dev, &["switch", "--quiet", "-c", "other"])?;
-    refused("", &["apply", &job["id"].to_string()], "another commit or branch")?;
+    refused(
+        "",
+        &["apply", &job["id"].to_string()],
+        "another commit or branch",
+    )?;
     node.stop(Duration::from_secs(30))?;
     f.cluster.shutdown().await
 }
@@ -304,7 +370,12 @@ async fn an_orchestrator_runs_its_checkout_elsewhere_through_mcp() -> TestResult
         "command": ["git", "config", "--file", "b.ini", "x.y", "1"],
     }))
     .await?;
-    assert!(first["chosen"].as_str().is_some_and(|c| c.starts_with("local: ")), "{first}");
+    assert!(
+        first["chosen"]
+            .as_str()
+            .is_some_and(|c| c.starts_with("local: ")),
+        "{first}"
+    );
     assert_eq!(first["applied"]["written"], json!(["web/b.ini"]), "{first}");
     assert_eq!(f.read("web/b.ini").as_deref(), Some("[x]\n\ty = 1\n"));
     let second = call(json!({
@@ -312,7 +383,12 @@ async fn an_orchestrator_runs_its_checkout_elsewhere_through_mcp() -> TestResult
     }))
     .await?;
     assert_eq!(second["verdict"], "failed", "{second}");
-    assert!(second["advice"].as_str().is_some_and(|a| a.contains("split it")), "{second}");
+    assert!(
+        second["advice"]
+            .as_str()
+            .is_some_and(|a| a.contains("split it")),
+        "{second}"
+    );
     assert_eq!(second["codeChanges"]["count"], 0, "{second}");
     client.cancel().await?;
     node.stop(Duration::from_secs(30))?;

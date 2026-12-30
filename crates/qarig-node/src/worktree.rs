@@ -688,13 +688,12 @@ async fn create_locked(
             checkout: checkout.to_path_buf(),
         };
         let given = version.given(&commit);
-        if let Err(why) =
-            code::fill(ctx, &place, &given, &pins(path, epoch, epoch), &owner).await
-        {
+        if let Err(why) = code::fill(ctx, &place, &given, &pins(path, epoch, epoch), &owner).await {
             if ctx.disk_low(&trees.root) {
                 return Err(disk_full());
             }
-            let detail = format!("repository `{repo}`: cannot check out the code sent along: {why}");
+            let detail =
+                format!("repository `{repo}`: cannot check out the code sent along: {why}");
             return Err(if code::may_work_later(&why) {
                 temporary(detail)
             } else {

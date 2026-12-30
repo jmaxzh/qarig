@@ -798,6 +798,18 @@
             }
           ]
         },
+        "repairFor": {
+          "description": "The job whose setup its agent repairs ([`SetupView::repairs`]). Continue that one.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "runtime": {
           "description": "The definition's runtime.",
           "$ref": "#/$defs/RuntimeId"
@@ -1896,6 +1908,19 @@
               "type": "null"
             }
           ]
+        },
+        "repairing": {
+          "description": "Whether the last of them has not ended.",
+          "type": "boolean",
+          "default": false
+        },
+        "repairs": {
+          "description": "The jobs of the agents that were started to repair the environment after a step had failed,\noldest first. Afterwards the steps go on in a new `job`.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/JobId"
+          }
         },
         "state": {
           "description": "Its state.",

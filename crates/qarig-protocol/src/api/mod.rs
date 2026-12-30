@@ -41,10 +41,9 @@ pub use report::{
 };
 pub use views::{
     AgentView, CodeChangesView, InstalledView, JobUntrusted, JobUsage, JobUsageSource, JobView,
-    MAX_FINAL_MESSAGE_BYTES, NodeView,
-    QuotaState, QuotaView, Rejection, ResourceView, RuntimeView, SavedState, SavedView, SeriesView,
-    SetupView, StepView, StopInfo, StorageView, TaskCounts, TaskView, TunnelState, TunnelView,
-    WaitReason, WaitingFor,
+    MAX_FINAL_MESSAGE_BYTES, NodeView, QuotaState, QuotaView, Rejection, ResourceView, RuntimeView,
+    SavedState, SavedView, SeriesView, SetupView, StepView, StopInfo, StorageView, TaskCounts,
+    TaskView, TunnelState, TunnelView, WaitReason, WaitingFor,
 };
 pub use wait::{
     AttentionKind, AttentionView, MAX_WAIT_TIMEOUT_S, WaitMode, WaitRequest, WaitRequestError,

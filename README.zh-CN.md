@@ -40,7 +40,7 @@
 - **先问你，不直接放弃**：agent 缺账号或者拿不准时，会问你或者派活的 agent，拿到答复接着做（`qarig answer 57 "用测试账号"`）。任务在跑时也可以补一句话（`qarig message`）。
 - **不经过 agent 直接跑命令**：`qarig run --node mac-mini --repo my-app -- git log -1` 在那台机器上执行，带回输出和退出码，不耗额度；那台机器上有 agent 在干活时也能用。要那台机器的主人放行。要用管道或一次跑几条命令时，用 `--shell -- 'git log | sort'`，交给那台机器自己的 shell 执行：Windows 上是 PowerShell，其他系统是 `sh`。
 - **文件带过去、结果取回来，一轮接一轮**：`qarig run --node win-laptop --workspace C:/work --file measure.ps1 --save '{out}/r1.json' --out 结果 -- powershell -ExecutionPolicy Bypass -File '{files}/measure.ps1'` 把脚本带过去，跑完把结果取回来，命令失败也照样取。下一轮用 `qarig run --in 120 ...`，在任务 120 的机器和目录里接着跑，文件不用重送。每个任务的结果分开放，`qarig status` 会说明那台机器上还留着什么。
-- **先装依赖、构建，再启动 agent**：`--setup 步骤.json` 先在任务的目录里跑 `pnpm install`、构建这类步骤。这段时间没有模型在旁边等，屏幕也留给别的任务用；有一步失败就不启动 agent，直接带回那一步输出的末尾。
+- **先装依赖、构建，再启动 agent**：`--setup 步骤.json` 先在任务的目录里跑 `pnpm install`、构建这类步骤。这段时间没有模型在旁边等，屏幕也留给别的任务用；有一步失败，先由有完全权限的 agent 查原因、修环境，再接着跑剩下的步骤；修不好才不启动验收 agent，并带回查到的原因。
 - **模型自动取最新**：不写模型时，每个任务开始时现取那台机器上最新的 GPT Sol（Claude 用 Sonnet），不用 Codex 默认的最贵那个。派活时可以用 `--effort high` 调推理强度，或者用 `--model` 指定模型。
 - **改完接着验**：`qarig continue 57 --ref fix/login --only unfinished --prompt "cookie 现在会保留了"`，在同一台机器、同一个目录里，由记得上一轮的 agent 只验上次没通过的几项。
 - **不丢事件，不重复执行**：节点先把事件存到本地再发送，调度端写进数据库后才回确认。每次执行最多跑一次，崩溃后你会看到"丢失"，不会被悄悄重跑。
@@ -175,7 +175,7 @@ permissions = "workspace-write"
 
 ### 登录后自动启动
 
-`qarig up` 随终端一起结束。在 Windows 和 macOS 上运行 `qarig up --install`，它会把 qarig 拷到数据目录，在后台运行调度端和本机节点（不弹窗口），以后每次登录自动启动。看板登录链接用 `qarig board` 打印，运行状态用 `qarig doctor` 查看，日志在数据目录的 `logs/` 里。`qarig down` 停止运行并取消自动启动。Windows 上还需要 `qarig.exe` 旁边有 `qarig-background.exe`：`cargo install --path crates/qarig-background --locked`。Linux 上请自己用 systemd 用户服务运行 `qarig up`。
+`qarig up` 随终端一起结束。在 Windows 和 macOS 上运行 `qarig up --install`，它会把 qarig 拷到数据目录，在后台运行调度端和本机节点（不弹窗口），以后每次登录自动启动。看板登录链接用 `qarig board` 打印，运行状态用 `qarig doctor` 查看，日志在数据目录的 `logs/` 里。`qarig down` 停止运行并取消自动启动。这几条命令用普通终端运行，不要用管理员身份：否则在 Windows 上，以后只有管理员才能改自动启动。Windows 上还需要 `qarig.exe` 旁边有 `qarig-background.exe`：`cargo install --path crates/qarig-background --locked`。Linux 上请自己用 systemd 用户服务运行 `qarig up`。
 
 ### 添加另一台机器
 

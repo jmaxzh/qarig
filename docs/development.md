@@ -274,6 +274,8 @@ data directories do not replace each other:
   the user logs on. That command line is a contract between versions. The launcher puts itself into a job object that
   ends all its processes when it closes, starts `qarig.exe` (for `tray`: `qarig-tray.exe`) next to it with `QARIG_HOME` set and no console
   window, and starts it again after 2 seconds, doubling to 5 minutes, unless it ended with exit code 0.
+  A task that was registered in a terminal run as administrator can be started without those rights, but not replaced. An upgrade
+  from a normal terminal keeps it when it does the same as the one it would register, and otherwise says how to remove it.
 - macOS: `~/Library/LaunchAgents/io.github.jmaxzh.qarig.<node|hub>-<hash>.plist`, loaded into `gui/<uid>`. launchd
   starts qarig with `QARIG_HOME` and the `PATH` that `install` ran with (plus `~/.local/bin`, `/opt/homebrew/bin`
   and `/usr/local/bin` when they exist), and starts it again unless it ended with exit code 0. Run `install` again after

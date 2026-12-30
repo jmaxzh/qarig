@@ -188,7 +188,14 @@ pub fn place(dir: &Path) -> Result<(PathBuf, String), Failure> {
 pub fn place_to_run(dir: &Path) -> Result<String, Failure> {
     let (_, place) = place(dir)?;
     let git = Git { dir, instead: None };
-    let files = ["ls-files", "--cached", "--others", "--exclude-standard", "--", "."];
+    let files = [
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "--",
+        ".",
+    ];
     let files = git.output(&files, &[], None).map_err(|e| git.failed(&e))?;
     if !place.is_empty() && files.is_empty() {
         return Err(invalid(format!(
@@ -754,7 +761,8 @@ mod tests {
         std::fs::write(linked.join("a.txt"), "linked\n")?;
         std::fs::create_dir(linked.join("sub"))?;
         let temp = tempfile::tempdir()?;
-        let snapshot = take(&linked.join("sub"), temp.path(), false).map_err(|f| f.error.message)?;
+        let snapshot =
+            take(&linked.join("sub"), temp.path(), false).map_err(|f| f.error.message)?;
         assert_eq!(snapshot.changes.changed_files, ["a.txt"]);
         assert_eq!(snapshot.changes.branch, None);
         Ok(())

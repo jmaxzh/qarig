@@ -3,11 +3,13 @@
 //! names it (`jobs.setup_job`) and stays queued until it has ended:
 //!
 //! - every step passed: the job is bound to the setup's node and starts in its directory;
+//! - a step failed: an agent repairs the environment and the steps go on ([`crate::repair`]);
 //! - anything else: the job ends without starting ([`ended`]).
 
 use qarig_protocol::api::{SetupRequest, SetupView};
 use qarig_protocol::domain::{
-    JobState, MAX_SETUP_STEPS, Outcome, RuntimeId, SetupPlan, SetupStep, Verdict, WorkspaceSpec,
+    JobState, MAX_SETUP_STEPS, Outcome, Permissions, RuntimeId, SetupPlan, SetupStep, Verdict,
+    WorkspaceSpec,
 };
 use qarig_protocol::ids::JobId;
 use qarig_protocol::steps::{PlanEntryStatus, StepPayload};
@@ -19,7 +21,7 @@ use crate::store::{self, Ending, JobCore};
 use crate::util::{enum_str, i64_of, parse_enum, ts, u32_of, u64_of};
 
 /// The steps a setup's job was made with, if `job` is one.
-fn plan(job: &JobCore) -> Option<SetupPlan> {
+pub(crate) fn plan(job: &JobCore) -> Option<SetupPlan> {
     if job.runtime != RuntimeId::Command.to_string() {
         return None;
     }
@@ -52,7 +54,7 @@ pub(crate) fn needs_places(conn: &Connection, setup: u64) -> Result<bool, Fail> 
 /// The jobs that wait for the setup `job`.
 pub(crate) fn waiting_on(conn: &Connection, job: u64) -> Result<Vec<u64>, Fail> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id FROM jobs WHERE setup_job = ?1 AND state = 'queued' ORDER BY id",
+        "SELECT id FROM jobs WHERE setup_job = ?1 AND state = 'queued' AND repair_of IS NULL ORDER BY id",
     )?;
     let rows = stmt.query_map([i64_of(job)], |r| r.get::<_, i64>(0))?;
     Ok(rows.map(|id| id.map(u64_of)).collect::<Result<_, _>>()?)
@@ -94,6 +96,18 @@ pub(crate) fn asked(
         Some(problem) => Err(refuse(problem)),
         None => Ok(Some(steps)),
     }
+}
+
+/// Whether an agent with `permissions` is started to repair what keeps a step from passing.
+pub(crate) fn repairs(request: &SetupRequest, permissions: Permissions) -> Result<bool, Fail> {
+    let could = permissions == Permissions::FullAccess;
+    if request.repair == Some(true) && !could {
+        return Err(Fail::invalid(
+            Some("setup"),
+            "only an agent with `full-access` can repair the environment: leave `repair` out",
+        ));
+    }
+    Ok(request.repair.unwrap_or(could))
 }
 
 /// What an earlier job's setup came to.
@@ -201,8 +215,10 @@ pub(crate) fn since(
         return Ok(Since::AsLeft);
     };
     let mut stmt = conn.prepare_cached(
-        "SELECT j.id, a.working_directory, j.runtime = 'command',
-                EXISTS (SELECT 1 FROM jobs f WHERE f.setup_job = j.id), (SELECT max(f.id) FROM jobs f WHERE f.setup_job = j.id)
+        // An agent that repairs the environment for the setup counts like somebody's command.
+        "SELECT j.id, a.working_directory, j.runtime = 'command' OR j.repair_of IS NOT NULL,
+                EXISTS (SELECT 1 FROM jobs f WHERE f.setup_job = j.id),
+                (SELECT max(coalesce(f.repair_of, f.id)) FROM jobs f WHERE f.setup_job = j.id)
            FROM attempts a JOIN jobs j ON j.id = a.job
           WHERE a.node = ?1 AND a.lease_epoch > ?2 AND a.node_started_at_ms IS NOT NULL
             AND a.working_directory IS NOT NULL
@@ -289,14 +305,19 @@ pub(crate) fn check_place(conn: &Connection, job: &JobCore) -> Result<Option<Str
 }
 
 /// Where a setup is, as its node said last.
-struct Progress {
-    done: usize,
+pub(crate) struct Progress {
+    /// How many steps passed, from the first on.
+    pub done: usize,
     /// The step that runs, from 0.
     at: Option<usize>,
     since_ms: i64,
 }
 
-fn progress(conn: &Connection, job: u64, attempt: u32) -> Result<Option<Progress>, Fail> {
+pub(crate) fn progress(
+    conn: &Connection,
+    job: u64,
+    attempt: u32,
+) -> Result<Option<Progress>, Fail> {
     let latest: Option<(String, i64)> = conn
         .query_row(
             "SELECT payload_json, received_at_ms FROM steps
@@ -351,6 +372,8 @@ pub(crate) fn view(conn: &Connection, setup: u64) -> Result<Option<SetupView>, F
             .and_then(|at| plan.steps.get(at))
             .map(|step| step.name.clone()),
         step_since: progress.map(|p| ts(p.since_ms)),
+        repairs: Vec::new(),
+        repairing: false,
     }))
 }
 
@@ -399,7 +422,13 @@ pub(crate) fn ended(
         |r| r.get(0),
     )?;
     let outcome = if stopped { Outcome::Stopped } else { outcome };
+    if crate::repair::ended(conn, fx, job, outcome, ending, now)? {
+        return Ok(());
+    }
     for waiting in waiting_on(conn, job)? {
+        if crate::repair::start(conn, fx, waiting, job, outcome, ending, now)? {
+            continue;
+        }
         let (outcome, ending) = match (outcome, ending.verdict) {
             (Outcome::Completed, Some(Verdict::Passed)) => {
                 // Its directory is there and nowhere else.
@@ -420,7 +449,8 @@ pub(crate) fn ended(
                     Ending {
                         verdict: Some(Verdict::Blocked),
                         verdict_summary: Some(format!(
-                            "The agent was not started: its setup (job {job}) failed: {how}"
+                            "The agent was not started: its setup (job {job}) failed: {how}{}",
+                            crate::repair::tried(conn, waiting)?
                         )),
                         error: None,
                     },
@@ -449,8 +479,12 @@ pub(crate) fn ended(
     Ok(())
 }
 
-/// The setup of `job` that has not ended, which is of no use once `job` is stopped.
+/// The setup of `job` that has not ended, or the agent that repairs what kept it from passing:
+/// neither is of use once `job` is stopped.
 pub(crate) fn unfinished(conn: &Connection, job: &JobCore) -> Result<Option<u64>, Fail> {
+    if let Some(repair) = crate::repair::unfinished(conn, job.id)? {
+        return Ok(Some(repair));
+    }
     let Some(id) = job.setup else {
         return Ok(None);
     };

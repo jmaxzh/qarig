@@ -7,10 +7,10 @@
 
 use std::path::Path;
 
+use qarig_protocol::node::limits::MAX_EVENT_TEXT_BYTES;
 use qarig_protocol::node::limits::{
     MAX_SAVED_BYTES, MAX_SAVED_BYTES_PER_ATTEMPT, MAX_SAVED_FILES, MAX_SAVED_PATH_BYTES,
 };
-use qarig_protocol::node::limits::MAX_EVENT_TEXT_BYTES;
 use qarig_protocol::node::{CodeChangesEvent, SavedFile, SavedFilesEvent};
 use qarig_protocol::steps::truncate_text;
 use qarig_runtimes::Places;
@@ -163,20 +163,16 @@ impl Executor {
             .path()
             .join(report::EVIDENCE_DIR_NAME);
         let copy = copies.join(blob.sha256.to_hex());
-        crate::files::check_room(&self.ctx, &self.ctx.data_dir, blob.size)
-            .map_err(|e| e.detail)?;
+        crate::files::check_room(&self.ctx, &self.ctx.data_dir, blob.size).map_err(|e| e.detail)?;
         std::fs::create_dir_all(&copies)
-            .and_then(|()| std::fs::hard_link(path, &copy).or_else(|_| std::fs::copy(path, &copy).map(drop)))
+            .and_then(|()| {
+                std::fs::hard_link(path, &copy).or_else(|_| std::fs::copy(path, &copy).map(drop))
+            })
             .map_err(|e| format!("`{}`: {e}", copy.display()))
     }
 
     /// Deals with what an ended attempt left. `using` are its locks.
-    pub(super) async fn put_away(
-        &self,
-        ids: AttemptIds,
-        tree_gone: bool,
-        using: Held,
-    ) {
+    pub(super) async fn put_away(&self, ids: AttemptIds, tree_gone: bool, using: Held) {
         let mut saved = self.send_back(ids).await;
         saved |= self.keep_code(ids, tree_gone).await;
         if tree_gone {
@@ -234,7 +230,8 @@ impl Executor {
             let using = self.hold(ids.epoch).await;
             let this = Arc::clone(self);
             // Whether something of it still runs is asked again: a restart may have ended it.
-            let gone = matches!(self.ctx.store.launch(ids.epoch), Ok(Some(row)) if !self.may_run(&row));
+            let gone =
+                matches!(self.ctx.store.launch(ids.epoch), Ok(Some(row)) if !self.may_run(&row));
             self.spawn(async move { this.put_away(ids, gone, using).await });
         }
     }

@@ -22,9 +22,7 @@ use std::time::Duration;
 
 use qarig_platform::paths;
 use qarig_protocol::Sha256Digest;
-use qarig_protocol::domain::{
-    CHANGES_NOW_REF, CHANGES_SENT_REF, ChangeKind, ChangedFile, NO_PUSH,
-};
+use qarig_protocol::domain::{CHANGES_NOW_REF, CHANGES_SENT_REF, ChangeKind, ChangedFile, NO_PUSH};
 use qarig_protocol::ids::LeaseEpoch;
 use qarig_protocol::node::blob::BlobRef;
 use qarig_protocol::node::limits::{MAX_KEPT_CODE_BYTES, MAX_LISTED_CHANGES, MAX_PATH_BYTES};
@@ -243,7 +241,7 @@ async fn init(git: &Git, place: &Place, dir: &Path) -> Result<PathBuf, Problem> 
     }
     write(
         &own.join("objects").join("info").join("alternates"),
-        &format!("{}\n", slashes(&common.join("objects"))),
+        format!("{}\n", slashes(&common.join("objects"))),
     )?;
     for (from, to) in [
         (common.join("shallow"), own.join("shallow")),

@@ -83,7 +83,9 @@ pub struct DispatchRequest {
 
 /// Steps that run in a job's directory, without an agent, before its agent starts. They are a
 /// job of their own (`JobView.setup`), which holds none of the job's devices. The agent starts
-/// once all of them ended with exit code 0; otherwise the job ends without starting it.
+/// once all of them ended with exit code 0. When one fails, an agent is started to repair what kept
+/// it from passing, and the steps go on ([`SetupRequest::repair`]); otherwise the job ends without
+/// starting its agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SetupRequest {
@@ -97,17 +99,30 @@ pub struct SetupRequest {
     /// towards the job's own timeout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_s: Option<u64>,
+    /// Whether an agent repairs the environment when a step fails: a job of its own in the same
+    /// directory, with the job's agent but none of its devices. `None`: yes for an agent with
+    /// `full-access`; others could not repair much, and `true` is refused for them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair: Option<bool>,
 }
 
 impl SetupRequest {
-    /// The setup that `steps`, `of` and `timeout_s` of a tool call or a command line stand for:
-    /// `None` when none is given.
-    pub fn given(steps: Vec<SetupStep>, of: Option<JobId>, timeout_s: Option<u64>) -> Option<Self> {
-        (!steps.is_empty() || of.is_some() || timeout_s.is_some()).then_some(Self {
-            steps,
-            of,
-            timeout_s,
-        })
+    /// The setup that these arguments of a tool call or a command line stand for: `None` when
+    /// none is given.
+    pub fn given(
+        steps: Vec<SetupStep>,
+        of: Option<JobId>,
+        timeout_s: Option<u64>,
+        repair: Option<bool>,
+    ) -> Option<Self> {
+        (!steps.is_empty() || of.is_some() || timeout_s.is_some() || repair.is_some()).then_some(
+            Self {
+                steps,
+                of,
+                timeout_s,
+                repair,
+            },
+        )
     }
 }
 

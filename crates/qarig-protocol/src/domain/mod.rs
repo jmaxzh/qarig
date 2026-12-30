@@ -24,8 +24,8 @@ pub use check::{
 };
 pub use files::{
     CHANGES_NOW_REF, CHANGES_SENT_REF, ChangeKind, ChangedFile, JobFile, LocalChanges, LocalCode,
-    MAX_CHANGED_FILES, MAX_JOB_FILE_BYTES, MAX_JOB_FILES, MAX_REQUIRED_COMMITS, NO_PUSH, NO_PUSH_WORDS,
-    SNAPSHOT_REF,
+    MAX_CHANGED_FILES, MAX_JOB_FILE_BYTES, MAX_JOB_FILES, MAX_REQUIRED_COMMITS, NO_PUSH,
+    NO_PUSH_WORDS, SNAPSHOT_REF,
 };
 pub use job::{
     Dispatcher, DispatcherKind, JobState, Outcome, Verdict, VerdictReport, WorkspaceSpec,

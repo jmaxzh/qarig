@@ -6,22 +6,22 @@ use std::fmt::Debug;
 
 use qarig_protocol::api::{
     AddNodeRequest, AddNodeResponse, AgentView, ApiError, AttentionKind, AttentionView,
-    BoardCounts, BoardEvent, BoardSnapshot, ContinueRequest, ContinuesView, DispatchRequest,
-    DispatchResponse, ErrorDetail, ForgetNodeResponse, HubPause, JobActionResponse, JobList,
-    JobUntrusted, JobUsage, JobUsageSource, JobView, ListJobsQuery, ListTasksQuery, MessageView,
-    MissingRequirement, NodeActionRequest, NodeActionResponse, NodeView, QuestionView, QuotaState,
-    CodeChangesView, InstalledView, QuotaView, Rejection, RequirementKind, ResourceView, RuntimeView, SavedState, SavedView,
-    SendMessageRequest, SeriesView, SetupRequest, SetupView, StepKindList, StepList, StepView,
-    StepsQuery, StopInfo, StopRequest, StorageView, StorageWarning, StorageWarningKind, TaskCounts,
-    TaskList, TaskView, TunnelState, TunnelView, WaitMode, WaitReason, WaitRequest, WaitResponse,
-    WaitingFor, mcp,
+    BoardCounts, BoardEvent, BoardSnapshot, CodeChangesView, ContinueRequest, ContinuesView,
+    DispatchRequest, DispatchResponse, ErrorDetail, ForgetNodeResponse, HubPause, InstalledView,
+    JobActionResponse, JobList, JobUntrusted, JobUsage, JobUsageSource, JobView, ListJobsQuery,
+    ListTasksQuery, MessageView, MissingRequirement, NodeActionRequest, NodeActionResponse,
+    NodeView, QuestionView, QuotaState, QuotaView, Rejection, RequirementKind, ResourceView,
+    RuntimeView, SavedState, SavedView, SendMessageRequest, SeriesView, SetupRequest, SetupView,
+    StepKindList, StepList, StepView, StepsQuery, StopInfo, StopRequest, StorageView,
+    StorageWarning, StorageWarningKind, TaskCounts, TaskList, TaskView, TunnelState, TunnelView,
+    WaitMode, WaitReason, WaitRequest, WaitResponse, WaitingFor, mcp,
 };
 use qarig_protocol::config::McpCommandRule;
 use qarig_protocol::domain::{
-    AgentDefSnapshot, Baseline, CheckOutcome, CheckSpec, CheckStatus, Dispatcher, DispatcherKind,
-    ChangeKind, ChangedFile, Effort, JobFile, JobState, LocalChanges, LocalCode, MessageState, ModelInfo, Outcome,
-    ParseRuntimeIdError, Permissions, Platform, Requirements, ResolvedAgentDef, RuntimeId,
-    SetupStep, SkillRef, SnapshotMcpServer, SnapshotRequirements, Verdict, VerdictMode,
+    AgentDefSnapshot, Baseline, ChangeKind, ChangedFile, CheckOutcome, CheckSpec, CheckStatus,
+    Dispatcher, DispatcherKind, Effort, JobFile, JobState, LocalChanges, LocalCode, MessageState,
+    ModelInfo, Outcome, ParseRuntimeIdError, Permissions, Platform, Requirements, ResolvedAgentDef,
+    RuntimeId, SetupStep, SkillRef, SnapshotMcpServer, SnapshotRequirements, Verdict, VerdictMode,
     VerdictReport, WorkspaceSpec,
 };
 use qarig_protocol::ids::{
@@ -37,9 +37,9 @@ use qarig_protocol::node::blob::{
 };
 use qarig_protocol::node::{
     Ack, ActiveMcpServer, ArtifactEvent, ArtifactKind, AskRemoval, AttemptPhase, Authenticate,
-    Challenge, CheckEvidence, CheckResultEvent, CodeBundle, CodeChangesEvent, Collect, CollectItem, ContinueFrom,
-    DroppedEvent, EventBatch, EventClass, EventEnvelope, ExitInfo, Heartbeat, Hello, HubFrame,
-    JobAccepted, JobFinished, JobKey, JobMessage, JobRejected, JobStarted, KeptDirectory,
+    Challenge, CheckEvidence, CheckResultEvent, CodeBundle, CodeChangesEvent, Collect, CollectItem,
+    ContinueFrom, DroppedEvent, EventBatch, EventClass, EventEnvelope, ExitInfo, Heartbeat, Hello,
+    HubFrame, JobAccepted, JobFinished, JobKey, JobMessage, JobRejected, JobStarted, KeptDirectory,
     KnownEvent, MessageResultEvent, NodeEvent, NodeFrame, NodeInfo, NodeSettings, NoticeEvent,
     NoticeLevel, OsInfo, OtelEvent, OtelRecord, OtelSignal, OutboxStats, PROTOCOL_VERSION,
     PauseReason, Probe, ProbeResult, ProcessEnd, ProcessIdentity, ProtocolVersion,
@@ -1477,8 +1477,11 @@ fn job_view() -> JobView {
             steps: 1,
             name: Some("install".into()),
             step_since: Some(ts("2026-12-22T14:57:00Z")),
+            repairs: vec![JobId::new(1039)],
+            repairing: false,
         }),
         setup_for: None,
+        repair_for: None,
         attempts: 1,
         queued_at: ts("2026-12-22T14:58:00Z"),
         started_at: Some(ts("2026-12-22T14:58:05Z")),
@@ -1834,6 +1837,7 @@ fn api_types_round_trip() {
             }],
             of: None,
             timeout_s: Some(600),
+            repair: Some(false),
         }),
     };
     assert_eq!(round_trip(&continued)["ref"], "fix/cookie");

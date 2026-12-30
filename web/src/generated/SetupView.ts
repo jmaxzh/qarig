@@ -39,4 +39,13 @@ name: string | null,
 /**
  * When `step` began (hub clock).
  */
-stepSince: string | null, };
+stepSince: string | null, 
+/**
+ * The jobs of the agents that were started to repair the environment after a step had failed,
+ * oldest first. Afterwards the steps go on in a new `job`.
+ */
+repairs: Array<JobId>, 
+/**
+ * Whether the last of them has not ended.
+ */
+repairing: boolean, };

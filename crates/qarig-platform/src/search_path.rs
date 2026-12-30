@@ -29,12 +29,13 @@ fn merged(first: Vec<PathBuf>, then: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut all: Vec<PathBuf> = Vec::new();
     for dir in first.into_iter().chain(then) {
         let known = |other: &PathBuf| {
-            let (a, b) = (dir.components(), other.components());
+            // Without a separator at the end.
+            let plain = |dir: &PathBuf| dir.components().collect::<PathBuf>().into_os_string();
+            let (a, b) = (plain(&dir), plain(other));
             if cfg!(windows) {
-                a.collect::<PathBuf>().as_os_str().to_ascii_lowercase()
-                    == b.collect::<PathBuf>().as_os_str().to_ascii_lowercase()
+                a.eq_ignore_ascii_case(b)
             } else {
-                a.eq(b)
+                a == b
             }
         };
         if !dir.as_os_str().is_empty() && !all.iter().any(known) {
@@ -163,7 +164,10 @@ mod tests {
             dirs(&["/b", "/a/", "/c"])
         );
         if cfg!(windows) {
-            assert_eq!(merged(dirs(&["C:\\A"]), dirs(&["c:\\a\\"])), dirs(&["C:\\A"]));
+            assert_eq!(
+                merged(dirs(&["C:\\A"]), dirs(&["c:\\a\\"])),
+                dirs(&["C:\\A"])
+            );
         }
     }
 }

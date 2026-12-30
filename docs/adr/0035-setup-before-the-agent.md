@@ -1,6 +1,6 @@
 # 0035. A setup before the agent: a job can wait for another one
 
-- Status: Accepted
+- Status: Accepted, amended by [0040](0040-repairing-the-environment.md) (what happens when a step fails)
 - Date: 2026-12-27
 - Amends: [0028](0028-questions-messages-and-continuing.md) (what continuing does), [0033](0033-commands-without-an-agent.md) (a command
   can be several steps, and an agent can go on from it)
