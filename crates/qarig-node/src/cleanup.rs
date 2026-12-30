@@ -80,6 +80,7 @@ pub(crate) async fn run(ctx: Arc<Context>, executor: Arc<Executor>, interval: Du
     loop {
         let judged_at = clock.reading(Instant::now(), now_ms());
         pass(&ctx, &executor, judged_at).await;
+        executor.put_away_rest(Vec::new()).await;
         kept::measure(&ctx, &executor).await;
         ctx.hub.storage_due.notify_one();
         tokio::time::sleep(interval).await;
@@ -284,14 +285,14 @@ async fn examine(
     visit: Visit,
 ) -> Result<PathBuf, Stays> {
     check_use(ctx, executor, &row.path, now, age)?;
-    let uses = asking::uses_of(ctx, &row.path, &[])?;
+    let uses = asking::uses_of(ctx, &[&row.path], &[])?;
     let doubt = if visit == Visit::Named {
         Doubt::Goes
     } else {
         asking::check_sent_back(ctx, &uses)?;
         Doubt::KeepsIfAsked
     };
-    asking::check_hub(ctx, &row.path, &uses, doubt).await?;
+    asking::check_hub(ctx, &[&row.path], &uses, age, doubt).await?;
     let place = check_place(&row.path)?;
     let look = Look {
         git: &ctx.worktrees.git,
@@ -310,7 +311,7 @@ async fn examine(
     if executor.uses(&row.path) {
         return Err(Stays::InTime);
     }
-    asking::check_hub(ctx, &row.path, &uses, doubt).await?;
+    asking::check_hub(ctx, &[&row.path], &uses, age, doubt).await?;
     Ok(paths::plain(&owner.common_dir))
 }
 
@@ -462,7 +463,7 @@ fn check_use(
     now: i64,
     age: i64,
 ) -> Result<(), Stays> {
-    let last_used = match last_use(ctx, path, &[])? {
+    let last_used = match last_use(ctx, &[path], &[])? {
         LastUse::InUse => return Err(Stays::InTime),
         LastUse::Ended(at) => at,
         LastUse::Unknown => return Err(keep("no job is recorded that used it")),
@@ -749,9 +750,9 @@ enum LastUse {
     Unknown,
 }
 
-/// The attempts whose working directory was `dir` or lies in it, and `members`, wherever they
+/// The attempts whose working directory was one of `dirs` or lies in one, and `members`, wherever they
 /// worked. For attempts that have not ended and processes that may still run, also those above it.
-fn last_use(ctx: &Context, dir: &Path, members: &[LeaseEpoch]) -> Result<LastUse, DbError> {
+fn last_use(ctx: &Context, dirs: &[&Path], members: &[LeaseEpoch]) -> Result<LastUse, DbError> {
     let boot = ctx.store.boot_id().as_str();
     // Nothing started before the machine did still runs.
     let launches: Vec<(Option<String>, Option<i64>, bool, i64)> = ctx.store.with_conn(|conn| {
@@ -770,7 +771,10 @@ fn last_use(ctx: &Context, dir: &Path, members: &[LeaseEpoch]) -> Result<LastUse
         let working_dir = working_dir.map(PathBuf::from);
         let member = members.iter().any(|member| epoch_i64(*member) == epoch);
         let near = |is: fn(&Path, &Path) -> bool| {
-            member || working_dir.as_ref().is_some_and(|used| is(used, dir))
+            member
+                || working_dir
+                    .as_ref()
+                    .is_some_and(|used| dirs.iter().any(|dir| is(used, dir)))
         };
         if !near(paths::overlaps) {
             continue;
@@ -1108,7 +1112,7 @@ async fn clean_job_dir(ctx: &Context, executor: &Executor, row: &JobDirRow, visi
         }
     }
     // A job that goes on with the agent's session reads it from here.
-    if let Err(stays) = asked_for_job_dir(ctx, row).await {
+    if let Err(stays) = asked_for_job_dir(ctx, row, age).await {
         if let Stays::Because(reason) = stays {
             note_job_dir(ctx, row.ids.epoch, Some(&reason));
         }
@@ -1119,7 +1123,8 @@ async fn clean_job_dir(ctx: &Context, executor: &Executor, row: &JobDirRow, visi
         return;
     };
     let _using = ctx.worktrees.dirs.lock(&row.path).await;
-    if !delete_job_dir(ctx, &row.path).await {
+    if let Err(why) = delete_job_dir(ctx, &row.path).await {
+        note_job_dir(ctx, row.ids.epoch, Some(&why));
         return;
     }
     // After the deletion: should the node stop in between, the next pass finds nothing to
@@ -1144,10 +1149,10 @@ async fn clean_job_dir(ctx: &Context, executor: &Executor, row: &JobDirRow, visi
 
 /// Whether the hub lets a job directory go. One whose job it does not know goes, as nobody can go
 /// on from it.
-async fn asked_for_job_dir(ctx: &Context, row: &JobDirRow) -> Result<(), Stays> {
+async fn asked_for_job_dir(ctx: &Context, row: &JobDirRow, age: i64) -> Result<(), Stays> {
     let mut uses = asking::all_uses(ctx)?;
     uses.retain(|used| used.by.lease_epoch == row.ids.epoch);
-    asking::check_hub(ctx, &row.path, &uses, Doubt::Goes).await
+    asking::check_hub(ctx, &[&row.path], &uses, age, Doubt::Goes).await
 }
 
 /// Records why a job directory stays although it is old enough.
@@ -1178,29 +1183,26 @@ pub(crate) async fn discard_job_dir(ctx: &Context, executor: &Executor, epoch: L
     };
     let _using = ctx.worktrees.dirs.lock(&row.path).await;
     // The hub may have sent the attempt again after a restart of the node.
-    if executor.is_active(epoch) || !delete_job_dir(ctx, &row.path).await {
+    if executor.is_active(epoch) || delete_job_dir(ctx, &row.path).await.is_err() {
         return;
     }
     note_removed(ctx, epoch, Vec::new());
 }
 
 /// Deletes a recorded job directory, which must lie in the node's `jobs/`.
-async fn delete_job_dir(ctx: &Context, path: &Path) -> bool {
+async fn delete_job_dir(ctx: &Context, path: &Path) -> Result<(), String> {
     let jobs = ctx.data_dir.join(qarig_runtimes::JobDir::JOBS_DIR_NAME);
     let in_jobs = path.parent().is_some_and(|parent| {
         matches!((paths::resolve(parent), paths::resolve(&jobs)), (Ok(a), Ok(b)) if same_path(&a, &b))
     });
     if !in_jobs {
         tracing::warn!(path = %path.display(), "a recorded job directory lies elsewhere; it stays");
-        return false;
+        return Err("it does not lie where the node makes job directories".to_owned());
     }
-    match remove_tree(path, Duration::from_secs(1)).await {
-        Ok(()) => true,
-        Err(e) => {
-            tracing::warn!(error = %e, path = %path.display(), "a job directory cannot be removed yet");
-            false
-        }
-    }
+    remove_tree(path, Duration::from_secs(1)).await.map_err(|e| {
+        tracing::warn!(error = %e, path = %path.display(), "a job directory cannot be removed yet");
+        format!("its removal is not finished: {e}")
+    })
 }
 
 #[cfg(test)]

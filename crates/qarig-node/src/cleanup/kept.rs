@@ -218,14 +218,14 @@ fn due(ctx: &Context) -> Result<Vec<Due>, DbError> {
             "SELECT measured_at_ms FROM worktrees WHERE lease_epoch = ?1",
             row.epoch,
         )?;
-        if stale(at, super::last_use(ctx, &row.path, &[])?) {
+        if stale(at, super::last_use(ctx, &[&row.path], &[])?) {
             due.push(("worktrees", "lease_epoch", row.epoch, vec![row.path]));
         }
     }
     for row in series::all(&ctx.store)? {
         let at = measured("SELECT measured_at_ms FROM series WHERE id = ?1", row.id)?;
         let members = series::members(&ctx.store, row.id)?;
-        if stale(at, super::last_use(ctx, &row.path, &members)?) {
+        if stale(at, super::last_use(ctx, &[&row.path, &row.temp], &members)?) {
             due.push(("series", "id", row.id, vec![row.path, row.temp]));
         }
     }

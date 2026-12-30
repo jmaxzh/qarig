@@ -810,6 +810,16 @@
             "type": "string"
           }
         },
+        "endedMsAgo": {
+          "description": "How long ago the last of the attempts' jobs finished, by the hub's clock, in milliseconds. A node\nwhose clock was wrong when it noted the end does not take it for older than that.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 0
+        },
         "job": {
           "description": "The job that needs the directory, or that the hub does not know.",
           "anyOf": [

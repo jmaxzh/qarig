@@ -655,7 +655,7 @@ gets a `start_job` with an epoch it knows, but with another key, does not take i
 | `message` | 1.4. `job`, `attempt`, `leaseEpoch`, `message` (a UUID), `question` (the question it answers; `null`: a message of the sender's own accord), `text` (≤ 32 KiB) | `message_result` events, and `question_answered` for an answer |
 | `probe` | `probeId`, `resources` (empty = all), `runtimes` | `probe_result` |
 | `config` | `acceptsNewWork`, `pausedReason`, `heartbeatIntervalS` | |
-| `removal_answer` | 1.11. `question`, `verdict` (`free`, `needed`, `unknown`, `later`), `job` (the one that needs the directory, or is not known), `directories` | |
+| `removal_answer` | 1.11. `question`, `verdict` (`free`, `needed`, `unknown`, `later`), `job` (the one that needs the directory, or is not known), `endedMsAgo` (since the last of the jobs finished, by the hub's clock: the directory's age is no more than that), `directories` | |
 | `remove_directory` | 1.11. `path`: one of `storage.kept` that a person named. The node looks again; its age, use, changes and repositories still keep it | `storage` |
 
 Workspaces:

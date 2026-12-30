@@ -125,11 +125,17 @@ impl Fixture {
             .await
     }
 
-    /// Moves the end of every attempt the (stopped) node knows back by `days`.
+    /// Moves every end the (stopped) node and the hub know back by `days`.
     fn age(&self, days: i64) -> TestResult {
         let db = rusqlite::Connection::open(self.cluster.node_data_dir().join("node.db"))?;
         db.execute(
             "UPDATE launches SET ended_at_ms = ended_at_ms - ?1",
+            [days * 24 * 3600 * 1000],
+        )?;
+        let hub = rusqlite::Connection::open(self.cluster.data_dir().join("qarig.db"))?;
+        hub.busy_timeout(PATIENCE)?;
+        hub.execute(
+            "UPDATE jobs SET finished_at_ms = finished_at_ms - ?1",
             [days * 24 * 3600 * 1000],
         )?;
         Ok(())

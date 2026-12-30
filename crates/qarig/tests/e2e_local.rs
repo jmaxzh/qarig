@@ -320,6 +320,13 @@ async fn code_that_is_not_pushed_is_tested_and_tested_again() -> TestResult {
         [8 * 24 * 3600 * 1000i64],
     )?;
     drop(db);
+    let hub = rusqlite::Connection::open(f.cluster.data_dir().join("qarig.db"))?;
+    hub.busy_timeout(PATIENCE)?;
+    hub.execute(
+        "UPDATE jobs SET finished_at_ms = finished_at_ms - ?1",
+        [8 * 24 * 3600 * 1000i64],
+    )?;
+    drop(hub);
     let mut node = f.node().await?;
     let gone = eventually(PATIENCE, || async {
         (!dir.exists() && f.local_refs().ok()? == 0).then_some(())

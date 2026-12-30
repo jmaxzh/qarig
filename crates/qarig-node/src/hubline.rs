@@ -66,10 +66,11 @@ impl HubLine {
         let (sender, receiver) = mpsc::unbounded_channel();
         let mut state = self.state();
         state.waiting.clear();
-        state.line = if Self::known(negotiated) {
-            Line::Open(sender)
-        } else {
-            Line::Older
+        state.line = match negotiated {
+            Some(_) if Self::known(negotiated) => Line::Open(sender),
+            Some(_) => Line::Older,
+            // Of another major version: nothing is known of what it would say.
+            None => Line::Away,
         };
         receiver
     }
@@ -136,6 +137,7 @@ pub(crate) fn lets_everything_go(ctx: &std::sync::Arc<crate::context::Context>) 
                 question: ask.question,
                 verdict: qarig_protocol::node::RemovalVerdict::Free,
                 job: None,
+                ended_ms_ago: None,
                 directories: Vec::new(),
             });
         }
@@ -153,6 +155,7 @@ mod tests {
             question,
             verdict: RemovalVerdict::Free,
             job: None,
+            ended_ms_ago: None,
             directories: Vec::new(),
         }
     }
@@ -163,6 +166,8 @@ mod tests {
         assert_eq!(line.ask_removal(vec![]).await, Err(NoAnswer::Away));
         let _old = line.open(Some(ProtocolVersion::new(1, 10)));
         assert_eq!(line.ask_removal(vec![]).await, Err(NoAnswer::Older));
+        let _other = line.open(None);
+        assert_eq!(line.ask_removal(vec![]).await, Err(NoAnswer::Away));
 
         let mut hub = line.open(Some(PROTOCOL_VERSION));
         let (first, second, ()) =

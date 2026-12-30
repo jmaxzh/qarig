@@ -47,6 +47,10 @@ pub struct RemovalAnswer {
     /// The job that needs the directory, or that the hub does not know.
     #[serde(default)]
     pub job: Option<JobId>,
+    /// How long ago the last of the attempts' jobs finished, by the hub's clock, in milliseconds. A node
+    /// whose clock was wrong when it noted the end does not take it for older than that.
+    #[serde(default)]
+    pub ended_ms_ago: Option<u64>,
     /// The directories unfinished jobs name that may run on this node, as they were written. The node, which
     /// knows what a path leads to, keeps whatever overlaps one of them.
     #[serde(default)]

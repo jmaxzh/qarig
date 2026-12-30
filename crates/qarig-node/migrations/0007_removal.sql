@@ -17,5 +17,7 @@ ALTER TABLE worktrees ADD COLUMN measured_at_ms INTEGER;
 -- Why a job directory stays although it is old enough: files nothing can make again that the hub never took.
 ALTER TABLE job_dirs ADD COLUMN kept_reason TEXT;
 
--- 1 when a file that was there could not be copied: the original is the only one.
+-- 1 when a file that was there could not be copied: the original is the only one. Until this version that was not
+-- recorded, so it may be so for each from before.
 ALTER TABLE saves ADD COLUMN missed INTEGER NOT NULL DEFAULT 0 CHECK (missed IN (0, 1));
+UPDATE saves SET missed = 1 WHERE done = 1;

@@ -23,6 +23,8 @@ Removing too early loses work; removing too late fills a disk, which somebody se
   - The hub does not know an attempt, or the attempt is of an earlier registration of the node: worktrees and series stay. A job directory does not: nobody can
     go on from it.
   - A hub before protocol 1.11 cannot be asked: worktrees and job directories go as before, series stay.
+- **The week has to have passed by both clocks.** The hub says how long ago the last of the jobs finished. A node whose clock was behind when a job ended would take
+  what it left for old as soon as the clock is set right.
 - **What was to be sent back has to have arrived.** A file that was never made counts as settled. One that is there but could not be sent keeps the
   directory. Evidence and files to send back that the hub never took keep the job directory, whatever its age; the hub asks for them however long ago the job
   ended. Before, both gave up after 14 days.
@@ -44,6 +46,7 @@ Removing too early loses work; removing too late fills a disk, which somebody se
 - A job dispatched in the moment between the hub's last word and the removal finds the directory gone and is told so. Nothing is lost that somebody waited for when
   the hub was asked.
 - The record of a series that was removed stays, so that a job that goes on from it is refused instead of starting in an empty directory.
+- Files that came back and that nobody fetched within a day can go from the hub over the 20 GiB, and the originals a week later. The limit counts only then.
 - Sizes are counted once after each use while no job runs, files shared between directories at full size in each.
 
 ## Alternatives considered

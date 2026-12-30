@@ -37,6 +37,7 @@ struct Fixture {
 struct Hub {
     verdict: RemovalVerdict,
     job: Option<u64>,
+    ended_ms_ago: Option<u64>,
     directories: Vec<String>,
     asked: Vec<Vec<u64>>,
 }
@@ -46,6 +47,7 @@ fn hub(ctx: &Arc<Context>) -> Arc<std::sync::Mutex<Hub>> {
     let hub = Arc::new(std::sync::Mutex::new(Hub {
         verdict: RemovalVerdict::Free,
         job: None,
+        ended_ms_ago: None,
         directories: Vec::new(),
         asked: Vec::new(),
     }));
@@ -61,6 +63,7 @@ fn hub(ctx: &Arc<Context>) -> Arc<std::sync::Mutex<Hub>> {
                 question: ask.question,
                 verdict: says.verdict,
                 job: says.job.map(JobId::new),
+                ended_ms_ago: says.ended_ms_ago,
                 directories: says.directories.clone(),
             });
         }

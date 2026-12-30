@@ -76,6 +76,11 @@ fn note(ctx: &Context, row: &Series, reason: Option<&str>) {
     }
 }
 
+/// Its directory and its temporary one.
+fn both(row: &Series) -> [&Path; 2] {
+    [&row.path, &row.temp]
+}
+
 async fn examine(
     ctx: &Context,
     executor: &Executor,
@@ -85,7 +90,7 @@ async fn examine(
     visit: Visit,
 ) -> Result<(), Stays> {
     let members = series::members(&ctx.store, row.id)?;
-    let uses = asking::uses_of(ctx, &row.path, &members)?;
+    let uses = asking::uses_of(ctx, &both(row), &members)?;
     check_use(ctx, executor, row, &members, now, age)?;
     let there = check_place(&row.path)?;
     let temp = check_place(&row.temp)?;
@@ -106,7 +111,7 @@ async fn examine(
         asking::check_sent_back(ctx, &uses)?;
         Doubt::Keeps
     };
-    asking::check_hub(ctx, &row.path, &uses, doubt).await?;
+    asking::check_hub(ctx, &both(row), &uses, age, doubt).await?;
     for place in [there, temp].into_iter().flatten() {
         let scanned = place.clone();
         let found = detached(move || foreign_place(&scanned, false, super::device_of)).await?;
@@ -120,7 +125,7 @@ async fn examine(
     }
     // Looking may have taken minutes.
     check_use(ctx, executor, row, &members, now, age)?;
-    asking::check_hub(ctx, &row.path, &uses, doubt).await
+    asking::check_hub(ctx, &both(row), &uses, age, doubt).await
 }
 
 /// Its age, and who uses it or may still do.
@@ -132,10 +137,12 @@ fn check_use(
     now: i64,
     age: i64,
 ) -> Result<(), Stays> {
-    if members.iter().any(|epoch| executor.is_active(*epoch)) || executor.uses(&row.path) {
+    if members.iter().any(|epoch| executor.is_active(*epoch))
+        || both(row).into_iter().any(|dir| executor.uses(dir))
+    {
         return Err(Stays::InTime);
     }
-    let last_used = match super::last_use(ctx, &row.path, members)? {
+    let last_used = match super::last_use(ctx, &both(row), members)? {
         // Nothing ever started there: `series::discard_unused` deals with it.
         LastUse::InUse | LastUse::Unknown => return Err(Stays::InTime),
         LastUse::Uncertain => return Err(keep(super::MAY_STILL_RUN)),

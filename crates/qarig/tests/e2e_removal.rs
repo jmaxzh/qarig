@@ -52,7 +52,7 @@ impl Fixture {
             .spawn_node_with(&program, &[("TEST_NODE_CLEANUP_MS", Path::new("300"))])
     }
 
-    /// Stops the node, makes everything it knows eight days older and starts it again.
+    /// Stops the node, makes every end it and the hub know eight days older and starts it again.
     fn a_week_later(&self, node: &mut NodeProcess) -> TestResult<NodeProcess> {
         node.stop(STOP)?;
         let db = rusqlite::Connection::open(self.cluster.node_data_dir().join("node.db"))?;
@@ -61,6 +61,13 @@ impl Fixture {
             [8 * 24 * 3600 * 1000i64],
         )?;
         drop(db);
+        let hub = rusqlite::Connection::open(self.cluster.data_dir().join("qarig.db"))?;
+        hub.busy_timeout(STOP)?;
+        hub.execute(
+            "UPDATE jobs SET finished_at_ms = finished_at_ms - ?1",
+            [8 * 24 * 3600 * 1000i64],
+        )?;
+        drop(hub);
         self.node()
     }
 

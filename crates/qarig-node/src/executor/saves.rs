@@ -63,7 +63,7 @@ impl Executor {
         }
     }
 
-    /// Goes on with what an earlier run of the node did not get to: files to send back, and what
+    /// Goes on with what an earlier run of the node, or an earlier try, did not get to: files to send back, and what
     /// the attempts it lost have left.
     pub async fn put_away_rest(self: &Arc<Self>, mut rest: Vec<AttemptIds>) {
         let rows: Result<Vec<(i64, i64, u32)>, _> = self.ctx.store.with_conn(|conn| {
@@ -152,6 +152,13 @@ impl Executor {
                 return false;
             }
         };
+        // With its disk away every file would pass for one that was never made.
+        if let Some(places) = &asked.places
+            && !worktree::root_is_there(&places.root)
+        {
+            tracing::warn!(job = %ids.job, "the disk with the files to send back is away; trying again later");
+            return false;
+        }
         let copies = JobDir::for_attempt(&self.ctx.data_dir, ids.job, ids.attempt, ids.epoch)
             .path()
             .join(report::EVIDENCE_DIR_NAME);

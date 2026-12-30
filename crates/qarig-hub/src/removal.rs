@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::core::{Core, Fail, NodeLive};
 use crate::store;
-use crate::util::{i64_of, u64_of};
+use crate::util::{i64_of, now_ms, u64_of};
 use crate::views;
 
 /// Answers `ask_removal`. Whatever cannot be told is not `free`.
@@ -27,6 +27,7 @@ pub(crate) fn answer(
             question: ask.question,
             verdict,
             job: job.map(JobId::new),
+            ended_ms_ago: None,
             directories,
         })
     };
@@ -35,11 +36,13 @@ pub(crate) fn answer(
         return say(RemovalVerdict::Later, None, Vec::new());
     }
     let mut series = HashSet::new();
+    let mut finished = None;
     let mut unknown = None;
     for used in &ask.attempts {
         match series_of(conn, node, used)? {
-            Some(id) => {
+            Some((id, at)) => {
                 series.insert(id);
+                finished = finished.max(at);
             }
             None => unknown = unknown.or(Some(used.job.get())),
         }
@@ -69,14 +72,21 @@ pub(crate) fn answer(
     } else {
         RemovalVerdict::Free
     };
-    say(verdict, unknown, directories.into_iter().collect())
+    let mut answer = say(verdict, unknown, directories.into_iter().collect())?;
+    answer.ended_ms_ago = finished.map(|at| u64_of(now_ms().saturating_sub(at)));
+    Ok(answer)
 }
 
-/// The series of an attempt, if it is one this hub gave to the node.
-fn series_of(conn: &Connection, node: &str, used: &UsedBy) -> Result<Option<u64>, Fail> {
-    let found: Option<(i64, Option<String>)> = conn
+/// The series of an attempt, if it is one this hub gave to the node, and when its job finished.
+fn series_of(
+    conn: &Connection,
+    node: &str,
+    used: &UsedBy,
+) -> Result<Option<(u64, Option<i64>)>, Fail> {
+    let found: Option<(i64, Option<String>, Option<i64>)> = conn
         .prepare_cached(
-            "SELECT coalesce(j.series, j.id), j.job_key FROM attempts a JOIN jobs j ON j.id = a.job
+            "SELECT coalesce(j.series, j.id), j.job_key, j.finished_at_ms
+               FROM attempts a JOIN jobs j ON j.id = a.job
               WHERE a.node = ?1 AND a.lease_epoch = ?2 AND a.job = ?3 AND a.attempt = ?4",
         )?
         .query_row(
@@ -86,15 +96,15 @@ fn series_of(conn: &Connection, node: &str, used: &UsedBy) -> Result<Option<u64>
                 i64_of(used.job.get()),
                 used.attempt.get()
             ],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
     Ok(found
-        .filter(|(_, key)| match (key, &used.job_key) {
+        .filter(|(_, key, _)| match (key, &used.job_key) {
             (Some(ours), Some(theirs)) => *ours == theirs.to_hex(),
             _ => true,
         })
-        .map(|(series, _)| u64_of(series)))
+        .map(|(series, _, at)| (u64_of(series), at)))
 }
 
 /// Takes what a node says of its disk. A directory it was just told to remove is being removed
@@ -306,6 +316,30 @@ mod tests {
         let (core, _dir) = core()?;
         core.write(|tx, _| store::add_reconcile_pending(tx, "n", 1, &[], 5).map(|_| ()))?;
         assert_eq!(ask(&core, "n", vec![used(1)]).0, RemovalVerdict::Later);
+        Ok(())
+    }
+
+    /// The node's clock may have been wrong when a job ended; the last one counts.
+    #[test]
+    fn the_answer_says_how_long_ago_the_last_job_finished() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (core, _dir) = core()?;
+        sql(
+            &core,
+            &format!(
+                "UPDATE jobs SET finished_at_ms = {} - id * 100000",
+                now_ms()
+            ),
+        );
+        let ask = AskRemoval {
+            question: 1,
+            attempts: vec![used(9), used(2)],
+        };
+        let ago = core.read(|conn| answer(conn, "n", &ask))?.ended_ms_ago;
+        assert!(
+            ago.is_some_and(|ago| (200_000..300_000).contains(&ago)),
+            "{ago:?}"
+        );
         Ok(())
     }
 }

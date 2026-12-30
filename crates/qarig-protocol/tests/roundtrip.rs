@@ -837,6 +837,7 @@ fn hub_frames_round_trip() {
             question: 5,
             verdict: RemovalVerdict::Needed,
             job: Some(JobId::new(1042)),
+            ended_ms_ago: Some(86_400_000),
             directories: vec!["C:/work/app".into()],
         }),
         HubFrame::RemoveDirectory(RemoveDirectory {

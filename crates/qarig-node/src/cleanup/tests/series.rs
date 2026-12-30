@@ -461,3 +461,70 @@ async fn what_jobs_left_is_measured_once() {
     assert_eq!(used(), first + 10);
     assert_eq!(kept::size_of(&[dirs.path], || true), None);
 }
+
+/// The node's clock was wrong when the job ended: the hub's counts as well.
+#[tokio::test]
+async fn an_end_the_hub_heard_of_lately_is_not_old() {
+    let f = fixture();
+    let dirs = f.series(10, &[3000]);
+    let tree = f.worktree(1, 3000);
+    let record = f.job_dir(2, 3000, SAVED, "exited");
+    let ended = |days: u64| {
+        let mut hub = f.hub.lock().unwrap_or_else(|e| e.into_inner());
+        hub.ended_ms_ago = Some(days * 24 * 3600 * 1000);
+    };
+    ended(6);
+    f.pass().await;
+    assert!(dirs.there() && tree.is_dir() && record.is_dir());
+    assert_eq!(f.reason(&dirs.path), None, "its time has not come");
+    ended(8);
+    f.pass().await;
+    assert!(dirs.gone() && !tree.exists() && !record.exists());
+}
+
+/// Its temporary directory belongs to a series as much as the other one.
+#[tokio::test]
+async fn a_job_in_the_temporary_directory_keeps_a_series() {
+    let f = fixture();
+    let dirs = f.series(10, &[30]);
+    f.series(20, &[1]);
+    f.sql(&format!(
+        "UPDATE launches SET working_dir = '{}' WHERE lease_epoch = 20",
+        dirs.temp.to_string_lossy()
+    ));
+    f.pass().await;
+    assert!(dirs.there());
+    f.sql("UPDATE launches SET ended_at_ms = 1");
+    f.hub.lock().unwrap_or_else(|e| e.into_inner()).directories =
+        vec![dirs.temp.join("x").to_string_lossy().into_owned()];
+    f.keeps_series(&dirs, "is to work in").await;
+}
+
+/// A drive that is not there cannot be where this is, and another machine is not asked.
+#[tokio::test]
+async fn paths_that_lead_nowhere_here_keep_nothing() {
+    let f = fixture();
+    let dirs = f.series(10, &[30]);
+    let taken = std::fs::read_dir("Q:/").is_ok();
+    let nowhere = if taken { "relative" } else { "Q:/work" };
+    f.hub.lock().unwrap_or_else(|e| e.into_inner()).directories =
+        vec![nowhere.to_owned(), "//no-such-machine/share/x".to_owned()];
+    f.pass().await;
+    assert!(dirs.gone(), "{:?}", f.reason(&dirs.path));
+}
+
+/// A command that never started made nothing to send back.
+#[tokio::test]
+async fn what_a_command_that_never_started_was_to_send_keeps_nothing() {
+    let f = fixture();
+    let tree = f.worktree(1, 30);
+    f.sql(
+        "INSERT INTO launches (lease_epoch, job, attempt, task, runtime, state, working_dir, boot_id,
+                               marker, accepted_at_ms, ended_at_ms, outcome, process_end, tree_gone)
+         SELECT 2, 2, 1, task, runtime, state, working_dir, boot_id, 'm-2', 1, ended_at_ms, outcome,
+                'not_started', 1 FROM launches WHERE lease_epoch = 1;
+         INSERT INTO saves (lease_epoch, asked_json) VALUES (2, '[\"x\"]')",
+    );
+    f.pass().await;
+    assert!(!tree.exists(), "{:?}", f.reason(&tree));
+}

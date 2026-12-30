@@ -269,6 +269,13 @@ async fn files_are_sent_back_after_a_restart_too() {
     });
     undo.unwrap_or_else(|e| panic!("{e}"));
     let next = Executor::new(h.ctx.clone());
+    // While its disk is away nothing is said of a file, or it would pass for never made.
+    let marker = h.ctx.worktrees.root.join(worktree::ROOT_MARKER);
+    std::fs::remove_file(&marker).unwrap_or_else(|e| panic!("{e}"));
+    next.put_away_rest(Vec::new()).await;
+    next.idle().await;
+    assert!(h.of_kind("saved_files").is_empty());
+    std::fs::write(&marker, "").unwrap_or_else(|e| panic!("{e}"));
     next.put_away_rest(Vec::new()).await;
     let again: Vec<SavedFile> =
         serde_json::from_value(saved().await[0]["files"].clone()).unwrap_or_else(|e| panic!("{e}"));

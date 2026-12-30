@@ -1,6 +1,7 @@
 //! Whether somebody still needs what jobs left: the hub, which knows the jobs that wait, and the
 //! files that are still to be sent back.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use qarig_platform::paths;
@@ -12,6 +13,7 @@ use super::{Stays, keep};
 use crate::context::Context;
 use crate::db::DbError;
 use crate::hubline::NoAnswer;
+use crate::report;
 
 /// An attempt that used a directory, as its launch record says.
 #[derive(Debug, Clone)]
@@ -54,10 +56,10 @@ pub(super) fn all_uses(ctx: &Context) -> Result<Vec<Use>, DbError> {
     })
 }
 
-/// The attempts that worked in `dir`, or are among `members`.
+/// The attempts that worked in one of `dirs`, or are among `members`.
 pub(super) fn uses_of(
     ctx: &Context,
-    dir: &Path,
+    dirs: &[&Path],
     members: &[LeaseEpoch],
 ) -> Result<Vec<Use>, DbError> {
     let mut uses = all_uses(ctx)?;
@@ -66,7 +68,7 @@ pub(super) fn uses_of(
             || used
                 .working_dir
                 .as_ref()
-                .is_some_and(|working_dir| paths::is_within(working_dir, dir))
+                .is_some_and(|used| dirs.iter().any(|dir| paths::is_within(used, dir)))
     });
     Ok(uses)
 }
@@ -82,11 +84,13 @@ pub(super) enum Doubt {
     Goes,
 }
 
-/// Asks the hub whether `dir`, which `uses` used, may go.
+/// Asks the hub whether `dirs`, which `uses` used, may go `age` after the last of them ended: by the
+/// hub's clock too, since that of the node may have been wrong when it noted the end.
 pub(super) async fn check_hub(
     ctx: &Context,
-    dir: &Path,
+    dirs: &[&Path],
     uses: &[Use],
+    age: i64,
     doubt: Doubt,
 ) -> Result<(), Stays> {
     let foreign = uses.iter().find(|used| used.foreign);
@@ -133,15 +137,27 @@ pub(super) async fn check_hub(
             return Err(keep("the hub cannot say yet whether a job still needs it"));
         }
     }
-    let own = paths::resolve(dir)?;
+    let ended = answer.ended_ms_ago;
+    if ended.is_some_and(|ago| i64::try_from(ago).is_ok_and(|ago| ago < age)) {
+        return Err(Stays::InTime);
+    }
+    let own = dirs
+        .iter()
+        .map(|dir| paths::resolve(dir))
+        .collect::<Result<Vec<_>, _>>()?;
     for named in &answer.directories {
+        // One on another machine is none of these, and looking would connect to it.
+        if report::names_another_machine(Path::new(named)) {
+            continue;
+        }
         let resolved = match paths::resolve(Path::new(named)) {
             Ok(resolved) => resolved,
-            // No path of this system, or one with `..`: no job starts there on this node.
-            Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => continue,
+            // No path of this system, or one with `..`, or on a drive that is not there: no job
+            // starts there on this node.
+            Err(e) if matches!(e.kind(), ErrorKind::InvalidInput | ErrorKind::NotFound) => continue,
             Err(e) => return Err(e.into()),
         };
-        if paths::overlaps(&resolved, &own) {
+        if own.iter().any(|own| paths::overlaps(&resolved, own)) {
             return Err(keep(format!(
                 "a job that has not finished is to work in `{named}`"
             )));
@@ -162,7 +178,10 @@ pub(super) fn check_sent_back(ctx: &Context, uses: &[Use]) -> Result<(), Stays> 
         let epoch = crate::store::epoch_i64(used.by.lease_epoch);
         let (undone, missed, on_the_way): (bool, bool, bool) = ctx.store.with_conn(|conn| {
             conn.query_row(
-                "SELECT EXISTS (SELECT 1 FROM saves WHERE lease_epoch = ?1 AND done = 0),
+                // One that never started made nothing.
+                "SELECT EXISTS (SELECT 1 FROM saves s JOIN launches l ON l.lease_epoch = s.lease_epoch
+                                 WHERE s.lease_epoch = ?1 AND s.done = 0
+                                   AND coalesce(l.process_end, '') <> 'not_started'),
                         EXISTS (SELECT 1 FROM saves WHERE lease_epoch = ?1 AND missed = 1),
                         EXISTS (SELECT 1 FROM evidence
                                  WHERE lease_epoch = ?1 AND saved = 1 AND uploaded = 0)",
@@ -178,7 +197,7 @@ pub(super) fn check_sent_back(ctx: &Context, uses: &[Use]) -> Result<(), Stays> 
         }
         if missed {
             return Err(keep(format!(
-                "a file job {job} was to send back is there, but could not be sent"
+                "a file job {job} was to send back may be there without having been sent"
             )));
         }
     }
