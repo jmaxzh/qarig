@@ -9,6 +9,8 @@ use crate::hubline::lets_everything_go;
 use crate::testgit::{TestGit, TestRepo};
 use crate::worktree::{self, State};
 
+mod code;
+
 fn to_i64(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }

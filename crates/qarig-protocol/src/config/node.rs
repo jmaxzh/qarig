@@ -149,6 +149,9 @@ pub struct NodeSection {
     /// temporary files) is kept after its last job ended. One with a repository in it is kept however old it is.
     /// `0` keeps them all.
     pub keep_series_days: u32,
+    /// How long the node keeps a copy of what jobs changed in code that was sent along, in days,
+    /// also when their directory is gone. `0`: for good.
+    pub keep_code_days: u32,
 }
 
 impl Default for NodeSection {
@@ -171,6 +174,7 @@ impl Default for NodeSection {
             keep_job_dirs_days: 7,
             keep_worktrees_days: 7,
             keep_series_days: 7,
+            keep_code_days: 30,
         }
     }
 }

@@ -296,7 +296,8 @@ impl DispatchJobParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunCommandParams {
-    /// The node that runs it (see `list_nodes`: `commands` says whether it does). Not with `in`.
+    /// The node that runs it (see `list_nodes`: `commands` says whether it does). Not with `in`. Leave
+    /// it out to get a machine that has the repository and room on its disk.
     #[serde(default)]
     pub node: Option<NodeName>,
     /// The program and its arguments, for example `["git", "log", "-1"]`. No shell reads them;
@@ -313,6 +314,19 @@ pub struct RunCommandParams {
     /// its directory as it is, with the files it got. For the next round of the same work.
     #[serde(default, rename = "in")]
     pub in_job: Option<JobId>,
+    /// A directory in your checkout on this machine: its code as it is now goes along, also what is
+    /// not pushed or not committed, and the command runs in the same directory there. With `repo`,
+    /// or with `in` for the next round: only what changed is replaced, installed dependencies stay.
+    /// The result's `codeChanges` says what the command changed in the code.
+    #[serde(default)]
+    pub local: Option<String>,
+    /// With `local`: also write what the command changed into your checkout, unless you changed one
+    /// of the files meanwhile.
+    #[serde(default)]
+    pub apply: bool,
+    /// Whether it installs something on the machine, such as a missing tool.
+    #[serde(default)]
+    pub installs: bool,
     /// Paths of files and directories on this machine to send along, at most 32.
     #[serde(default)]
     pub files: Vec<String>,
@@ -366,17 +380,23 @@ impl RunCommandParams {
             (Some(_), None) if self.git_ref.is_some() => return Err("ref needs repo"),
             (Some(workspace), None) => Some(workspace),
             (None, Some(repo)) => {
-                let own = self.git_ref.is_none();
+                let own = self.git_ref.is_none() && self.local.is_none();
                 let spec = WorkspaceSpec::of_repo(repo, self.git_ref, own);
                 Some(spec.ok_or("ref cannot be used here")?)
             }
         };
+        if self.apply && self.local.is_none() {
+            return Err("apply needs local");
+        }
         Ok(RunRequest {
             command: self.command,
             shell: self.shell,
             node: self.node,
             workspace,
             in_job: self.in_job,
+            local: None,
+            subdirectory: None,
+            installs: self.installs,
             files: Vec::new(),
             save: self.save,
             title: self.title,

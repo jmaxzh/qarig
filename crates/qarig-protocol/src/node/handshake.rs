@@ -411,6 +411,10 @@ pub struct NodeInfo {
     /// (`StartJob.places`, `StartJob.save`).
     #[serde(default)]
     pub series: bool,
+    /// Whether code that comes along gets a repository of its own, from which nothing can be pushed,
+    /// and the node keeps what jobs change in it and says so (`code_changes`, protocol 1.13).
+    #[serde(default)]
+    pub code_changes: bool,
 }
 
 /// A repository registered on a node (protocol 1.2).

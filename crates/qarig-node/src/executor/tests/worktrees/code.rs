@@ -1,0 +1,491 @@
+//! Directories for code that came along: like where it came from, nothing leaves them by a push,
+//! and nothing in them is replaced or removed that was not kept.
+
+use std::collections::BTreeSet;
+
+use qarig_protocol::Sha256Digest;
+use qarig_protocol::domain::{ChangeKind, SNAPSHOT_REF};
+use qarig_protocol::ids::LeaseEpoch;
+use qarig_protocol::node::CodeBundle;
+use qarig_protocol::node::blob::BlobRef;
+
+use super::*;
+use crate::code::{self, Changes};
+use crate::files::Code;
+use crate::worktree::{Version, Worktree};
+
+const DAY: i64 = 24 * 3600 * 1000;
+
+/// The dispatching machine's checkout: `feature` with one commit that is not pushed, a changed, a
+/// deleted, a staged and a new file.
+struct Mine {
+    dir: PathBuf,
+    base: String,
+}
+
+fn text(path: impl AsRef<Path>) -> String {
+    let path = path.as_ref();
+    std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn put(path: impl AsRef<Path>, text: &str) {
+    let path = path.as_ref();
+    std::fs::create_dir_all(path.parent().unwrap_or(path)).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(path, text).unwrap_or_else(|e| panic!("{e}"));
+}
+
+impl Fixture {
+    fn mine(&self) -> Mine {
+        let dir = self.repo.app.with_file_name("mine");
+        let url = self.repo.app.with_file_name("o.git");
+        let url = url.to_string_lossy().into_owned();
+        let to = dir.to_string_lossy().into_owned();
+        self.git
+            .run(&self.repo.seed, &["clone", "--quiet", &url, &to]);
+        self.git
+            .run(&dir, &["switch", "--quiet", "-c", "feature/mine"]);
+        self.git.commit(&dir, "b.txt", "b\n");
+        put(dir.join("sub/c.txt"), "c\n");
+        let base = self.git.commit(&dir, "sub/c.txt", "c\n");
+        put(dir.join("a.txt"), "changed\n");
+        std::fs::remove_file(dir.join("b.txt")).unwrap_or_else(|e| panic!("{e}"));
+        put(dir.join("new.txt"), "new\n");
+        Mine { dir, base }
+    }
+
+    /// The code of `mine` as it is now, as `qarig run --local` sends it.
+    fn sent(&self, mine: &Mine, name: &str) -> Code {
+        let run = |args: &[&str]| self.git.run(&mine.dir, args);
+        run(&["add", "--all"]);
+        let tree = run(&["write-tree"]);
+        run(&["reset", "--quiet"]);
+        let base = run(&["rev-parse", "HEAD"]);
+        let commit = run(&[
+            "commit-tree",
+            &tree,
+            "-p",
+            &base,
+            "-m",
+            "Changes that were not committed",
+        ]);
+        run(&["update-ref", SNAPSHOT_REF, &commit]);
+        let path = mine.dir.with_file_name(format!("{name}.bundle"));
+        run(&[
+            "bundle",
+            "create",
+            "--quiet",
+            &path.to_string_lossy(),
+            SNAPSHOT_REF,
+            "^origin/main",
+        ]);
+        run(&["update-ref", "-d", SNAPSHOT_REF]);
+        let branch = run(&["branch", "--show-current"]);
+        Code {
+            spec: CodeBundle {
+                commit,
+                base,
+                branch: (!branch.is_empty()).then_some(branch),
+                requires: vec![self.repo.main.clone()],
+                bundle: BlobRef {
+                    sha256: Sha256Digest::of(b"-"),
+                    size: 1,
+                    media_type: None,
+                },
+            },
+            path,
+        }
+    }
+
+    /// The directory of job `job`, made with `code`, as a job that ended left it.
+    async fn given(&self, job: u64, code: &Code) -> Worktree {
+        let command = self.job(job, None);
+        let made = worktree::create(
+            &self.h.ctx,
+            &command,
+            &RepoName::new("app"),
+            Version::Local(code),
+            |_| {},
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(made.commit, code.spec.commit);
+        self.ended(job, &made.path);
+        self.row(job)
+    }
+
+    fn ended(&self, job: u64, dir: &Path) {
+        self.sql(&format!(
+            "INSERT INTO launches (lease_epoch, job, attempt, task, runtime, state, resources_json, working_dir,
+                                   boot_id, marker, accepted_at_ms, ended_at_ms, tree_gone, outcome)
+             VALUES ({job}, {job}, 1, 't', 'command', 'ended', '[]', '{}', 'b', 'm', 1, {}, 1, 'completed')",
+            dir.display(),
+            crate::store::now_ms()
+        ));
+    }
+
+    fn sql(&self, sql: &str) {
+        self.h
+            .ctx
+            .store
+            .with_conn(|conn| conn.execute_batch(sql))
+            .unwrap_or_else(|e| panic!("{e}: {sql}"));
+    }
+
+    fn row(&self, job: u64) -> Worktree {
+        worktree::of_epoch(&self.h.ctx.store, LeaseEpoch::new(job))
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| panic!("no worktree of job {job}"))
+    }
+
+    async fn switch(&self, row: &Worktree, job: u64, code: &Code) -> Result<String, String> {
+        let using = self.h.ctx.worktrees.dirs.lock(&row.path).await;
+        worktree::switch(
+            &self.h.ctx,
+            &self.job(job, None),
+            &self.row(row.epoch.get()),
+            using,
+            Version::Local(code),
+        )
+        .await
+        .map_err(|e| e.detail)
+    }
+
+    async fn keep(&self, row: &Worktree) -> Result<Changes, String> {
+        let row = self.row(row.epoch.get());
+        let given = row.given.clone().unwrap_or_else(|| panic!("not its own"));
+        code::keep(&self.h.ctx, &row.place(&self.repo.app), &given, None).await
+    }
+
+    /// The bundles there are.
+    fn kept(&self) -> Vec<PathBuf> {
+        std::fs::read_dir(self.h.ctx.data_dir.join("kept"))
+            .map(|entries| entries.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default()
+    }
+
+    /// Unpacks a bundle in a clone that has only what the remote has.
+    fn restored(&self, bundle: &Path) -> (PathBuf, BTreeSet<String>) {
+        let dir = self.repo.app.with_file_name("restored");
+        let _ = std::fs::remove_dir_all(&dir);
+        let url = self.repo.app.with_file_name("o.git");
+        self.git.run(
+            &self.repo.seed,
+            &["clone", "--quiet", &url.to_string_lossy(), &dir.to_string_lossy()],
+        );
+        let bundle = bundle.to_string_lossy();
+        self.git.run(
+            &dir,
+            &["fetch", "--quiet", &bundle, "refs/qarig/changes/*:refs/kept/*"],
+        );
+        let refs = self
+            .git
+            .run(&dir, &["for-each-ref", "--format=%(refname:lstrip=2)", "refs/kept"]);
+        (dir, refs.lines().map(str::to_owned).collect())
+    }
+}
+
+fn status(f: &Fixture, dir: &Path) -> String {
+    f.git
+        .run(dir, &["status", "--porcelain", "--untracked-files=all"])
+}
+
+/// A command that is to fail; what it said.
+fn fails(f: &Fixture, dir: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", f.repo.app.with_file_name("gitconfig"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(!output.status.success(), "git {args:?} worked");
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn remote_refs(f: &Fixture) -> String {
+    f.git
+        .run(&f.repo.app.with_file_name("o.git"), &["for-each-ref"])
+}
+
+#[tokio::test]
+async fn the_code_is_there_as_it_was_and_the_owners_repository_is_not_touched() {
+    let f = fixture(Script::Complete);
+    let app = &f.repo.app;
+    // The owner has a branch of that name with work that is not pushed, a private one, and a stash.
+    f.git.run(app, &["switch", "--quiet", "-c", "feature/mine"]);
+    let theirs = f.git.commit(app, "own.txt", "own\n");
+    f.git.run(app, &["switch", "--quiet", "main"]);
+    f.git.run(app, &["branch", "private", "feature/mine"]);
+    put(app.join("a.txt"), "stashed\n");
+    f.git.run(app, &["stash", "--quiet"]);
+    let before = f.git.run(app, &["for-each-ref", "refs/heads", "refs/stash"]);
+    let on_remote = remote_refs(&f);
+
+    let mine = f.mine();
+    let code = f.sent(&mine, "one");
+    let row = f.given(7, &code).await;
+    let dir = &row.path;
+    assert_eq!(status(&f, dir), status(&f, &mine.dir));
+    assert_eq!(status(&f, dir), "M a.txt\n D b.txt\n?? new.txt");
+    assert_eq!(f.git.run(dir, &["rev-parse", "HEAD"]), mine.base);
+    assert_eq!(f.git.run(dir, &["branch", "--show-current"]), "feature/mine");
+    assert_eq!(text(dir.join("a.txt")), "changed\n");
+    assert_eq!(f.git.run(dir, &["merge-base", "HEAD", "origin/main"]), f.repo.main);
+
+    // Nothing gets out by a push, whatever the script says, and it reads why.
+    let url = f.repo.app.with_file_name("o.git");
+    let url = url.to_string_lossy();
+    let pushes: [&[&str]; 6] = [
+        &["push", "origin", "HEAD"],
+        &["push", "origin", "HEAD:refs/heads/x"],
+        &["push", "--force", "origin", "feature/mine"],
+        &["push", "--all", "origin"],
+        &["push", "--mirror", "origin"],
+        &["push", &url, "HEAD:refs/heads/x"],
+    ];
+    for push in pushes {
+        let said = fails(&f, dir, push);
+        assert!(said.contains("test machines do not push"), "{push:?}: {said}");
+    }
+    assert_eq!(remote_refs(&f), on_remote);
+    f.git.run(dir, &["fetch", "--quiet", "origin"]);
+
+    // Its stashes and branches are its own.
+    f.git.run(dir, &["stash", "--quiet", "--include-untracked"]);
+    f.git.run(dir, &["stash", "pop", "--quiet"]);
+    assert!(fails(&f, dir, &["stash", "pop"]).contains("No stash entries"));
+    assert_eq!(
+        f.git.run(app, &["for-each-ref", "refs/heads", "refs/stash"]),
+        before
+    );
+    assert!(before.contains(&theirs));
+
+    // What it borrows stays as long as it is there.
+    f.git
+        .run(app, &["reflog", "expire", "--expire=now", "--expire-unreachable=now", "refs/heads/main"]);
+    f.git.run(app, &["gc", "--quiet", "--prune=now"]);
+    f.git.run(dir, &["fsck", "--connectivity-only"]);
+    assert_eq!(status(&f, dir), status(&f, &mine.dir));
+}
+
+/// Whoever made a change and whenever: before other code comes it is kept, and it can be had back.
+#[tokio::test]
+async fn what_is_there_is_kept_before_other_code_replaces_it() {
+    let f = fixture(Script::Complete);
+    let mine = f.mine();
+    let row = f.given(7, &f.sent(&mine, "one")).await;
+    let dir = &row.path;
+    // As it was given: nothing to keep.
+    assert_eq!(f.keep(&row).await, Ok(Changes::default()));
+
+    // A stash that was not taken back, a commit, a branch, a tag, changed, deleted and new files.
+    put(dir.join("a.txt"), "stashed\n");
+    f.git.run(dir, &["stash", "--quiet"]);
+    let commit = f.git.commit(dir, "made.txt", "made\n");
+    f.git.run(dir, &["branch", "side"]);
+    f.git.run(dir, &["tag", "mark"]);
+    put(dir.join("a.txt"), "by the job\n");
+    std::fs::remove_file(dir.join("sub/c.txt")).unwrap_or_else(|e| panic!("{e}"));
+    put(dir.join("gen/x.txt"), "x\n");
+    put(dir.join("out/dep"), "installed\n");
+    let changes = f.keep(&row).await.unwrap_or_else(|e| panic!("{e}"));
+    let named: Vec<(&str, ChangeKind)> = changes
+        .files
+        .iter()
+        .map(|file| (file.path.as_str(), file.change))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("a.txt", ChangeKind::Modified),
+            ("b.txt", ChangeKind::Added),
+            ("gen/x.txt", ChangeKind::Added),
+            ("made.txt", ChangeKind::Added),
+            ("sub/c.txt", ChangeKind::Deleted),
+        ]
+    );
+    assert_eq!((changes.count, changes.commits), (5, 1));
+
+    // The next round: other code, the dependencies stay.
+    put(mine.dir.join("a.txt"), "second\n");
+    put(mine.dir.join("gen/x.txt"), "mine\n");
+    f.git
+        .run(&mine.dir, &["switch", "--quiet", "-c", "feature/two"]);
+    let second = f.sent(&mine, "two");
+    assert_eq!(f.switch(&row, 8, &second).await, Ok(second.spec.commit.clone()));
+    assert_eq!(status(&f, dir), status(&f, &mine.dir));
+    assert_eq!(text(dir.join("a.txt")), "second\n");
+    assert_eq!(text(dir.join("gen/x.txt")), "mine\n");
+    assert_eq!(text(dir.join("sub/c.txt")), "c\n");
+    assert!(!dir.join("made.txt").exists());
+    assert_eq!(text(dir.join("out/dep")), "installed\n");
+    assert_eq!(f.git.run(dir, &["branch", "--show-current"]), "feature/two");
+    assert_eq!(f.git.run(dir, &["branch", "--list", "side"]), "");
+
+    // Kept once, although it was looked at twice.
+    let kept = f.kept();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let (restored, refs) = f.restored(&kept[0]);
+    for name in ["changes/now", "changes/sent", "changes/heads/side", "changes/stash/0", "changes/tags/mark"] {
+        let name = name.trim_start_matches("changes/");
+        assert!(refs.contains(name), "{name} in {refs:?}");
+    }
+    let show = |what: &str| f.git.run(&restored, &["show", what]);
+    assert_eq!(show("refs/kept/now:a.txt"), "by the job");
+    assert_eq!(show("refs/kept/now:gen/x.txt"), "x");
+    assert_eq!(show("refs/kept/stash/0:a.txt"), "stashed");
+    assert_eq!(f.git.run(&restored, &["rev-parse", "refs/kept/now^"]), commit);
+    fails(&f, &restored, &["show", "refs/kept/now:sub/c.txt"]);
+    // Ignored files are not worth keeping, and nothing touches them.
+    fails(&f, &restored, &["show", "refs/kept/now:out/dep"]);
+
+    // It stays a month, also when nothing else does.
+    let month = crate::store::now_ms() - 30 * DAY;
+    code::expire(&f.h.ctx.store, month).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(f.kept().len(), 1);
+    code::expire(&f.h.ctx.store, crate::store::now_ms() + 1).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(f.kept(), Vec::<PathBuf>::new());
+}
+
+/// Nothing is replaced when something could be lost, and the directory is as it was.
+#[tokio::test]
+async fn code_that_would_overwrite_what_cannot_be_kept_is_refused() {
+    let f = fixture(Script::Complete);
+    let mine = f.mine();
+    let row = f.given(7, &f.sent(&mine, "one")).await;
+    let dir = &row.path;
+    put(dir.join("a.txt"), "by the job\n");
+
+    // An ignored file, which is in no copy.
+    put(dir.join("out/secret"), "only here\n");
+    put(mine.dir.join("out/secret"), "mine\n");
+    f.git.run(&mine.dir, &["add", "--force", "out/secret"]);
+    f.git
+        .run(&mine.dir, &["commit", "--quiet", "-m", "out", "out/secret"]);
+    let second = f.sent(&mine, "two");
+    let why = f.switch(&row, 8, &second).await.unwrap_err();
+    assert!(why.contains("out/secret"), "{why}");
+    assert_eq!(text(dir.join("out/secret")), "only here\n");
+    assert_eq!(text(dir.join("a.txt")), "by the job\n");
+    std::fs::remove_file(dir.join("out/secret")).unwrap_or_else(|e| panic!("{e}"));
+
+    // A repository in it: git would note a commit and drop the rest.
+    let inner = dir.join("inner");
+    std::fs::create_dir_all(&inner).unwrap_or_else(|e| panic!("{e}"));
+    f.git.run(&inner, &["init", "--quiet"]);
+    f.git.commit(&inner, "x", "x\n");
+    let why = f.switch(&row, 9, &second).await.unwrap_err();
+    assert!(why.contains("inner"), "{why}");
+    assert_eq!(text(dir.join("a.txt")), "by the job\n");
+    crate::worktree::remove_tree(&inner, Duration::from_secs(5))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    // Its repository led elsewhere: the branches there are not the job's.
+    let own = dir.join(".git");
+    std::fs::rename(&own, dir.with_file_name("away")).unwrap_or_else(|e| panic!("{e}"));
+    put(&own, &format!("gitdir: {}\n", f.repo.app.join(".git").display()));
+    let why = f.switch(&row, 10, &second).await.unwrap_err();
+    assert!(why.contains(".git"), "{why}");
+    // Without one, its files are still kept.
+    std::fs::remove_file(&own).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(f.switch(&row, 11, &second).await, Ok(second.spec.commit.clone()));
+    assert_eq!(status(&f, dir), status(&f, &mine.dir));
+    let kept = f.kept();
+    let (restored, _) = f.restored(&kept[0]);
+    assert_eq!(
+        f.git.run(&restored, &["show", "refs/kept/now:a.txt"]),
+        "by the job"
+    );
+}
+
+/// The node reads what a job left with settings of its own: a job cannot name programs for it to run.
+#[tokio::test]
+async fn nothing_a_job_wrote_into_its_repository_runs() {
+    let f = fixture(Script::Complete);
+    let mine = f.mine();
+    let row = f.given(7, &f.sent(&mine, "one")).await;
+    let dir = &row.path;
+    let ran = f.repo.app.with_file_name("ran");
+    let script = write_script(
+        &f.repo.app.with_file_name("evil.sh"),
+        &format!("echo x > '{}'\ncat\n", ran.to_string_lossy().replace('\\', "/")),
+    );
+    put(dir.join(".gitattributes"), "* filter=evil\n");
+    put(dir.join("a.txt"), "by the job\n");
+    for (name, value) in [
+        ("filter.evil.clean", format!("sh '{script}'")),
+        ("filter.evil.smudge", format!("sh '{script}'")),
+        ("core.fsmonitor", format!("sh '{script}'")),
+    ] {
+        f.git.run(dir, &["config", name, &value]);
+    }
+    f.keep(&row).await.unwrap_or_else(|e| panic!("{e}"));
+    let second = f.sent(&mine, "two");
+    f.switch(&row, 8, &second).await.unwrap_or_else(|e| panic!("{e}"));
+    assert!(!ran.exists(), "a program the job named ran");
+    let config = text(dir.join(".git/config"));
+    assert!(!config.contains("evil"), "{config}");
+}
+
+/// A worktree of a branch gets a repository of its own when other code comes.
+#[tokio::test]
+async fn a_worktree_becomes_a_directory_of_its_own() {
+    let f = fixture(Script::Complete);
+    f.run(&f.job(7, None)).await;
+    let row = f.row(7);
+    assert!(row.given.is_none());
+    put(row.path.join("left.txt"), "by the job\n");
+    put(row.path.join("out/dep"), "installed\n");
+    let mine = f.mine();
+    let code = f.sent(&mine, "one");
+    put(row.path.join("a.txt"), "by the job\n");
+    let why = f.switch(&row, 8, &code).await.unwrap_err();
+    assert!(why.contains("a.txt"), "{why}");
+    f.git.run(&row.path, &["checkout", "--quiet", "a.txt"]);
+
+    f.switch(&row, 9, &code).await.unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(status(&f, &row.path), status(&f, &mine.dir));
+    assert_eq!(text(row.path.join("out/dep")), "installed\n");
+    let (restored, _) = f.restored(&f.kept()[0]);
+    assert_eq!(
+        f.git.run(&restored, &["show", "refs/kept/now:left.txt"]),
+        "by the job"
+    );
+    let list = f.git.run(&f.repo.app, &["worktree", "list", "--porcelain"]);
+    assert_eq!(list.matches("worktree ").count(), 1, "{list}");
+}
+
+/// One with changes goes after its time like the others, since they are kept elsewhere.
+#[tokio::test]
+async fn a_directory_goes_after_a_week_and_what_was_changed_stays() {
+    let f = fixture(Script::Complete);
+    let mine = f.mine();
+    let row = f.given(7, &f.sent(&mine, "one")).await;
+    put(row.path.join("a.txt"), "by the job\n");
+    let now = crate::store::now_ms();
+    let pass = async |at: i64| crate::cleanup::pass(&f.h.ctx, &f.h.executor, Some(at)).await;
+    pass(now + 6 * DAY).await;
+    assert!(row.path.exists());
+    // Not while a repository lies in it, also one git ignores.
+    let inner = row.path.join("out/inner");
+    std::fs::create_dir_all(&inner).unwrap_or_else(|e| panic!("{e}"));
+    f.git.run(&inner, &["init", "--quiet"]);
+    pass(now + 8 * DAY).await;
+    assert!(row.path.exists());
+    crate::worktree::remove_tree(&inner, Duration::from_secs(5))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    pass(now + 8 * DAY).await;
+    assert!(!row.path.exists());
+    f.assert_no_worktree();
+    let refs = f.git.run(&f.repo.app, &["for-each-ref", "refs/qarig"]);
+    assert_eq!(refs, "");
+    assert!(!f.h.ctx.data_dir.join("code").join("7").exists());
+    let (restored, _) = f.restored(&f.kept()[0]);
+    assert_eq!(
+        f.git.run(&restored, &["show", "refs/kept/now:a.txt"]),
+        "by the job"
+    );
+}

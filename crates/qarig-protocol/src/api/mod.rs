@@ -40,7 +40,8 @@ pub use report::{
     ReviewCheckRequest, TaskReport,
 };
 pub use views::{
-    AgentView, JobUntrusted, JobUsage, JobUsageSource, JobView, MAX_FINAL_MESSAGE_BYTES, NodeView,
+    AgentView, CodeChangesView, InstalledView, JobUntrusted, JobUsage, JobUsageSource, JobView,
+    MAX_FINAL_MESSAGE_BYTES, NodeView,
     QuotaState, QuotaView, Rejection, ResourceView, RuntimeView, SavedState, SavedView, SeriesView,
     SetupView, StepView, StopInfo, StorageView, TaskCounts, TaskView, TunnelState, TunnelView,
     WaitReason, WaitingFor,

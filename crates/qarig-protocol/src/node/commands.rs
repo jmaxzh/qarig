@@ -97,6 +97,10 @@ pub struct StartJob {
     /// 1.10): paths on the node, which may begin with a place. Answered with `saved_files`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub save: Vec<String>,
+    /// The directory of the repository to run in, names separated by `/` (protocol 1.13). Only with
+    /// `code`; a job that goes on without `code` runs where the earlier one ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subdirectory: Option<String>,
 }
 
 /// A commit that is not on the repository's remote (protocol 1.5).
@@ -108,6 +112,10 @@ pub struct CodeBundle {
     /// The commit that was checked out where the code comes from: `commit` itself, or its
     /// parent when there were uncommitted changes.
     pub base: String,
+    /// The branch that was checked out there, if it was one (protocol 1.13). The job's directory is
+    /// on a branch of that name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     /// The commits the bundle builds on, which the node gets from the remote.
     pub requires: Vec<String>,
     /// The git bundle, which holds the commit as [`crate::domain::SNAPSHOT_REF`].

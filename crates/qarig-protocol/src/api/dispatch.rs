@@ -148,7 +148,8 @@ pub struct RunRequest {
     /// Windows PowerShell on Windows, `sh` elsewhere.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shell: bool,
-    /// The node that runs it. Needed unless `in` is given.
+    /// The node that runs it. Without it, and without `in`, the hub chooses one that has what the
+    /// command needs and room on its disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<NodeName>,
     /// Where it runs. Needed unless `in` is given.
@@ -162,6 +163,18 @@ pub struct RunRequest {
     /// Instead of `node` and `workspace`.
     #[serde(default, rename = "in", skip_serializing_if = "Option::is_none")]
     pub in_job: Option<JobId>,
+    /// The code of the dispatching machine, with what is not pushed and not committed: into a
+    /// directory of its own (`workspace` is a `git_worktree` without `ref`), or with `in` instead of
+    /// the code that is there. What jobs changed there is kept first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<LocalCode>,
+    /// The directory in the repository to run in, names separated by `/`. Only with `local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subdirectory: Option<String>,
+    /// Whether it installs something on the machine. One such command runs at a time on a node, and
+    /// `NodeView.installed` lists them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub installs: bool,
     /// Files and directories of the dispatching machine that go along, as for a dispatch.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<JobFile>,
@@ -195,6 +208,7 @@ impl RunRequest {
         if let Some(dispatcher) = value["dispatcher"].as_object_mut() {
             dispatcher.remove("turnId");
         }
+        forget_bundle(&mut value);
         Ok(Sha256Digest::of_json(RUN_HASH_DOMAIN, &value))
     }
 }

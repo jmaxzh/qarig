@@ -42,6 +42,7 @@ pub use commands::{
 };
 pub use events::{
     Ack, ActiveMcpServer, ArtifactEvent, ArtifactKind, CheckEvidence, CheckResultEvent,
+    CodeChangesEvent,
     DroppedEvent, ENV_FINGERPRINT_DOMAIN, EventBatch, EventClass, EventEnvelope, ExitInfo,
     InvalidEvent, JobAccepted, JobFinished, JobRejected, JobStarted, KnownEvent,
     MessageResultEvent, NodeEvent, NoticeEvent, NoticeLevel, OtelEvent, OtelRecord, OtelSignal,
@@ -70,7 +71,7 @@ pub const NODE_WS_PATH: &str = "/v1/node";
 pub const DEFAULT_NODE_PORT: u16 = 7601;
 
 /// The protocol version this crate implements.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(1, 12);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(1, 13);
 
 /// Byte and count limits of the node protocol (`docs/protocol.md` §10).
 pub mod limits {
@@ -136,6 +137,11 @@ pub mod limits {
     pub const MAX_SAVED_BYTES_PER_ATTEMPT: u64 = 16 * 1024 * 1024 * 1024;
     /// The longest path in `saved_files`.
     pub const MAX_SAVED_PATH_BYTES: usize = 512;
+    /// The most files named in `code_changes`.
+    pub const MAX_LISTED_CHANGES: usize = 100;
+    /// The largest bundle of changed code a node keeps, and the most bytes of new and changed files in
+    /// it.
+    pub const MAX_KEPT_CODE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
     /// The most directories in `storage.kept`.
     pub const MAX_KEPT_DIRECTORIES: usize = 100;
     /// The longest `reason` and `refused` there.

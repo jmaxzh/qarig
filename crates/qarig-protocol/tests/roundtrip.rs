@@ -10,7 +10,7 @@ use qarig_protocol::api::{
     DispatchResponse, ErrorDetail, ForgetNodeResponse, HubPause, JobActionResponse, JobList,
     JobUntrusted, JobUsage, JobUsageSource, JobView, ListJobsQuery, ListTasksQuery, MessageView,
     MissingRequirement, NodeActionRequest, NodeActionResponse, NodeView, QuestionView, QuotaState,
-    QuotaView, Rejection, RequirementKind, ResourceView, RuntimeView, SavedState, SavedView,
+    CodeChangesView, InstalledView, QuotaView, Rejection, RequirementKind, ResourceView, RuntimeView, SavedState, SavedView,
     SendMessageRequest, SeriesView, SetupRequest, SetupView, StepKindList, StepList, StepView,
     StepsQuery, StopInfo, StopRequest, StorageView, StorageWarning, StorageWarningKind, TaskCounts,
     TaskList, TaskView, TunnelState, TunnelView, WaitMode, WaitReason, WaitRequest, WaitResponse,
@@ -19,7 +19,7 @@ use qarig_protocol::api::{
 use qarig_protocol::config::McpCommandRule;
 use qarig_protocol::domain::{
     AgentDefSnapshot, Baseline, CheckOutcome, CheckSpec, CheckStatus, Dispatcher, DispatcherKind,
-    Effort, JobFile, JobState, LocalChanges, LocalCode, MessageState, ModelInfo, Outcome,
+    ChangeKind, ChangedFile, Effort, JobFile, JobState, LocalChanges, LocalCode, MessageState, ModelInfo, Outcome,
     ParseRuntimeIdError, Permissions, Platform, Requirements, ResolvedAgentDef, RuntimeId,
     SetupStep, SkillRef, SnapshotMcpServer, SnapshotRequirements, Verdict, VerdictMode,
     VerdictReport, WorkspaceSpec,
@@ -37,7 +37,7 @@ use qarig_protocol::node::blob::{
 };
 use qarig_protocol::node::{
     Ack, ActiveMcpServer, ArtifactEvent, ArtifactKind, AskRemoval, AttemptPhase, Authenticate,
-    Challenge, CheckEvidence, CheckResultEvent, CodeBundle, Collect, CollectItem, ContinueFrom,
+    Challenge, CheckEvidence, CheckResultEvent, CodeBundle, CodeChangesEvent, Collect, CollectItem, ContinueFrom,
     DroppedEvent, EventBatch, EventClass, EventEnvelope, ExitInfo, Heartbeat, Hello, HubFrame,
     JobAccepted, JobFinished, JobKey, JobMessage, JobRejected, JobStarted, KeptDirectory,
     KnownEvent, MessageResultEvent, NodeEvent, NodeFrame, NodeInfo, NodeSettings, NoticeEvent,
@@ -241,6 +241,7 @@ fn node_info() -> NodeInfo {
         commands: true,
         setup: true,
         series: true,
+        code_changes: true,
     }
 }
 
@@ -500,6 +501,22 @@ fn every_known_event() -> Vec<KnownEvent> {
             path: "C:/worktrees/j-1040-6".into(),
             bytes: 4096,
             remove_after: Some(ts("2026-12-29T15:00:00Z")),
+        }),
+        KnownEvent::CodeChanges(CodeChangesEvent {
+            job,
+            attempt,
+            lease_epoch,
+            sent: COMMIT.into(),
+            files: vec![changed_file()],
+            count: 1,
+            commits: 0,
+            settled: true,
+            blob: Some(BlobRef {
+                sha256: Sha256Digest::of(b"changes"),
+                size: 7,
+                media_type: Some("application/x-git-bundle".into()),
+            }),
+            problem: None,
         }),
         KnownEvent::Notice(NoticeEvent {
             level: NoticeLevel::Warning,
@@ -1076,7 +1093,11 @@ fn mcp_command_entries_match_commands_and_argument_prefixes() {
 
 #[test]
 fn version_gating() {
-    assert_eq!(PROTOCOL_VERSION, ProtocolVersion::new(1, 12));
+    assert_eq!(PROTOCOL_VERSION, ProtocolVersion::new(1, 13));
+    assert_eq!(
+        KnownEvent::version_of("code_changes"),
+        Some(ProtocolVersion::new(1, 13))
+    );
     for kind in ["saved_files", "series_directory"] {
         assert_eq!(
             KnownEvent::version_of(kind),
@@ -1101,6 +1122,7 @@ fn version_gating() {
                 | "message_result"
                 | "saved_files"
                 | "series_directory"
+                | "code_changes"
         )
     }) {
         assert_eq!(KnownEvent::version_of(kind), Some(v1_0), "{kind}");
@@ -1387,6 +1409,13 @@ fn local_code(bundle: &[u8]) -> LocalCode {
     }
 }
 
+fn changed_file() -> ChangedFile {
+    ChangedFile {
+        path: "src/a.rs".into(),
+        change: ChangeKind::Modified,
+    }
+}
+
 fn job_view() -> JobView {
     JobView {
         id: JobId::new(1041),
@@ -1410,6 +1439,17 @@ fn job_view() -> JobView {
             state: SavedState::Available,
             problem: None,
         }],
+        code_changes: Some(CodeChangesView {
+            sent: COMMIT.into(),
+            files: vec![changed_file()],
+            count: 1,
+            commits: 0,
+            settled: true,
+            sha256: Some(Sha256Digest::of(b"changes")),
+            size: Some(7),
+            state: Some(SavedState::Available),
+            problem: None,
+        }),
         series: Some(SeriesView {
             first: JobId::new(1040),
             path: "C:/worktrees/j-1040-6".into(),

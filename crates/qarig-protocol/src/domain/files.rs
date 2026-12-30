@@ -19,6 +19,39 @@ pub const MAX_CHANGED_FILES: usize = 100;
 /// The ref a bundle of [`LocalCode`] carries its commit under.
 pub const SNAPSHOT_REF: &str = "refs/qarig/snapshot";
 
+/// The ref the bundle of changed code carries the commit under that was sent along.
+pub const CHANGES_SENT_REF: &str = "refs/qarig/changes/sent";
+
+/// The ref it carries a commit under of every file as the job left it. Below it are the job's own
+/// branches (`refs/qarig/changes/heads/`) and stashes (`refs/qarig/changes/stash/`).
+pub const CHANGES_NOW_REF: &str = "refs/qarig/changes/now";
+
+/// A file a job changed in the code that was sent along.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangedFile {
+    /// Its path in the repository, names separated by `/`. Written by the machine.
+    pub path: String,
+    /// What became of it.
+    pub change: ChangeKind,
+}
+
+/// What a job did to a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ChangeKind {
+    /// It is new.
+    Added,
+    /// Its content or its mode is another one.
+    Modified,
+    /// It is gone.
+    Deleted,
+    /// A kind this version does not know. Read only.
+    #[serde(other)]
+    Other,
+}
+
 /// A file or directory of the dispatching machine that goes with a job into the job's
 /// worktree. Its content was uploaded before the dispatch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]

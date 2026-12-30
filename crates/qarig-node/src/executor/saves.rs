@@ -10,13 +10,23 @@ use std::path::Path;
 use qarig_protocol::node::limits::{
     MAX_SAVED_BYTES, MAX_SAVED_BYTES_PER_ATTEMPT, MAX_SAVED_FILES, MAX_SAVED_PATH_BYTES,
 };
-use qarig_protocol::node::{SavedFile, SavedFilesEvent};
+use qarig_protocol::node::limits::MAX_EVENT_TEXT_BYTES;
+use qarig_protocol::node::{CodeChangesEvent, SavedFile, SavedFilesEvent};
+use qarig_protocol::steps::truncate_text;
 use qarig_runtimes::Places;
 use tokio::sync::OwnedMutexGuard;
 
 use super::*;
+use crate::code::{self, Changes, Given};
 use crate::report;
 use crate::series;
+use crate::worktree::Worktree;
+
+/// What the hub's files call the bundle of what a job changed.
+const CHANGES_NAME: &str = "changes.bundle";
+
+/// The locks of what an attempt leaves, held until it was looked at.
+pub(super) type Held = [Option<OwnedMutexGuard<()>>; 2];
 
 /// What `StartJob.save` of an attempt says, and where its paths start.
 struct Asked {
@@ -43,14 +53,132 @@ impl Executor {
         Some(self.ctx.worktrees.dirs.lock(&series.path).await)
     }
 
-    /// Deals with what an ended attempt left. `using` is the lock of its series.
+    /// Takes the locks of what an attempt leaves: the directory of its series, and the directory it
+    /// worked in when what it changed there is still to be kept. In this order everywhere.
+    pub(super) async fn hold(&self, epoch: LeaseEpoch) -> Held {
+        let series = self.hold_series(epoch).await;
+        let code = match self.code_of(epoch) {
+            Some((row, _)) => Some(self.ctx.worktrees.dirs.lock(&row.path).await),
+            None => None,
+        };
+        [series, code]
+    }
+
+    /// The directory with a repository of its own that an attempt worked in, and its code, unless what the attempt
+    /// changed there was said already.
+    fn code_of(&self, epoch: LeaseEpoch) -> Option<(Worktree, Given)> {
+        let dir: Option<String> = self
+            .ctx
+            .store
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT working_dir FROM launches WHERE lease_epoch = ?1 AND changes_said = 0",
+                    [epoch_i64(epoch)],
+                    |row| row.get(0),
+                )
+            })
+            .ok()
+            .flatten();
+        let mut dir = PathBuf::from(dir?);
+        // The job may have deleted the directory it ran in, but not the whole of the code.
+        while !dir.exists() {
+            dir = dir.parent()?.to_path_buf();
+        }
+        let dir = qarig_platform::paths::resolve(&dir).ok()?;
+        let row = worktree::containing(&self.ctx.store, &dir).ok()??;
+        let given = row.given.clone()?;
+        Some((row, given))
+    }
+
+    /// Keeps what an ended attempt changed in the code that was sent along, and says so. Returns
+    /// whether there is something to upload. The caller holds the directory's lock.
+    async fn keep_code(&self, ids: AttemptIds, settled: bool) -> bool {
+        let Some((row, given)) = self.code_of(ids.epoch) else {
+            return false;
+        };
+        let kept = match self.ctx.config.repos.get(&row.repo) {
+            Some(repo) => {
+                code::keep(&self.ctx, &row.place(&repo.path), &given, Some(ids.epoch)).await
+            }
+            None => Err(format!("its repository `{}` is not registered", row.repo)),
+        };
+        let kept = match kept {
+            Ok(changes) => self.copy_for_hub(ids, &changes).map(|()| changes),
+            Err(why) => Err(why),
+        };
+        let (changes, problem) = match kept {
+            Ok(changes) => (changes, None),
+            Err(why) => {
+                tracing::warn!(job = %ids.job, why, "what a job changed cannot be kept");
+                (Changes::default(), Some(why))
+            }
+        };
+        let blob = changes.bundle.map(|(_, blob)| blob);
+        let event = KnownEvent::CodeChanges(CodeChangesEvent {
+            job: ids.job,
+            attempt: ids.attempt,
+            lease_epoch: ids.epoch,
+            sent: given.commit,
+            files: changes.files,
+            count: changes.count,
+            commits: changes.commits,
+            settled,
+            blob: blob.clone(),
+            problem: problem.map(|why| truncate_text(&why, MAX_EVENT_TEXT_BYTES).0.to_owned()),
+        });
+        self.ctx.events.flush().await;
+        let mut failures = 0u32;
+        loop {
+            let result = self.ctx.store.commit(vec![event.clone().into()], |tx, _| {
+                if let Some(blob) = &blob {
+                    record_file(tx, ids, blob, CHANGES_NAME)?;
+                }
+                tx.execute(
+                    "UPDATE launches SET changes_said = 1 WHERE lease_epoch = ?1",
+                    [epoch_i64(ids.epoch)],
+                )
+            });
+            match result {
+                Ok(_) => return blob.is_some(),
+                Err(e) if e.is_transient() => {
+                    tracing::error!(error = %e, failures, "cannot record what a job changed; retrying");
+                    tokio::time::sleep(crate::db::retry_delay(failures)).await;
+                    failures = failures.saturating_add(1);
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "cannot record what a job changed");
+                    return false;
+                }
+            }
+        }
+    }
+
+    /// Copies the bundle to where files are uploaded from; the original stays with the node. As it
+    /// is: with secrets masked, as in other files, it would be broken.
+    fn copy_for_hub(&self, ids: AttemptIds, changes: &Changes) -> Result<(), String> {
+        let Some((path, blob)) = &changes.bundle else {
+            return Ok(());
+        };
+        let copies = JobDir::for_attempt(&self.ctx.data_dir, ids.job, ids.attempt, ids.epoch)
+            .path()
+            .join(report::EVIDENCE_DIR_NAME);
+        let copy = copies.join(blob.sha256.to_hex());
+        crate::files::check_room(&self.ctx, &self.ctx.data_dir, blob.size)
+            .map_err(|e| e.detail)?;
+        std::fs::create_dir_all(&copies)
+            .and_then(|()| std::fs::hard_link(path, &copy).or_else(|_| std::fs::copy(path, &copy).map(drop)))
+            .map_err(|e| format!("`{}`: {e}", copy.display()))
+    }
+
+    /// Deals with what an ended attempt left. `using` are its locks.
     pub(super) async fn put_away(
         &self,
         ids: AttemptIds,
         tree_gone: bool,
-        using: Option<OwnedMutexGuard<()>>,
+        using: Held,
     ) {
-        let saved = self.send_back(ids).await;
+        let mut saved = self.send_back(ids).await;
+        saved |= self.keep_code(ids, tree_gone).await;
         if tree_gone {
             series::tidy(&self.ctx, self, ids.epoch);
         }
@@ -68,9 +196,12 @@ impl Executor {
     pub async fn put_away_rest(self: &Arc<Self>, mut rest: Vec<AttemptIds>) {
         let rows: Result<Vec<(i64, i64, u32)>, _> = self.ctx.store.with_conn(|conn| {
             conn.prepare(
-                "SELECT s.lease_epoch, l.job, l.attempt FROM saves s
-                   JOIN launches l ON l.lease_epoch = s.lease_epoch
-                  WHERE s.done = 0 AND l.ended_at_ms IS NOT NULL
+                "SELECT l.lease_epoch, l.job, l.attempt FROM launches l
+                   LEFT JOIN saves s ON l.lease_epoch = s.lease_epoch
+                  WHERE (s.done = 0
+                         OR (l.changes_said = 0 AND EXISTS (SELECT 1 FROM worktrees w WHERE w.given_json IS NOT NULL
+                                AND substr(l.working_dir, 1, length(w.path)) = w.path)))
+                    AND l.ended_at_ms IS NOT NULL
                     AND l.foreign_attempt = 0
                     AND coalesce(l.process_end, '') <> 'not_started'",
             )?
@@ -100,9 +231,11 @@ impl Executor {
                 continue;
             }
             // Before a job can go on from it.
-            let using = self.hold_series(ids.epoch).await;
+            let using = self.hold(ids.epoch).await;
             let this = Arc::clone(self);
-            self.spawn(async move { this.put_away(ids, false, using).await });
+            // Whether something of it still runs is asked again: a restart may have ended it.
+            let gone = matches!(self.ctx.store.launch(ids.epoch), Ok(Some(row)) if !self.may_run(&row));
+            self.spawn(async move { this.put_away(ids, gone, using).await });
         }
     }
 
@@ -186,21 +319,7 @@ impl Executor {
             let result = self.ctx.store.commit(vec![event.clone().into()], |tx, _| {
                 for (file, blob) in files.iter().filter_map(|f| f.blob.as_ref().map(|b| (f, b))) {
                     let name = file.path.rsplit('/').next().unwrap_or_default();
-                    tx.execute(
-                        "INSERT INTO evidence (lease_epoch, sha256, name, media_type, size, saved)
-                             VALUES (?1, ?2, ?3, ?4, ?5, 1) ON CONFLICT DO NOTHING",
-                        params![
-                            epoch_i64(ids.epoch),
-                            blob.sha256.to_hex(),
-                            name,
-                            blob.media_type,
-                            i64::try_from(blob.size).unwrap_or(i64::MAX)
-                        ],
-                    )?;
-                    tx.execute(
-                        "UPDATE job_dirs SET evidence_state = 'pending' WHERE lease_epoch = ?1",
-                        [epoch_i64(ids.epoch)],
-                    )?;
+                    record_file(tx, ids, blob, name)?;
                 }
                 tx.execute(
                     "UPDATE saves SET done = 1, missed = ?2 WHERE lease_epoch = ?1",
@@ -221,6 +340,31 @@ impl Executor {
             }
         }
     }
+}
+
+/// Records a copy that is to be uploaded.
+fn record_file(
+    tx: &rusqlite::Connection,
+    ids: AttemptIds,
+    blob: &BlobRef,
+    name: &str,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO evidence (lease_epoch, sha256, name, media_type, size, saved)
+             VALUES (?1, ?2, ?3, ?4, ?5, 1) ON CONFLICT DO NOTHING",
+        params![
+            epoch_i64(ids.epoch),
+            blob.sha256.to_hex(),
+            name,
+            blob.media_type,
+            i64::try_from(blob.size).unwrap_or(i64::MAX)
+        ],
+    )?;
+    tx.execute(
+        "UPDATE job_dirs SET evidence_state = 'pending' WHERE lease_epoch = ?1",
+        [epoch_i64(ids.epoch)],
+    )?;
+    Ok(())
 }
 
 /// What was copied.

@@ -47,7 +47,7 @@ pub(crate) fn real_dir(parent: &Path, name: &str) -> io::Result<PathBuf> {
 }
 
 /// Deletes whatever is at `path`, without following a link.
-async fn clear(path: &Path) -> io::Result<()> {
+pub(crate) async fn clear(path: &Path) -> io::Result<()> {
     match path.symlink_metadata() {
         Ok(meta) if meta.is_dir() => remove_tree(path, Duration::from_secs(1)).await,
         // On Windows a link to a directory is removed as one.
@@ -247,13 +247,17 @@ pub(crate) fn instructions(command: &StartJob, files: Option<&Path>) -> String {
             code.commit
         ));
         if code.commit == code.base {
-            text.push_str(". It may not be pushed.\n");
+            text.push_str(". It may not be on the remote.\n");
         } else {
             text.push_str(&format!(
-                ". It is not pushed: `git diff {} HEAD` shows the changes that were not committed there.\n",
+                ": {} with changes that are not committed. `git status` and `git diff` show them.\n",
                 code.base
             ));
         }
+        text.push_str(
+            "The directory has a repository of its own, from which nothing can be pushed: whoever gave you this job gets what you \
+             change in the code.\n",
+        );
     }
     if let Some(dir) = files {
         text.push_str(&format!(
