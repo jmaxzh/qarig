@@ -65,7 +65,8 @@ place for this. It shares branches, stashes and settings with the repository of 
 - A checkout stays here for editing. What is saved is what gets installed and built.
 - A directory with changes goes after its week like the others; until now it stayed for good.
 - Jobs with a `ref` still share the owner's repository.
-- A script that sets `core.hooksPath` or pushes with `--no-verify`, to an address the owner's own git rules lead elsewhere, still gets out where the machine is logged in. It takes all three.
+- One way to push is left, never to `origin`: the owner's own git rules lead push addresses elsewhere, the machine is logged in there, and the script skips
+  hooks (`--no-verify`, a `core.hooksPath` of its own).
 - What does not go through qarig is not moved, and what is on the disk already stays.
 - Copies of code are not masked: with secrets replaced they would be broken. They may hold what `--local` may hold.
 - Whether a file is a program and symbolic links cannot be written on Windows; they are listed.
