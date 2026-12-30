@@ -144,6 +144,10 @@ pub struct RunRequest {
     /// node replaces `{files}` by the directory of the files that came along, `{out}` by the one
     /// for what the command makes, and `{out:N}` by that of job N, which this one goes on from.
     pub command: Vec<String>,
+    /// Whether `command` is one string, a script for the shell the node's system always has:
+    /// Windows PowerShell on Windows, `sh` elsewhere.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shell: bool,
     /// The node that runs it. Needed unless `in` is given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<NodeName>,

@@ -300,11 +300,15 @@ pub struct RunCommandParams {
     #[serde(default)]
     pub node: Option<NodeName>,
     /// The program and its arguments, for example `["git", "log", "-1"]`. No shell reads them;
-    /// for pipes, variables or several commands name one: `["pwsh", "-NoProfile", "-Command",
-    /// "..."]`, `["bash", "-c", "..."]`. With `files`, `save` or `in`, the machine replaces
+    /// for pipes, variables or several commands set `shell`. With `files`, `save` or `in`, the machine replaces
     /// `{files}` by the directory of the files sent along, `{out}` by one for what the command
     /// makes, and `{out:N}` by that of the earlier job N (also `QARIG_FILES`, `QARIG_OUT`).
     pub command: Vec<String>,
+    /// For a script: `command` is then one string, for example `["git log | sort"]`, read by the
+    /// shell the machine's system always has: Windows PowerShell 5.1 on Windows (no `&&`), `sh`
+    /// elsewhere.
+    #[serde(default)]
+    pub shell: bool,
     /// An ended job to go on from, instead of `node`, `workspace` and `repo`: on its machine, in
     /// its directory as it is, with the files it got. For the next round of the same work.
     #[serde(default, rename = "in")]
@@ -369,6 +373,7 @@ impl RunCommandParams {
         };
         Ok(RunRequest {
             command: self.command,
+            shell: self.shell,
             node: self.node,
             workspace,
             in_job: self.in_job,

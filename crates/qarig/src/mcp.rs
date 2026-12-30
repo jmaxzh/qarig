@@ -49,6 +49,9 @@ pub type ClientSource = Arc<dyn Fn() -> Result<ApiClient, Failure> + Send + Sync
 const INSTRUCTIONS: &str = "qarig runs coding agents on other machines and brings back results \
 with evidence.
 
+Work on those machines goes through qarig, not SSH: it cannot see what goes around it, and two \
+sessions would spoil each other's results. What opens a window needs the resource `screen`.
+
 Do it yourself when a command answers it: here, or with run_command on another machine. It is \
 faster and costs no quota. Dispatch a job when it needs a visible desktop or a phone, takes \
 many steps or prints much (the other agent reads it, not you), must go on when you are cut off, \

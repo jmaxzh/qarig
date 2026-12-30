@@ -55,9 +55,10 @@ agent's built-in sub-agents are simpler. If you need a hosted service or multi-u
 - **It asks before it gives up.** An agent that lacks an account or a decision asks you or the agent that dispatched it, and
   goes on with the answer (`qarig answer 57 "Use the test account"`). You can tell it something while it works (`qarig message`).
 - **A command without an agent.** `qarig run --node mac-mini --repo my-app -- git log -1` runs it there and brings back the output and
-  the exit code, without using any quota, also while an agent works on that machine. The machine's owner has to allow it.
+  the exit code, without using any quota, also while an agent works on that machine. The machine's owner has to allow it. For a pipe or several
+  commands, `--shell -- 'git log | sort'` lets the machine's own shell read them: Windows PowerShell or `sh`.
 - **Files in and out, round after round.** `qarig run --node win-laptop --workspace C:/work --file measure.ps1 --save '{out}/r1.json' --out results --
-  pwsh -File '{files}/measure.ps1'` sends the script along and brings the result back, also when the command failed. `qarig run --in 120 ...` runs the
+  powershell -ExecutionPolicy Bypass -File '{files}/measure.ps1'` sends the script along and brings the result back, also when the command failed. `qarig run --in 120 ...` runs the
   next round where job 120 ran, with the same files. Each job's results stay apart, and `qarig status` says what is left on the machine.
 - **Install and build before the agent starts.** `--setup steps.json` runs steps such as `pnpm install` and a build in the job's directory
   first. No model waits for them and the screen stays free; when one fails, the agent is not started and you get the end of its output.
@@ -213,6 +214,10 @@ node removes the worktree, unless it holds changed or untracked files or commits
   unless the server's tools are approved in advance: add `default_tools_approval_mode = "approve"` to the table.
   Codex starts MCP servers with only a few of its own environment variables: if you set `QARIG_HOME`, add it to
   the table as well, for example `env = { QARIG_HOME = 'D:\qarig' }`.
+
+- An agent that uses the command line instead: `qarig skill --install claude` (or `codex`) gives it a skill that says when and how, and
+  that work on these machines goes through qarig rather than SSH, where two sessions would get in each other's way.
+  `qarig up --install` keeps it up to date.
 
 Jobs are grouped on the board under the Codex thread or Claude Code session that dispatched them. The CLI and the MCP server refuse to
 dispatch from inside a job that qarig runs, so an agent does not start jobs by accident.

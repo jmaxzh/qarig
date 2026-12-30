@@ -202,6 +202,59 @@ async fn files_go_along_and_come_back_round_after_round() -> TestResult {
     f.cluster.shutdown().await
 }
 
+/// The caller need not know which shell the machine has (ADR 0038).
+#[tokio::test]
+async fn a_script_goes_to_the_shell_of_the_machine() -> TestResult {
+    let f = Fixture::start().await?;
+    let run = async |more: &[&str]| {
+        let place = ["run", "--node", "local", "--workspace", &f.work, "--shell"];
+        f.cli(&[place.as_slice(), more].concat()).await
+    };
+    std::fs::write(f.here.path().join("a.txt"), "x")?;
+    // Quotes, a pipe, a variable and a comment, the same in both shells.
+    let script =
+        r#"echo 'one "two"' | git hash-object --stdin; git hash-object "{files}/a.txt" # end"#;
+    let ran = run(&["--file", "a.txt", "--", script]).await?;
+    let out = text(&ran.stdout);
+    assert_eq!(ran.status.code(), Some(0), "{out}{}", text(&ran.stderr));
+    // git's name for a file that holds `x`.
+    assert!(
+        out.contains("c1b0730e0133447badcfd47fd144e254807b06e1"),
+        "{out}"
+    );
+    // The exit code of the last program, not a shell's own.
+    let failed = run(&[
+        "--",
+        "git --version; git config --get-regexp no.such.key; exit 7",
+    ])
+    .await?;
+    assert_eq!(failed.status.code(), Some(7), "{}", text(&failed.stdout));
+    let failed = run(&["--", "git --version; git no-such-command"]).await?;
+    assert_eq!(failed.status.code(), Some(1), "{}", text(&failed.stdout));
+    let failed = run(&["--", "git rev-parse --verify no-such-ref"]).await?;
+    assert_eq!(failed.status.code(), Some(128), "{}", text(&failed.stdout));
+    // git writes `Switched to ...` to stderr, and that is no failure.
+    let noisy = "git init -q r; git -C r checkout -b other 2>&1";
+    let ran = run(&["--", noisy]).await?;
+    assert_eq!(ran.status.code(), Some(0), "{}", text(&ran.stdout));
+    // A machine that does not exist is what is wrong, not its shell.
+    let args = [
+        "run",
+        "--node",
+        "nowhere",
+        "--workspace",
+        &f.work,
+        "--shell",
+        "--",
+        "git",
+    ];
+    assert_eq!(f.cli(&args).await?.status.code(), Some(5));
+    // Two arguments would have to be quoted for a shell the caller does not know.
+    let two = run(&["--", "git", "--version"]).await?;
+    assert_eq!(two.status.code(), Some(2), "{}", text(&two.stderr));
+    f.cluster.shutdown().await
+}
+
 #[tokio::test]
 async fn an_orchestrator_gets_the_files_with_the_result() -> TestResult {
     let f = Fixture::start().await?;

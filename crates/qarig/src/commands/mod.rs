@@ -7,6 +7,7 @@ pub mod install;
 pub mod jobs;
 pub mod local;
 pub mod nodes;
+pub mod skill;
 
 use std::sync::Arc;
 
@@ -59,6 +60,7 @@ pub async fn run(cli: Cli, env: Environment) -> Result<u8, Failure> {
         Command::Doctor => doctor::doctor(&Home::locate()?, out).await,
         Command::Board => jobs::board_link(&Home::locate()?.api_client()?, out).await,
         Command::Mcp => serve_mcp(env).await,
+        Command::Skill(args) => skill::skill(args, out),
         Command::Dispatch(args) => {
             // Refuse before touching the data directory.
             env.refuse_inside_job()?;

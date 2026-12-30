@@ -17,7 +17,7 @@
       "default": null
     },
     "command": {
-      "description": "The program and its arguments, for example `[\"git\", \"log\", \"-1\"]`. No shell reads them;\nfor pipes, variables or several commands name one: `[\"pwsh\", \"-NoProfile\", \"-Command\",\n\"...\"]`, `[\"bash\", \"-c\", \"...\"]`. With `files`, `save` or `in`, the machine replaces\n`{files}` by the directory of the files sent along, `{out}` by one for what the command\nmakes, and `{out:N}` by that of the earlier job N (also `QARIG_FILES`, `QARIG_OUT`).",
+      "description": "The program and its arguments, for example `[\"git\", \"log\", \"-1\"]`. No shell reads them;\nfor pipes, variables or several commands set `shell`. With `files`, `save` or `in`, the machine replaces\n`{files}` by the directory of the files sent along, `{out}` by one for what the command\nmakes, and `{out:N}` by that of the earlier job N (also `QARIG_FILES`, `QARIG_OUT`).",
       "type": "array",
       "items": {
         "type": "string"
@@ -90,6 +90,11 @@
       "items": {
         "type": "string"
       }
+    },
+    "shell": {
+      "description": "For a script: `command` is then one string, for example `[\"git log | sort\"]`, read by the\nshell the machine's system always has: Windows PowerShell 5.1 on Windows (no `&&`), `sh`\nelsewhere.",
+      "type": "boolean",
+      "default": false
     },
     "task": {
       "description": "The task to join, as for `dispatch_job`.",

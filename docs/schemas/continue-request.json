@@ -365,7 +365,7 @@
       "type": "object",
       "properties": {
         "command": {
-          "description": "The program and its arguments, for example `[\"pnpm\", \"install\"]`. No shell reads them;\nfor pipes or variables name one: `[\"pwsh\", \"-NoProfile\", \"-Command\", \"...\"]`. Every step\nis a process of its own: what it sets in its environment is gone afterwards, and what it\nleaves running is ended.",
+          "description": "The program and its arguments, for example `[\"pnpm\", \"install\"]`. No shell reads them;\nfor pipes or variables name one: `[\"powershell\", \"-NoProfile\", \"-Command\", \"...\"]` on\nWindows, `[\"sh\", \"-c\", \"...\"]` elsewhere. Every step is a process of its own: what it sets in its environment is gone afterwards, and what it\nleaves running is ended.",
           "type": "array",
           "items": {
             "type": "string"

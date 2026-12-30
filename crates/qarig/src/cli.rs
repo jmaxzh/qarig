@@ -54,7 +54,7 @@ pub enum Command {
     /// Dispatch a named agent.
     Dispatch(Box<DispatchArgs>),
     /// Run a command on a machine, without an agent, and print what it printed. No shell reads
-    /// it. Ends with the command's exit code.
+    /// it unless `--shell` is given. Ends with the command's exit code.
     Run(Box<RunCommandArgs>),
     /// Wait for jobs to finish.
     Wait(WaitArgs),
@@ -93,8 +93,34 @@ pub enum Command {
     Init(InitArgs),
     /// Serve the MCP tools over stdio.
     Mcp,
+    /// Print what an agent has to know to use this command line, or install it as a skill.
+    Skill(SkillArgs),
     /// Update qarig in place (not available yet).
     SelfUpdate(LaterArgs),
+}
+
+/// `skill`.
+#[derive(Debug, Args)]
+pub struct SkillArgs {
+    /// Write it where this client looks for your own skills (repeatable). `qarig up --install`
+    /// then keeps it up to date, until you delete the line in it that says so.
+    #[arg(long, value_name = "CLIENT")]
+    pub install: Vec<SkillClient>,
+    /// Write it into this directory of skills. Run it again after an upgrade.
+    #[arg(long, value_name = "DIR")]
+    pub dir: Option<PathBuf>,
+    /// Overwrite a file without that line, one of your own.
+    #[arg(long)]
+    pub force: bool,
+}
+
+/// A program that reads skills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum SkillClient {
+    /// Claude Code: `~/.claude/skills`.
+    Claude,
+    /// Codex: `~/.agents/skills`.
+    Codex,
 }
 
 /// `node` subcommands.
@@ -402,6 +428,12 @@ pub struct RunCommandArgs {
     /// Print the job and do not wait for its end.
     #[arg(long)]
     pub detach: bool,
+    /// Let the machine's own shell read COMMAND, which is then one quoted string: Windows PowerShell
+    /// 5.1 on Windows (no `&&`), `sh` elsewhere. For pipes, variables or several commands. The exit
+    /// code is that of the last one; in Windows PowerShell a program inside `( )`, `& { }` or a
+    /// function only counts with `exit $LASTEXITCODE` after it.
+    #[arg(long)]
+    pub shell: bool,
     /// The program and its arguments, after `--`.
     #[arg(
         value_name = "COMMAND",

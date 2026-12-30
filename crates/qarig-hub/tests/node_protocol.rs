@@ -562,6 +562,39 @@ async fn a_heartbeat_does_not_hide_a_newer_probe_result() -> TestResult {
     hub.shutdown().await
 }
 
+/// A job that waits for the phone gets it when the one before ends, not a heartbeat later; but
+/// while processes of that one still run, only the node can say when the phone is free.
+#[tokio::test]
+async fn a_resource_is_free_when_the_job_that_held_it_ended() -> TestResult {
+    for tree_gone in [true, false] {
+        let hub = TestHub::start().await?;
+        let mut node = hub.node("win-laptop", node_info(&["phone"])).await?;
+        hub.api.dispatch_ok("phone-tester", "x").await?;
+        let first = start_job(&mut node).await?;
+        node.events(vec![accepted(&first), started(&first)]).await?;
+        let mut held = phone(ResourceState::Held);
+        held.held_by = Some(first.job);
+        node.heartbeat_with(vec![running(&first, AttemptPhase::Running)], vec![held])
+            .await?;
+        sync(&mut node).await?;
+        let next = hub.api.dispatch_ok("phone-tester", "y").await?;
+        let mut end = finished(&first, Outcome::Completed, ProcessEnd::Exited);
+        if let KnownEvent::JobFinished(f) = &mut end {
+            f.tree_gone = tree_gone;
+        }
+        node.events(vec![end]).await?;
+        assert!(matches!(node.command().await?, HubFrame::Collect(_)));
+        if !tree_gone {
+            node.no_command(Duration::from_millis(500)).await?;
+            node.heartbeat_with(vec![], vec![phone(ResourceState::Unknown)])
+                .await?;
+        }
+        assert_eq!(start_job(&mut node).await?.job.get(), next);
+        hub.shutdown().await?;
+    }
+    Ok(())
+}
+
 /// `stale_epoch`: the node knows a later attempt of the job. The job is offered to no
 /// node until the hub has reconciled with that node; then it is assigned again (protocol
 /// §7.3). A later attempt the node still runs is adopted instead
