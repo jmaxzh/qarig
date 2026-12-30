@@ -303,6 +303,7 @@ qarig up --install
 copies qarig into the data directory, runs the hub and its local node in the background, without a window, and
 starts them whenever you log in. `qarig board` prints a login link for the board, `qarig doctor` shows whether
 they run, and `logs/` in the data directory holds their logs. `qarig down` stops them and removes the start at login.
+Run these in a normal terminal, not as administrator: on Windows only an administrator could change the start at login afterwards.
 On Windows it needs `qarig-background.exe` next to `qarig.exe`: `cargo install --path crates/qarig-background
 --locked`. With `qarig-tray.exe` there as well (`cargo install --path crates/qarig-tray --locked`), an icon next to
 the clock shows whether jobs run, a click opens the board without a login link, and a notification says when a job
