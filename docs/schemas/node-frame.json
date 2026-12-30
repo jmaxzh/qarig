@@ -503,6 +503,10 @@
           "description": "The check.",
           "$ref": "#/$defs/CheckId"
         },
+        "partly": {
+          "description": "For a passed check: the agent named something the check asks for that it did not try. It\ndoes not count as passed then (protocol 1.12).",
+          "type": "boolean"
+        },
         "status": {
           "description": "Its latest result; `not_tested` when none was reported.",
           "$ref": "#/$defs/CheckStatus"
@@ -581,6 +585,13 @@
         },
         "title": {
           "description": "Its title, for a check the agent added (at most\n[`crate::domain::MAX_CHECK_TITLE_BYTES`]).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "untested": {
+          "description": "What the check asks for and the agent did not try, in its words, at most\n[`super::limits::MAX_OBSERVATION_BYTES`]; left out when it tried all of it. A `passed`\ncheck with it does not count as passed (1.12).",
           "type": [
             "string",
             "null"

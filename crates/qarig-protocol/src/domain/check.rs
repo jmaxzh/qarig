@@ -63,9 +63,23 @@ pub struct CheckOutcome {
     /// For a failed check, how the old version does.
     #[serde(default)]
     pub baseline: Option<Baseline>,
+    /// For a passed check: the agent named something the check asks for that it did not try. It
+    /// does not count as passed then (protocol 1.12).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partly: bool,
 }
 
 impl CheckOutcome {
+    /// Passed, and all of it was tried.
+    pub fn is_passed(&self) -> bool {
+        self.status == CheckStatus::Passed && !self.partly
+    }
+
+    /// What was tried passed, but not all of it was tried.
+    pub fn is_partly_passed(&self) -> bool {
+        self.status == CheckStatus::Passed && self.partly
+    }
+
     /// Failed, but the old version fails too: listed, and not held against the change.
     pub fn is_old_problem(&self) -> bool {
         self.status == CheckStatus::Failed && self.baseline == Some(Baseline::Failed)
@@ -73,14 +87,16 @@ impl CheckOutcome {
 }
 
 /// The verdict that follows from a job's checks: `failed` when a check failed that is not
-/// shown to fail in the old version too; otherwise `blocked` when one is blocked or not
-/// tested; otherwise `passed`. `None` without checks.
+/// shown to fail in the old version too; otherwise `blocked` when one is blocked, not tested or
+/// only partly tested; otherwise `passed`. `None` without checks.
 pub fn verdict_of(outcomes: &[CheckOutcome]) -> Option<Verdict> {
     if outcomes.is_empty() {
         return None;
     }
     let broken = |o: &CheckOutcome| o.status == CheckStatus::Failed && !o.is_old_problem();
-    let open = |o: &CheckOutcome| matches!(o.status, CheckStatus::Blocked | CheckStatus::NotTested);
+    let open = |o: &CheckOutcome| {
+        o.is_partly_passed() || matches!(o.status, CheckStatus::Blocked | CheckStatus::NotTested)
+    };
     Some(if outcomes.iter().any(broken) {
         Verdict::Failed
     } else if outcomes.iter().any(open) {
@@ -97,8 +113,10 @@ pub fn verdict_report_of(outcomes: &[CheckOutcome]) -> Option<VerdictReport> {
     let count = |test: &dyn Fn(&CheckOutcome) -> bool| outcomes.iter().filter(|o| test(o)).count();
     let of = |status: CheckStatus| count(&|o| o.status == status);
     let old = count(&CheckOutcome::is_old_problem);
-    let mut summary = format!("{} of {} passed", of(CheckStatus::Passed), outcomes.len());
+    let passed = count(&CheckOutcome::is_passed);
+    let mut summary = format!("{passed} of {} passed", outcomes.len());
     for (n, what) in [
+        (count(&CheckOutcome::is_partly_passed), "passed in part"),
         (of(CheckStatus::Failed) - old, "failed"),
         (old, "failed before too"),
         (of(CheckStatus::Blocked), "blocked"),
@@ -120,6 +138,7 @@ mod tests {
             id: CheckId::new("A1"),
             status,
             baseline,
+            partly: false,
         }
     }
 
@@ -132,6 +151,10 @@ mod tests {
         let old = outcome(Failed, Some(Baseline::Failed));
         let blocked = outcome(Blocked, None);
         let left = outcome(NotTested, None);
+        let partly = CheckOutcome {
+            partly: true,
+            ..outcome(Passed, None)
+        };
         let of = |all: &[&CheckOutcome]| {
             verdict_of(&all.iter().map(|o| (*o).clone()).collect::<Vec<_>>())
         };
@@ -142,6 +165,12 @@ mod tests {
         assert_eq!(of(&[&unknown]), Some(Verdict::Failed));
         assert_eq!(of(&[&passed, &blocked]), Some(Verdict::Blocked));
         assert_eq!(of(&[&passed, &old, &left]), Some(Verdict::Blocked));
+        assert_eq!(of(&[&passed, &partly]), Some(Verdict::Blocked));
+        assert_eq!(of(&[&partly, &broken]), Some(Verdict::Failed));
+        assert_eq!(
+            verdict_report_of(&[passed.clone(), partly]).map(|r| r.summary),
+            Some("1 of 2 passed, 1 passed in part".to_owned())
+        );
         let report = verdict_report_of(&[passed, broken, old, left]);
         assert_eq!(
             report.map(|r| r.summary).unwrap_or_default(),

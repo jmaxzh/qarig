@@ -278,7 +278,7 @@ async fn code_that_is_not_pushed_is_tested_and_tested_again() -> TestResult {
     write_fake_codex_script(
         &f.cluster.codex_home(),
         json!([[
-            { "tool": "report_checks", "args": { "results": [{ "id": "A1", "status": "passed", "observation": "yes" }] } },
+            { "tool": "report_checks", "args": { "results": [{ "id": "A1", "status": "passed", "observation": "yes", "untested": "" }] } },
             { "final": "fixed" }
         ]]),
     )?;

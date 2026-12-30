@@ -314,6 +314,8 @@ export const en = {
     added: 'added',
     notReported: 'not reported',
     notReportedYet: 'not reported yet',
+    /** What the agent did not try, in its words. */
+    untested: (what: string) => `Not tried: ${what}`,
     detailsMissing: 'The hub does not have the details of this result.',
     /** A result somebody changed; `from` is `null` when the agent reported none. */
     changed: (from: string | null, to: string, by: string, reason: string): ReactNode => (
@@ -333,12 +335,13 @@ export const en = {
     /** Where one check stands. */
     state: {
       passed: 'passed',
+      partly: 'passed in part',
       failed: 'failed',
       failed_before: 'failed before too',
       blocked: 'blocked',
       not_tested: 'not tested',
       none: 'no result',
-    } satisfies Record<CheckStatus | 'failed_before' | 'none', string>,
+    } satisfies Record<CheckStatus | 'failed_before' | 'partly' | 'none', string>,
     tested: (reported: number, total: number) => `${reported} of ${total} tested`,
     toGo: 'to go',
     changedFiles: (base: string, n: number) => `${base} + ${n} changed ${plural(n, 'file', 'files')}`,

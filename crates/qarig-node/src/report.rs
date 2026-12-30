@@ -78,7 +78,7 @@ const MCP_VERSIONS: [&str; 3] = ["2025-06-18", "2025-11-25", "2025-03-26"];
 /// What the models read of the server before they look at its tools. Codex shows only this
 /// line, so it names the tools.
 const INSTRUCTIONS: &str = "Report the result of each check as soon as you have it: \
-report_checks {results: [{id, status, observation, evidence}]}. list_checks {} names the checks that have \
+report_checks {results: [{id, status, observation, untested, evidence}]}. list_checks {} names the checks that have \
 no result yet. ask {question, tried}, where offered, asks whoever gave you the job.";
 
 /// The running service.
@@ -291,6 +291,7 @@ impl Registration {
                     id: id.clone(),
                     status: CheckStatus::NotTested,
                     baseline: None,
+                    partly: false,
                 })
             })
             .collect()
@@ -321,6 +322,9 @@ pub(crate) fn instructions(checks: &[CheckSpec], ask: bool) -> String {
          - `baseline`, for `failed`: does the version before the change fail too? `passed` (it works there), `failed` (it \
          fails there too) or `not_compared`.\n\
          - `observation`: what you did and saw, in a few sentences.\n\
+         - `untested`: what the check asks for and you did not try: a case, a path, a second place it names. Empty when you \
+         tried all of it. A check that passed as far as you got is `passed` with the rest named here; it does not count as \
+         passed until the rest is tried, so try it first if you can.\n\
          - `evidence`: files that show it, as `[{\"path\": \"...\", \"description\": \"what it shows\"}]`: screenshots, logs.\n\n\
          The answer says which results were recorded and what is wrong with the others: correct those and report them \
          again, not the whole list. A later report of the same check replaces the \
@@ -422,13 +426,14 @@ fn tools(ask: bool) -> Value {
                 "properties": { "results": { "type": "array", "minItems": 1, "maxItems": MAX_CHECKS, "items": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["id", "status", "observation"],
+                "required": ["id", "status", "observation", "untested"],
                 "properties": {
                     "id": { "type": "string", "description": "The check's id." },
                     "title": { "type": "string", "description": "Only for something that was not asked for: what has to hold." },
                     "status": { "type": "string", "enum": ["passed", "failed", "blocked", "not_tested"] },
                     "baseline": { "type": "string", "enum": ["passed", "failed", "not_compared"], "description": "For a failed check: how the version before the change does." },
                     "observation": { "type": "string", "description": "What you did and saw." },
+                    "untested": { "type": "string", "description": "What the check asks for and you did not try. Empty when you tried all of it." },
                     "evidence": {
                         "type": "array",
                         "maxItems": MAX_EVIDENCE_PER_RESULT,
@@ -484,6 +489,8 @@ struct ReportArgs {
     #[serde(default)]
     baseline: Option<Baseline>,
     observation: String,
+    #[serde(default)]
+    untested: Option<String>,
     #[serde(default)]
     evidence: Vec<EvidenceArgs>,
 }
@@ -543,10 +550,7 @@ impl Session {
         asked
             .chain(added)
             .map(|(id, title)| {
-                let result = state
-                    .latest
-                    .get(id)
-                    .map_or("no result yet", |o| status_name(o.status));
+                let result = state.latest.get(id).map_or("no result yet", result_name);
                 format!("{id}: {result}. {title}\n")
             })
             .collect()
@@ -702,6 +706,22 @@ impl Session {
                     .to_owned(),
             );
         }
+        // Said in so many words, not left to be read out of the observation: "passed" with half
+        // of the cases left out looked like any other.
+        if args.status == CheckStatus::Passed && args.untested.is_none() {
+            return Err(
+                "Not recorded: say in `untested` what the check asks for and you did not try; give an empty text when \
+                 you tried all of it."
+                    .to_owned(),
+            );
+        }
+        let untested = args.untested.as_deref().map(str::trim).unwrap_or_default();
+        if untested.len() > MAX_OBSERVATION_BYTES {
+            return Err(format!(
+                "Not recorded: `untested` must have at most {MAX_OBSERVATION_BYTES} bytes."
+            ));
+        }
+        let untested = (!untested.is_empty()).then(|| untested.to_owned());
         if args.evidence.len() > MAX_EVIDENCE_PER_RESULT {
             return Err(format!(
                 "Not recorded: at most {MAX_EVIDENCE_PER_RESULT} files per result."
@@ -719,6 +739,7 @@ impl Session {
             id: args.id.clone(),
             status: args.status,
             baseline: args.baseline.filter(|_| args.status == CheckStatus::Failed),
+            partly: args.status == CheckStatus::Passed && untested.is_some(),
         };
         let event = KnownEvent::CheckResult(CheckResultEvent {
             job: ids.job,
@@ -730,6 +751,7 @@ impl Session {
             status: outcome.status,
             baseline: outcome.baseline,
             observation: observation.to_owned(),
+            untested,
             evidence: evidence.clone(),
             commit: git.and_then(|g| g["commit"].as_str()).map(str::to_owned),
             changed_files: number("changed").map(|n| n + number("untracked").unwrap_or(0) > 0),
@@ -765,17 +787,14 @@ impl Session {
         if let Some(title) = title {
             state.added.push((args.id.clone(), title));
         }
+        let result = result_name(&outcome);
         state.latest.insert(args.id.clone(), outcome);
         state.reports = report;
         state.bytes = bytes;
         if !evidence.is_empty() {
             let _ = self.files.send(());
         }
-        Ok(format!(
-            "Recorded {}: {}.",
-            args.id,
-            status_name(args.status)
-        ))
+        Ok(format!("Recorded {}: {result}.", args.id))
     }
 
     /// Copies a file shown as evidence into the job directory.
@@ -866,8 +885,11 @@ impl Session {
     }
 }
 
-fn status_name(status: CheckStatus) -> &'static str {
-    match status {
+fn result_name(outcome: &CheckOutcome) -> &'static str {
+    match outcome.status {
+        CheckStatus::Passed if outcome.partly => {
+            "passed in part, which does not count as passed until the rest is tried"
+        }
         CheckStatus::Passed => "passed",
         CheckStatus::Failed => "failed",
         CheckStatus::Blocked => "blocked",

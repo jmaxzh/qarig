@@ -31,7 +31,7 @@ A decision is changed by adding a new ADR that supersedes the old one, never by 
 | [0024](0024-m1b-hub-hardening.md) | M1b hub hardening: adoption preconditions, pausing every node, a proof for API clients | Amended by 0025 |
 | [0025](0025-m2-multiple-machines.md) | M2: several machines — installing nodes, tunnels, repositories, quotas, restores, cleaning up | Amended by 0029, 0032, 0037 |
 | [0026](0026-qarig-real-device-acceptance.md) | The project is called qarig and is made for acceptance on real machines | Accepted |
-| [0027](0027-checks-and-evidence.md) | Checks: results one by one, evidence on the hub, a verdict that follows from them | Amended by 0031, 0036 |
+| [0027](0027-checks-and-evidence.md) | Checks: results one by one, evidence on the hub, a verdict that follows from them | Amended by 0031, 0036, 0039 |
 | [0028](0028-questions-messages-and-continuing.md) | Questions, messages and continuing: an acceptance run is a conversation | Accepted |
 | [0029](0029-local-code-and-files.md) | Code that is not pushed, and files: what is tested is always a commit | Amended by 0036, 0037 |
 | [0030](0030-review-findings.md) | Review findings: what a tested commit may run, and what a full disk or a sleeping hub may cost | Accepted |
@@ -43,3 +43,4 @@ A decision is changed by adding a new ADR that supersedes the old one, never by 
 | [0036](0036-a-directory-for-a-series-of-jobs.md) | A directory for a series of jobs, files in and out of it, and evidence for a year | Amended by 0037 |
 | [0037](0037-removing-what-jobs-left.md) | Removing what jobs left: by age, and only with the hub's word | Accepted |
 | [0038](0038-what-an-agent-is-told.md) | What an agent is told: work goes through qarig, and the machine picks its shell | Accepted |
+| [0039](0039-what-was-not-tried.md) | What was not tried: a check that passed in part is not passed | Accepted |

@@ -3,12 +3,12 @@ import type { CheckView, JobReport, TaskReport } from '../api/types';
 import { countsText, roundRows, stateOf, versionText } from './checks';
 
 const check = (id: string, title: string, more: Partial<CheckView> = {}): CheckView => ({
-  id, title, added: false, status: 'passed', baseline: null, reportedAt: null, reports: 1, changedFiles: null,
-  review: null, evidence: [], detailsMissing: false, untrustedObservation: null, ...more,
+  id, title, added: false, status: 'passed', baseline: null, partly: false, reportedAt: null, reports: 1, changedFiles: null,
+  review: null, evidence: [], detailsMissing: false, untrustedObservation: null, untrustedUntested: null, ...more,
 });
 const report = (job: number, checks: CheckView[], more: Partial<JobReport> = {}): JobReport => ({
   job, task: 't', title: '', node: null, commit: null, local: null, state: 'finished', outcome: 'completed', checks, saved: [], series: null,
-  counts: { total: 0, reported: 0, passed: 0, failed: 0, failedBefore: 0, blocked: 0, notTested: 0, verdict: null, revision: 0 },
+  counts: { total: 0, reported: 0, passed: 0, partly: 0, failed: 0, failedBefore: 0, blocked: 0, notTested: 0, verdict: null, revision: 0 },
   ...more,
 });
 
@@ -21,6 +21,14 @@ describe('checks', () => {
     expect(stateOf({ ...failed, review })).toBe('passed');
     expect(stateOf({ ...failed, baseline: 'failed', review: { ...review, status: 'failed' } })).toBe('failed');
     expect(stateOf(check('A1', 'x', { status: null }))).toBe('none');
+  });
+
+  it('does not show a check tried in part as passed, until somebody judged it', () => {
+    const partly = check('A1', 'x', { partly: true, untrustedUntested: 'the second account' });
+    expect(stateOf(partly)).toBe('partly');
+    expect(stateOf({ ...partly, review: { status: 'passed', reason: 'r', by: 'cli', at: '' } })).toBe('passed');
+    const counts = { total: 2, reported: 2, passed: 1, partly: 1, failed: 0, failedBefore: 0, blocked: 0, notTested: 0, verdict: null, revision: 1 };
+    expect(countsText(report(1, [], { counts }))).toBe('1 passed · 1 passed in part');
   });
 
   it('keeps checks with the same id and another title apart', () => {
@@ -43,7 +51,7 @@ describe('checks', () => {
   });
 
   it('says what is left only while the job runs', () => {
-    const counts = { total: 3, reported: 1, passed: 1, failed: 0, failedBefore: 0, blocked: 0, notTested: 0, verdict: null, revision: 1 };
+    const counts = { total: 3, reported: 1, passed: 1, partly: 0, failed: 0, failedBefore: 0, blocked: 0, notTested: 0, verdict: null, revision: 1 };
     expect(countsText(report(1, [], { counts, state: 'running' }))).toBe('1 of 3 tested · 1 passed · 2 to go');
     expect(countsText(report(1, [], { counts: { ...counts, notTested: 2 } }))).toBe('1 passed · 2 not tested');
   });

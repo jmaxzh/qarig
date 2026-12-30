@@ -161,8 +161,15 @@
           "format": "uint32",
           "minimum": 0
         },
+        "partly": {
+          "description": "What was tried passed, but the agent named something it did not try.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 0,
+          "minimum": 0
+        },
         "passed": {
-          "description": "Passed.",
+          "description": "Passed, without those of `partly`.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
@@ -307,6 +314,11 @@
           "description": "The check.",
           "$ref": "#/$defs/CheckId"
         },
+        "partly": {
+          "description": "For a passed check: the agent named something it did not try (`untrustedUntested`), so it\ndoes not count as passed.",
+          "type": "boolean",
+          "default": false
+        },
         "reportedAt": {
           "description": "When it was reported (node clock).",
           "anyOf": [
@@ -356,6 +368,14 @@
             "string",
             "null"
           ]
+        },
+        "untrustedUntested": {
+          "description": "What the check asks for and the agent did not try, in its words. Untrusted.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       },
       "required": [

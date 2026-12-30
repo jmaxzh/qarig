@@ -61,6 +61,9 @@ function Check({ check, finished, fileUrl }: { check: CheckView; finished: boole
           <span className={styles.at}>{check.reportedAt === null ? missing : formatClock(check.reportedAt)}</span>
         </div>
         {check.untrustedObservation !== null && <p className={styles.observation}>{check.untrustedObservation}</p>}
+        {check.untrustedUntested !== null && (
+          <p className={styles.observation}>{t.checks.untested(check.untrustedUntested)}</p>
+        )}
         {check.detailsMissing && <p className={styles.observation}>{t.checks.detailsMissing}</p>}
         {check.status === 'failed' && check.baseline !== null && (
           <Tag size="small" color={check.baseline === 'passed' ? 'red' : 'grey'}>

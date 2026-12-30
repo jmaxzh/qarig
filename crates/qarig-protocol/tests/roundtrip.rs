@@ -421,6 +421,7 @@ fn every_known_event() -> Vec<KnownEvent> {
                 id: CheckId::new("A1"),
                 status: CheckStatus::Failed,
                 baseline: Some(Baseline::Passed),
+                partly: false,
             }],
         }),
         KnownEvent::CheckResult(CheckResultEvent {
@@ -433,6 +434,7 @@ fn every_known_event() -> Vec<KnownEvent> {
             status: CheckStatus::Failed,
             baseline: Some(Baseline::Passed),
             observation: "The sign-in page comes back".into(),
+            untested: Some("The second account".into()),
             evidence: vec![CheckEvidence {
                 name: ArtifactName::new("a1.png"),
                 description: "After reopening the tab".into(),
@@ -1074,7 +1076,7 @@ fn mcp_command_entries_match_commands_and_argument_prefixes() {
 
 #[test]
 fn version_gating() {
-    assert_eq!(PROTOCOL_VERSION, ProtocolVersion::new(1, 11));
+    assert_eq!(PROTOCOL_VERSION, ProtocolVersion::new(1, 12));
     for kind in ["saved_files", "series_directory"] {
         assert_eq!(
             KnownEvent::version_of(kind),

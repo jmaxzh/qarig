@@ -11,6 +11,7 @@ export interface CheckMeta {
 
 export const CHECK_META: Record<CheckState, CheckMeta> = {
   passed: { icon: <IconTickCircle />, ink: 'var(--semi-color-success)' },
+  partly: { icon: <IconAlertTriangle />, ink: 'var(--semi-color-warning)' },
   failed: { icon: <IconClear />, ink: 'var(--semi-color-danger)' },
   failed_before: { icon: <IconClear />, ink: 'var(--semi-color-text-3)' },
   blocked: { icon: <IconAlertTriangle />, ink: 'var(--semi-color-warning)' },

@@ -287,6 +287,7 @@ export const zh: Messages = {
     added: '新增',
     notReported: '没有上报',
     notReportedYet: '还没上报',
+    untested: (what) => `没测到：${what}`,
     detailsMissing: '调度端没有这一项的详细内容。',
     changed: (from, to, by, reason) => (
       <>
@@ -297,6 +298,7 @@ export const zh: Messages = {
     file: { pending: '正在传回', gone: '文件已不在' },
     state: {
       passed: '通过',
+      partly: '部分通过',
       failed: '没通过',
       failed_before: '旧版也没通过',
       blocked: '受阻',

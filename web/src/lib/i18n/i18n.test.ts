@@ -144,7 +144,7 @@ describe('sentences in Chinese', () => {
 
   it('describe checks, versions and usage', () => {
     setLang('zh');
-    const counts = { total: 5, reported: 3, passed: 1, failed: 1, failedBefore: 1, blocked: 0, notTested: 0, verdict: null, revision: 1 };
+    const counts = { total: 5, reported: 3, passed: 1, partly: 0, failed: 1, failedBefore: 1, blocked: 0, notTested: 0, verdict: null, revision: 1 };
     const report = { state: 'running', counts } as JobReport;
     expect(countsText(report)).toBe('已测 3/5 · 通过 1 · 没通过 1 · 旧版也没通过 1 · 还剩 2');
     const local = { base: 'aaaaaaaaaa', branch: null, unpushedCommits: 1, changedFiles: ['a'], changedCount: 1 };
