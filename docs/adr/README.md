@@ -44,3 +44,4 @@ A decision is changed by adding a new ADR that supersedes the old one, never by 
 | [0037](0037-removing-what-jobs-left.md) | Removing what jobs left: by age, and only with the hub's word | Accepted |
 | [0038](0038-what-an-agent-is-told.md) | What an agent is told: work goes through qarig, and the machine picks its shell | Accepted |
 | [0039](0039-what-was-not-tried.md) | What was not tried: a check that passed in part is not passed | Accepted |
+| [0041](0041-heavy-work-elsewhere.md) | Heavy work elsewhere: a command on the code as it is here, round after round | Accepted |

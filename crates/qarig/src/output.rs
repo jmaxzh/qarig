@@ -185,6 +185,9 @@ pub fn job_detail(job: &JobView) -> String {
             why.unwrap_or_default()
         );
     }
+    if let Some(line) = job.code_changes.as_ref().and_then(crate::changes::line) {
+        let _ = writeln!(out, "  changed:   {line}");
+    }
     if let Some(left) = &job.series {
         let _ = writeln!(out, "  left:      {} ({})", left.path, left_size(left));
     }
@@ -503,6 +506,15 @@ pub fn nodes_table(nodes: &[NodeView]) -> String {
         );
         if let Some(storage) = &node.storage {
             storage_lines(&mut out, node, storage);
+        }
+        for installed in &node.installed {
+            let _ = writeln!(
+                out,
+                "  installed: {} (job {}, {})",
+                installed.title,
+                installed.job.get(),
+                installed.at
+            );
         }
     }
     out

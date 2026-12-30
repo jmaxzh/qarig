@@ -45,6 +45,10 @@ agent's built-in sub-agents are simpler. If you need a hosted service or multi-u
   are not committed included, and changes nothing in it. `--file setup.exe --file scripts/` sends along what the agent needs. The
   result says which commit it is based on and which files were not committed. Untracked files go along unless git ignores them:
   mind a `.env`.
+- **Heavy work where there is room.** `qarig run --local -- pnpm test` runs a command on your code as it is, on a machine with room on its disk, in the same
+  directory there. After the next edit `qarig run --in 57 --local -- pnpm test` goes on where the dependencies are installed. What the command changed in
+  the code is listed, and `qarig apply 57` writes it into your checkout, or nothing if you changed the same file. Nothing can be pushed from there,
+  and whatever is replaced is kept for 30 days.
 - **Never two jobs on one screen.** Jobs say what they need (`screen`, `phone`, `platform = "macos"`), and qarig queues
   them until it is free. A command of yours can tell the node that a device is in use by you
   ([how](#screens-and-phones)).

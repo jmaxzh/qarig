@@ -429,6 +429,29 @@ async fn nothing_a_job_wrote_into_its_repository_runs() {
     assert!(!config.contains("evil"), "{config}");
 }
 
+/// Not even to read its branches does the node follow where a job's repository leads.
+#[tokio::test]
+async fn a_repository_that_leads_elsewhere_is_not_read() {
+    let f = fixture(Script::Complete);
+    let mine = f.mine();
+    let row = f.given(7, &f.sent(&mine, "one")).await;
+    put(row.path.join("a.txt"), "by the job\n");
+    let config = row.path.join(".git/config");
+    let alternates = row.path.join(".git/objects/info/alternates");
+    let (settings, objects) = (text(&config), text(&alternates));
+    for (file, was, more, why) in [
+        (&config, &settings, "[Include]\n\tpath = //host/x\n", "include other files"),
+        (&config, &settings, "[ includeIf \"gitdir:/\"]\n\tpath = //host/x\n", "include other files"),
+        (&alternates, &objects, "//host/objects\n", "borrows objects from elsewhere"),
+    ] {
+        put(file, &format!("{was}{more}"));
+        let said = f.keep(&row).await.unwrap_err();
+        assert!(said.contains(why), "{said}");
+        put(file, was);
+    }
+    assert_eq!(f.keep(&row).await.map(|kept| kept.count), Ok(1));
+}
+
 /// A worktree of a branch gets a repository of its own when other code comes.
 #[tokio::test]
 async fn a_worktree_becomes_a_directory_of_its_own() {

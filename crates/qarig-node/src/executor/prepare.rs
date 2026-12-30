@@ -363,12 +363,15 @@ impl Executor {
                 .ok()
                 .and_then(|dir| worktree::containing(&self.ctx.store, &dir).ok().flatten())
                 .is_some_and(|row| row.given.is_some());
-            // Just made, or checked since an agent worked there; one with a repository of its own
-            // is the job's.
-            return if own {
-                Place::owners(dir)
-            } else {
-                Place::worktree(dir)
+            // Just made, or checked since an agent worked there. The repository of one with its own is
+            // the job's: as the node made it, or as an earlier job left it, whose settings only
+            // one that may do everything anyway gets the node to use.
+            let trusted = command.code.is_some() && command.setup.is_none()
+                || command.agent.definition.permissions == Permissions::FullAccess;
+            return match (own, trusted) {
+                (false, _) => Place::worktree(dir),
+                (true, true) => Place::owners(dir),
+                (true, false) => Place::unknown(dir),
             };
         }
         let made = qarig_platform::paths::resolve(dir)

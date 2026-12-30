@@ -264,7 +264,7 @@ async fn going_on_needs_a_job_that_ran_and_its_directory() -> TestResult {
     let missing = run(&api, json!({ "in": 99, "command": command })).await?;
     assert_eq!(missing.0, 404, "{}", missing.1);
     let nowhere = run(&api, json!({ "command": command })).await?;
-    refused(nowhere, 400, "name the node");
+    refused(nowhere, 400, "say where it runs");
 
     // One that never started, because there is no such program.
     let never = ran(

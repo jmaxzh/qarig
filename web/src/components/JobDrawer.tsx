@@ -268,6 +268,11 @@ function DrawerHeader({ job, task, nodes, now, quietAfterS, receivedAt, onAction
                   {job.local.branch !== null && ` · ${job.local.branch}`}
                   {job.local.unpushedCommits > 0 && ` · ${t.drawer.unpushedCommits(job.local.unpushedCommits)}`}
                 </span>
+                {job.codeChanges !== null && job.codeChanges.count > 0 && (
+                  <span title={job.codeChanges.files.map((file) => file.path).join('\n')}>
+                    {` · ${t.drawer.changedFiles(job.codeChanges.count)}`}
+                  </span>
+                )}
               </span>
             ),
           },

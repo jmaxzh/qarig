@@ -108,6 +108,8 @@ pub async fn follow(home: Home, mut asks: UnboundedReceiver<Ask>, tell: impl Fn(
                         }
                         _ = tick.tick() => if !tell(Told::Tick) { return },
                     }
+                    let (free, room) = here(&home);
+                    model.free_here(free, room);
                     if ready && !show(model.view(&Timestamp::now())) {
                         return;
                     }
@@ -132,6 +134,22 @@ pub async fn follow(home: Home, mut asks: UnboundedReceiver<Ask>, tell: impl Fn(
             return;
         }
     }
+}
+
+/// The free bytes on the fullest disk that work on this machine fills, and how many there should be.
+fn here(home: &Home) -> (Option<u64>, u64) {
+    let room = home.hub_config().map_or(0, |config| config.hub.room_bytes);
+    let places = [
+        ("data", Some(home.dir.clone())),
+        ("temporary files", Some(std::env::temp_dir())),
+        ("code", qarig_client::room::last_checkout(&home.dir)),
+    ];
+    let places: Vec<_> = places
+        .into_iter()
+        .filter_map(|(what, dir)| Some((what, dir?)))
+        .collect();
+    let free = qarig_client::room::low_places(&places, u64::MAX);
+    (free.first().map(|(_, free)| *free), room)
 }
 
 async fn connect(home: &Home) -> Result<(ApiClient, qarig_client::events::Events), Failure> {

@@ -585,7 +585,12 @@ pub async fn run(
         eprintln!("{note}");
     }
     let local = match &args.local {
-        Some(dir) => Some(upload::code_for_command(client, dir).await?),
+        Some(dir) => {
+            if let Ok((top, _)) = snapshot::place(dir) {
+                qarig_client::room::note_checkout(&home.dir, &top);
+            }
+            Some(upload::code_for_command(client, dir).await?)
+        }
         None => None,
     };
     let workspace = match (repo, args.workspace) {

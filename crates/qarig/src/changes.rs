@@ -50,7 +50,11 @@ pub async fn arrived(
             Some(Outcome::Lost) => PATIENCE_WHEN_LOST,
             _ => PATIENCE,
         };
-        if there || started.elapsed() >= limit.unwrap_or(patience).min(patience) {
+        // Nothing will come of one that is not over, never ran, or got no code of ours.
+        let pointless = view.state != JobState::Finished
+            || view.started_at.is_none()
+            || view.local.is_none();
+        if there || pointless || started.elapsed() >= limit.unwrap_or(patience).min(patience) {
             return Ok(view);
         }
         tokio::time::sleep(pause).await;

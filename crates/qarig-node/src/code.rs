@@ -1,4 +1,4 @@
-//! Directories for code that came along with a job (ADR 0040).
+//! Directories for code that came along with a job (ADR 0041).
 //!
 //! Such a directory has a repository of its own, which borrows the objects of the registered one: its
 //! branches, stashes and settings are nobody else's, it is on the commit and the branch the code
@@ -496,6 +496,35 @@ struct Made {
     refs: Vec<(String, String)>,
 }
 
+/// Refuses a repository of a job in which git would follow a path the job chose, already to read its
+/// refs: settings that include other files, objects borrowed from elsewhere. Windows logs in to another
+/// machine that such a path names.
+fn leads_nowhere(look: &Look<'_>, own: &Path) -> Result<(), Problem> {
+    for name in ["config", "config.worktree"] {
+        let file = own.join(name);
+        let text = match file.symlink_metadata() {
+            Ok(meta) if meta.is_file() => std::fs::read(&file).map_err(at(&file))?,
+            Ok(_) => return Err(format!("its `{name}` was replaced by something else")),
+            Err(_) => continue,
+        };
+        let text = String::from_utf8_lossy(&text).to_ascii_lowercase();
+        // `[include]` and `[includeIf "..."]`, wherever the line has it.
+        if text.replace([' ', '\t'], "").contains("[include") {
+            return Err("its git settings include other files".to_owned());
+        }
+    }
+    let read = |dir: &Path| {
+        std::fs::read_to_string(dir.join("objects").join("info").join("alternates"))
+            .unwrap_or_default()
+    };
+    let ours = read(&look.git_dir);
+    let ours = ours.lines().next().unwrap_or_default();
+    if read(own).lines().any(|line| line != ours) {
+        return Err("its repository borrows objects from elsewhere".to_owned());
+    }
+    Ok(())
+}
+
 /// Reads the refs a job made. Whatever else it did to its repository, only commits come from it.
 async fn made(look: &Look<'_>, given: &Given) -> Result<Made, Problem> {
     let own = look.place.path.join(".git");
@@ -510,6 +539,7 @@ async fn made(look: &Look<'_>, given: &Given) -> Result<Made, Problem> {
     if own.join("commondir").symlink_metadata().is_ok() {
         return Err("its `.git` leads to another repository".to_owned());
     }
+    leads_nowhere(look, &own)?;
     let mut made = Made {
         head: look
             .theirs(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
@@ -636,9 +666,9 @@ pub(crate) async fn keep(
         return Err("the directory is not there: its disk may be away".to_owned());
     }
     let look = Look::new(ctx, place);
+    let made = made(&look, given).await?;
     lend(&look)?;
     check_files(&look).await?;
-    let made = made(&look, given).await?;
     let added = look.command(&["add", "--all", "--", "."]);
     let added = look.git.output(added).await.map_err(said)?;
     if !added.success || added.stderr.contains("could not open directory") {

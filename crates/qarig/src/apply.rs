@@ -1,5 +1,5 @@
 //! Writing what a job changed in the code that was sent along into the checkout it came from
-//! (ADR 0040): `qarig apply` and `run --apply`.
+//! (ADR 0041): `qarig apply` and `run --apply`.
 //!
 //! Only files are written. The index, the branches and the stashes of the checkout stay as they are, and
 //! commits a job made are left for whoever wants them. Either every file is written or none: first

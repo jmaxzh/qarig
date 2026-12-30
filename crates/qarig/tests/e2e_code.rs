@@ -1,4 +1,4 @@
-//! Heavy work on another machine as if it ran here (ADR 0040): `qarig run --local`, the next round in
+//! Heavy work on another machine as if it ran here (ADR 0041): `qarig run --local`, the next round in
 //! the same directory, and what the command changed back in the checkout. Through the real binary and
 //! `qarig mcp`, against a hub and a node in a process of its own, with real git repositories.
 

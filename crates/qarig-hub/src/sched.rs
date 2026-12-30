@@ -807,12 +807,21 @@ pub(crate) fn choose(
 ) -> Result<Result<(String, String), String>, Fail> {
     let caps = load_caps(core, conn)?;
     let states = node_states(core, conn)?;
-    let now = now_ms();
+    Ok(pick(&caps, &states, needs, core.config.hub.room_bytes, now_ms()))
+}
+
+/// [`choose`] among these.
+fn pick(
+    caps: &[NodeCaps],
+    states: &HashMap<String, NodeState>,
+    needs: &Needs,
+    room: u64,
+    now: i64,
+) -> Result<(String, String), String> {
     let gib = |bytes: u64| bytes >> 30;
-    let room = core.config.hub.room_bytes;
     let mut candidates = Vec::new();
     let mut problems = Vec::new();
-    for caps in &caps {
+    for caps in caps {
         if let Some((kind, value)) = failed_requirements(caps, needs).into_iter().next() {
             problems.push(format!("{}: no {} `{value}`", caps.name, enum_str(&kind)));
             continue;
@@ -845,7 +854,7 @@ pub(crate) fn choose(
             .then(a.name.cmp(&b.name))
     });
     let Some((chosen, state, busy)) = candidates.first() else {
-        return Ok(Err(problems.join("; ")));
+        return Err(problems.join("; "));
     };
     let mut why = Vec::new();
     if let Some(free) = state.free_bytes {
@@ -859,7 +868,7 @@ pub(crate) fn choose(
     if *busy {
         why.push("it waits until it can start".to_owned());
     }
-    Ok(Ok((chosen.name.clone(), why.join(", "))))
+    Ok((chosen.name.clone(), why.join(", ")))
 }
 
 /// Loads every known, enabled node's capabilities.
@@ -1740,6 +1749,66 @@ mod tests {
             commands: true,
             setup: true,
             series: true,
+            code_changes: true,
+        }
+    }
+
+    /// Of the machines that can and have room, the owner's preference comes first, not the largest disk; one
+    /// that cannot take it at once comes last. Without any it is said what is wrong with each.
+    #[test]
+    fn a_command_that_names_no_machine_gets_one_with_room() {
+        const GIB: u64 = 1 << 30;
+        let mut nodes = Vec::new();
+        let mut states = HashMap::new();
+        for (name, priority, free, commands) in [
+            ("agents", 9, 400, false),
+            ("away", 9, 400, true),
+            ("fast", 2, 60, true),
+            ("full", 9, 14, true),
+            ("slow", 1, 300, true),
+        ] {
+            let mut info = info(Platform::Windows, &[], &[]);
+            info.commands = commands;
+            nodes.push(caps(name, info, priority));
+            states.insert(
+                name.to_owned(),
+                NodeState {
+                    ready: name != "away",
+                    accepts: true,
+                    free_bytes: Some(free * GIB),
+                    ..NodeState::default()
+                },
+            );
+        }
+        let mut needs = needs(&[], None, "");
+        (needs.command, needs.directory) = (true, None);
+        needs.mcp_commands.clear();
+        let chosen = |states: &HashMap<_, _>, needs: &Needs, room: u64| {
+            pick(&nodes, states, needs, room * GIB, 0)
+        };
+        assert_eq!(
+            chosen(&states, &needs, 15),
+            Ok(("fast".into(), "60 GiB free, nothing runs there".into()))
+        );
+        // Something is being installed there: the other one can begin at once.
+        if let Some(fast) = states.get_mut("fast") {
+            (fast.installing, fast.commands) = (true, 1);
+        }
+        needs.installs = true;
+        assert_eq!(chosen(&states, &needs, 15).map(|c| c.0), Ok("slow".into()));
+        needs.installs = false;
+        assert_eq!(chosen(&states, &needs, 15).map(|c| c.0), Ok("fast".into()));
+        // It does not matter how much room there is.
+        assert_eq!(chosen(&states, &needs, 0).map(|c| c.0), Ok("full".into()));
+
+        let why = chosen(&states, &needs, 500).unwrap_err();
+        for part in [
+            "full: 14 GiB free, less than 500",
+            "slow: 300 GiB free",
+            "agents: no commands `allowed`",
+            "away: offline",
+        ] {
+            assert!(why.contains(part), "{part}: {why}");
         }
     }
 

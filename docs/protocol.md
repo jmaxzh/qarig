@@ -400,6 +400,23 @@ Version 1.12 ([ADR 0039](adr/0039-what-was-not-tried.md)), optional for receiver
 
 A hub before 1.12 shows such a check as passed and the job's verdict, which the node computes, as `blocked`.
 
+### 5.13 What 1.13 adds
+
+Version 1.13 ([ADR 0041](adr/0041-heavy-work-elsewhere.md)):
+
+| Where | What |
+|---|---|
+| `node_info` | `codeChanges`: code that comes along gets a repository of its own from which nothing can be pushed, and the node keeps what jobs change in it. The hub sends a command with `code` only to such a node |
+| `start_job` | `code.branch`: the branch the code was on, left out when it was on none; the directory is on a branch of that name. `subdirectory`: where in the code to run, names separated by `/`, only with `code`. With the runtime `command`, `code` is allowed, also together with `continues` |
+| events | `code_changes` (§8.3) |
+
+- The directory is on `code.base`, and the difference to `code.commit` is not committed there. `job_started.commit` is `code.commit`.
+- Before the code in a directory is replaced or the directory is removed the node keeps what git does not ignore. If it cannot, it rejects the job with
+  `workspace_unavailable`, and the directory stays.
+- `code_changes` follows `job_finished` for every attempt in such a directory, also of a job that brought no code itself; the bundle follows as a `file` artifact.
+  It holds `refs/qarig/changes/sent` (the commit sent along), `refs/qarig/changes/now` (every file as the job left it, on top of the commit that was checked out
+  then) and below `refs/qarig/changes/` the branches (`heads/`), tags (`tags/`) and stashes (`stash/`) made there. It builds on `code.requires`.
+
 ## 6. Node → hub: the outbox
 
 ### 6.1 Streams, generations, sequence numbers
@@ -713,6 +730,7 @@ Every event about an attempt carries `job`, `attempt` and `leaseEpoch` (optional
 | `check_result` | lifecycle | 1.3. The agent reported a check: `report` (its number in the attempt, from 1; the highest of a check counts), `check` (id), `title` (only for a check the agent added), `status` (`passed`, `failed`, `blocked`, `not_tested`), `baseline` (for `failed`: `passed`, `failed` or `not_compared` in the version before the change), `observation` (≤ 4 KiB), 1.12: `untested` (≤ 4 KiB, §5.12), `evidence` (≤ 20 entries `{name, description, sha256, size, mediaType}`), `commit` and `changedFiles` of the working directory. Committed together with the node's record of the files, before the agent gets its answer. The files follow as `artifact` events of kind `file`, also while the attempt runs |
 | `saved_files` | lifecycle | 1.10. What became of `start_job.save`, once, after `job_finished`: `files` `[{asked, path, blob, problem}]`: `asked` the entry (from 0), `path` where it goes (names separated by `/`, ≤ 512 bytes), `blob` as in an artifact, or `problem` when there is none |
 | `series_directory` | lifecycle | 1.10. After the end of an attempt: `path` of its series' directory and the `bytes` left in it and its temporary directory; 0 when nothing is |
+| `code_changes` | lifecycle | 1.13. What an attempt, and those before it with the same code, changed in the code that was sent along, once, after `job_finished`: `sent` (the commit the changes are measured from), `files` `[{path, change}]` (`added`, `modified`, `deleted`; at most 100), `count`, `commits` made, `settled` (`false`: something could still write there), `blob` (the bundle; none when nothing changed), or `problem`: they could not be kept |
 | `question` | lifecycle | 1.4. The agent asked something: `question` (its number in the attempt, from 1), `text`, `tried` (≤ 32 KiB each). One is open at a time |
 | `question_answered` | lifecycle | 1.4. The agent got the answer: `question`, `waitedMs`. The attempt's timeout is that much later. A question that is open when the attempt ends stays unanswered, without an event |
 | `message_result` | lifecycle | 1.4. `message`, `state`: `received` (the node has it), then `delivered` (the agent has it), `failed` (it does not, and will not) or `unknown`; `detail` says why |

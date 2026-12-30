@@ -1,4 +1,4 @@
-//! What jobs changed in the code that was sent along with them (ADR 0040), as their nodes said.
+//! What jobs changed in the code that was sent along with them (ADR 0041), as their nodes said.
 
 use qarig_protocol::Sha256Digest;
 use qarig_protocol::api::{CodeChangesView, SavedState};

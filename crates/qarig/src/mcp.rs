@@ -271,6 +271,7 @@ impl QarigMcp {
                         left_behind = changes::left_behind(&client, &home, earlier).await;
                     }
                     request.subdirectory = Some(snapshot::place_to_run(dir)?).filter(|place| !place.is_empty());
+                    qarig_client::room::note_checkout(&home.dir, dir);
                     request.local = Some(upload::code_for_command(&client, dir).await?);
                 }
                 let value = client
