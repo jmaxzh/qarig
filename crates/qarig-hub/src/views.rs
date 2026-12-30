@@ -41,7 +41,8 @@ const JOB_SELECT: &str = "SELECT j.id, j.task, j.title, j.agent, j.runtime,
         (SELECT clock_skew_ms FROM nodes n WHERE n.name = a.node), a.usage_reconciled,
         a.working_directory, j.target_node, a.git_commit, j.reviewed_verdict,
         j.continues_job, j.continues_new_session, j.setup_job,
-        (SELECT max(id) FROM jobs f WHERE f.setup_job = j.id)
+        (SELECT max(coalesce(f.repair_of, f.id)) FROM jobs f WHERE f.setup_job = j.id),
+        j.repair_of
     FROM jobs j LEFT JOIN attempts a ON a.job = j.id AND a.attempt = j.attempts";
 
 struct JobRow {
@@ -76,6 +77,7 @@ struct JobRow {
     continues: Option<ContinuesView>,
     setup: Option<u64>,
     setup_for: Option<u64>,
+    repair_for: Option<u64>,
 }
 
 fn job_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobRow> {
@@ -118,6 +120,7 @@ fn job_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobRow> {
         },
         setup: row.get::<_, Option<i64>>(30)?.map(u64_of),
         setup_for: row.get::<_, Option<i64>>(31)?.map(u64_of),
+        repair_for: row.get::<_, Option<i64>>(32)?.map(u64_of),
     })
 }
 
@@ -150,17 +153,38 @@ fn job_view(core: &Core, conn: &Connection, r: JobRow) -> Result<JobView, Fail> 
         _ => None,
     };
     let setup = match r.setup {
-        Some(setup) => crate::setup::view(conn, setup)?,
+        Some(setup) => {
+            let mut view = crate::setup::view(conn, setup)?;
+            // The job of such an agent has the setup it repairs, not repairs of its own.
+            if let Some(view) = view.as_mut().filter(|_| r.repair_for.is_none()) {
+                view.repairs = crate::repair::of(conn, r.id)?;
+                view.repairing = crate::repair::unfinished(conn, r.id)?.is_some();
+            }
+            view
+        }
         None => None,
     };
     let (now_doing, final_message, truncated) = match (r.attempt, &setup) {
         (Some(attempt), _) => latest_text(conn, r.id, attempt)?,
         // The agent never started: how the setup ended is all there is to read.
         (None, Some(setup)) if finished => {
-            let id = setup.job.get();
-            let attempts = store::job(conn, id)?.map_or(0, |job| job.attempts);
-            let (_, message, truncated) = latest_text(conn, id, attempts)?;
-            (None, message, truncated)
+            let text_of = |id: JobId| {
+                let attempts = store::job(conn, id.get())?.map_or(0, |job| job.attempts);
+                latest_text(conn, id.get(), attempts)
+            };
+            let (_, output, truncated) = text_of(setup.job)?;
+            // What the agent found that could not repair it says more than the output.
+            let found = match setup.repairs.last() {
+                Some(repair) => text_of(*repair)?.1,
+                None => None,
+            };
+            match (found, output) {
+                (Some(found), Some(output)) => {
+                    let (text, cut) = cut(&format!("{found}\n\n{output}"), MAX_FINAL_MESSAGE_BYTES);
+                    (None, Some(text), truncated || cut)
+                }
+                (found, output) => (None, found.or(output), truncated),
+            }
         }
         (None, _) => (None, None, false),
     };
@@ -209,6 +233,7 @@ fn job_view(core: &Core, conn: &Connection, r: JobRow) -> Result<JobView, Fail> 
         continues: r.continues,
         setup,
         setup_for: r.setup_for.map(JobId::new),
+        repair_for: r.repair_for.map(JobId::new),
         attempts: r.attempts,
         queued_at: ts(r.queued_at_ms),
         started_at: r.node_started_ms.map(ts),
@@ -238,7 +263,7 @@ fn job_view(core: &Core, conn: &Connection, r: JobRow) -> Result<JobView, Fail> 
 }
 
 /// The "now doing" line and the final message of an attempt.
-fn latest_text(
+pub(crate) fn latest_text(
     conn: &Connection,
     job: u64,
     attempt: u32,

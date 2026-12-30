@@ -229,6 +229,9 @@ pub fn job_detail(job: &JobView) -> String {
     if let Some(job) = &job.setup_for {
         let _ = writeln!(out, "  setup for: {job}");
     }
+    if let Some(job) = &job.repair_for {
+        let _ = writeln!(out, "  repairs:   the environment for {job}");
+    }
     if let Some(question) = &job.question {
         out.push_str(&question_text(question));
     }
@@ -296,13 +299,22 @@ fn setup_text(setup: &SetupView) -> String {
         (JobState::Queued, _) => "queued",
         _ => "running",
     };
-    match (setup.step, &setup.name) {
+    let mut text = match (setup.step, &setup.name) {
         (Some(step), Some(name)) => format!(
             "job {}: step {step} of {} ({name}), {how}",
             setup.job, setup.steps
         ),
         _ => format!("job {}: {} steps, {how}", setup.job, setup.steps),
+    };
+    if let Some(last) = setup.repairs.last() {
+        let what = if setup.repairing {
+            "repairing the environment"
+        } else {
+            "repaired by"
+        };
+        text.push_str(&format!("; {what}: job {last}"));
     }
+    text
 }
 
 /// A question an agent waits with, in text of its own.

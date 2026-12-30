@@ -131,6 +131,10 @@ setup: SetupView | null,
  */
 setupFor: JobId | null, 
 /**
+ * The job whose setup its agent repairs ([`SetupView::repairs`]). Continue that one.
+ */
+repairFor: JobId | null, 
+/**
  * How many attempts were made (0 while never assigned).
  */
 attempts: number, 

@@ -1435,8 +1435,11 @@ fn job_view() -> JobView {
             steps: 1,
             name: Some("install".into()),
             step_since: Some(ts("2026-12-22T14:57:00Z")),
+            repairs: vec![JobId::new(1039)],
+            repairing: false,
         }),
         setup_for: None,
+        repair_for: None,
         attempts: 1,
         queued_at: ts("2026-12-22T14:58:00Z"),
         started_at: Some(ts("2026-12-22T14:58:05Z")),
@@ -1786,6 +1789,7 @@ fn api_types_round_trip() {
             }],
             of: None,
             timeout_s: Some(600),
+            repair: Some(false),
         }),
     };
     assert_eq!(round_trip(&continued)["ref"], "fix/cookie");

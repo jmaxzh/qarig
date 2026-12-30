@@ -466,7 +466,9 @@ pub fn tool_list() -> Vec<Tool> {
              no model waiting for them and the screen free for others: use it when you know the steps \
              and the agent could do nothing meanwhile. Leave them to the agent when it has to look at \
              results to choose the next one, when it can prepare the test in the meantime, when \
-             there is little to install, or when the same step has failed twice. Returns the job id at once; wait for it with wait_jobs. Fails at once when no node \
+             there is little to install. When a step fails, an agent with full access repairs the \
+             environment and the steps go on; you need not do anything. Take `checks` from the description \
+             of the change as it is now, not from an earlier round. Returns the job id at once; wait for it with wait_jobs. Fails at once when no node \
              can ever satisfy the requirements. Pass client_request_id (a UUID) so that a retry \
              returns the same job.",
             input(schema_for_input::<DispatchJobParams>()),

@@ -247,6 +247,7 @@ pub fn finished_job(id: u64) -> JobView {
         series: None,
         setup: None,
         setup_for: None,
+        repair_for: None,
         attempts: 1,
         queued_at: ts("2026-12-22T10:00:00Z"),
         started_at: Some(ts("2026-12-22T10:00:01Z")),

@@ -151,6 +151,7 @@ function StateBanner({ job, now, quietAfterS, steps }: { job: JobView; now: numb
 
 /** How the steps before the agent went, or where they are and for how long. */
 function setupState(setup: SetupView, now: number): string {
+  if (setup.repairing) return setupText(setup);
   if (setup.state === 'finished') {
     if (setup.verdict === 'passed') return t.drawer.setupPassed(setup.steps);
     if (setup.step === null || setup.name === null) return t.drawer.setupEnded;
@@ -301,6 +302,27 @@ function DrawerHeader({ job, task, nodes, now, quietAfterS, receivedAt, onAction
                 <span className={styles.subtle}> · {setupState(job.setup, now)}</span>
               </span>
             ),
+          },
+        ]),
+    ...(job.setup === null || job.setup.repairs.length === 0
+      ? []
+      : [
+          {
+            key: t.drawer.repairs,
+            value: job.setup.repairs.map((repair, index) => (
+              <span key={repair}>
+                {index > 0 && ', '}
+                <a className={styles.link} href={jobHref(repair)}>#{repair}</a>
+              </span>
+            )),
+          },
+        ]),
+    ...(job.repairFor === null
+      ? []
+      : [
+          {
+            key: t.drawer.repairFor,
+            value: <a className={styles.link} href={jobHref(job.repairFor)}>#{job.repairFor}</a>,
           },
         ]),
     ...(job.setupFor === null

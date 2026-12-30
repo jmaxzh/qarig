@@ -62,7 +62,8 @@ agent's built-in sub-agents are simpler. If you need a hosted service or multi-u
   powershell -ExecutionPolicy Bypass -File '{files}/measure.ps1'` sends the script along and brings the result back, also when the command failed. `qarig run --in 120 ...` runs the
   next round where job 120 ran, with the same files. Each job's results stay apart, and `qarig status` says what is left on the machine.
 - **Install and build before the agent starts.** `--setup steps.json` runs steps such as `pnpm install` and a build in the job's directory
-  first. No model waits for them and the screen stays free; when one fails, the agent is not started and you get the end of its output.
+  first. No model waits for them and the screen stays free; when one fails, an agent with full access first
+  looks into it and repairs the environment, and the steps go on. Only when that does not help you get a job that did not start, with what was found.
 - **The newest suitable model by itself.** Without a model in the agent's definition, every job takes the newest GPT Sol its
   machine has when it starts (for Claude Code, Sonnet), not Codex's own default, which is its most expensive one. A dispatch can set
   `--effort high` or name a `--model`.

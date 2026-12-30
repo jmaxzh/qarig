@@ -115,11 +115,13 @@ export interface Activity {
 /** Where the steps before a job's agent are, for example "Setting up: build (step 2 of 3)". */
 export function setupText(setup: SetupView): string {
   const { step, name, steps } = setup;
+  if (setup.repairing && name !== null) return t.activity.repairing(name);
   return step === null || name === null ? t.activity.setupStarting : t.activity.setupStep(name, step, steps);
 }
 
-/** The title of a job; the hub names the setup of a job after it. */
-export function jobTitle(job: Pick<JobView, 'title' | 'setupFor'>): string {
+/** The title of a job; the hub names the setup of a job, and what repairs it, after it. */
+export function jobTitle(job: Pick<JobView, 'title' | 'setupFor' | 'repairFor'>): string {
+  if (job.repairFor !== null) return t.activity.repairTitle(job.title.replace(/ \(repair\)$/, ''));
   return job.setupFor === null ? job.title : t.activity.setupTitle(job.title.replace(/ \(setup\)$/, ''));
 }
 

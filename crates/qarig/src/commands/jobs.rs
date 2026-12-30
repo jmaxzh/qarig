@@ -255,6 +255,7 @@ fn setup_request(args: SetupArgs) -> Result<Option<SetupRequest>, Failure> {
         steps,
         args.setup_of,
         args.setup_timeout_s,
+        args.no_setup_repair.then_some(false),
     ))
 }
 
