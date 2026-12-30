@@ -364,7 +364,7 @@ pub struct DispatchArgs {
 pub struct SetupArgs {
     /// Steps to run in the job's directory before the agent starts: a JSON file with a list like
     /// `[{"name": "install", "command": ["pnpm", "install"], "dir": "web"}]` (`dir` can be left
-    /// out; `-`: stdin). When one fails the agent is not started.
+    /// out; `-`: stdin). The agent starts when all have passed.
     #[arg(long, value_name = "FILE", conflicts_with = "setup_of")]
     pub setup: Option<PathBuf>,
     /// The same steps as those of an earlier job.
@@ -373,6 +373,10 @@ pub struct SetupArgs {
     /// How long the steps may take together, in seconds (default: two hours).
     #[arg(long, value_name = "SECONDS")]
     pub setup_timeout_s: Option<u64>,
+    /// End the job at once when a step fails. By default an agent with full access is started to
+    /// repair what kept the step from passing, and the steps go on.
+    #[arg(long)]
+    pub no_setup_repair: bool,
 }
 
 /// `run`.

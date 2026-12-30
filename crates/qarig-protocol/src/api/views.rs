@@ -82,6 +82,9 @@ pub struct JobView {
     /// For a job that is the setup of another one: that job. A setup used again by a later job
     /// names the latest.
     pub setup_for: Option<JobId>,
+    /// The job whose setup its agent repairs ([`SetupView::repairs`]). Continue that one.
+    #[serde(default)]
+    pub repair_for: Option<JobId>,
     /// How many attempts were made (0 while never assigned).
     pub attempts: u32,
     /// When the job was dispatched (hub clock).
@@ -191,6 +194,13 @@ pub struct SetupView {
     pub name: Option<String>,
     /// When `step` began (hub clock).
     pub step_since: Option<Timestamp>,
+    /// The jobs of the agents that were started to repair the environment after a step had failed,
+    /// oldest first. Afterwards the steps go on in a new `job`.
+    #[serde(default)]
+    pub repairs: Vec<JobId>,
+    /// Whether the last of them has not ended.
+    #[serde(default)]
+    pub repairing: bool,
 }
 
 /// Where a job's usage comes from and whether it was reconciled, for its latest attempt.

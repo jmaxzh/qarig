@@ -19,7 +19,8 @@ description: How to work on the user's other machines with qarig - run commands 
 
 - A command answers it, or you have a script for it: `qarig run`. It uses no quota.
 - It needs eyes on a desktop or a phone, takes many steps or has to be proven item by item: `qarig dispatch`, one job for everything
-  one machine has to do, with one `--check` for each thing that has to hold.
+  one machine has to do, with one `--check` for each thing that has to hold. Take what has to hold from the description of the change
+  as it is now, not from an earlier round: a check that is out of date fails although the change is right.
 
 ```text
 qarig status --nodes                                          machines, and what they are busy with

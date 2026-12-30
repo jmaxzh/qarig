@@ -5,7 +5,9 @@ import type { SetupStep } from "./SetupStep";
 /**
  * Steps that run in a job's directory, without an agent, before its agent starts. They are a
  * job of their own (`JobView.setup`), which holds none of the job's devices. The agent starts
- * once all of them ended with exit code 0; otherwise the job ends without starting it.
+ * once all of them ended with exit code 0. When one fails, an agent is started to repair what kept
+ * it from passing, and the steps go on ([`SetupRequest::repair`]); otherwise the job ends without
+ * starting its agent.
  */
 export type SetupRequest = { 
 /**
@@ -20,4 +22,10 @@ of?: JobId | null,
  * How long all steps together may take, in seconds; `None`: two hours. It does not count
  * towards the job's own timeout.
  */
-timeoutS?: number | null, };
+timeoutS?: number | null, 
+/**
+ * Whether an agent repairs the environment when a step fails: a job of its own in the same
+ * directory, with the job's agent but none of its devices. `None`: yes for an agent with
+ * `full-access`; others could not repair much, and `true` is refused for them.
+ */
+repair?: boolean | null, };

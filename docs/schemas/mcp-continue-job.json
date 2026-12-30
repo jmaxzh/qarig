@@ -110,6 +110,14 @@
       ],
       "default": null
     },
+    "setup_repair": {
+      "description": "`false`: when a step fails, end the job at once. By default an agent with full access is\nstarted to repair what kept the step from passing, and the steps go on.",
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "default": null
+    },
     "setup_timeout_s": {
       "description": "How long the steps may take together, in seconds (default two hours).",
       "type": [

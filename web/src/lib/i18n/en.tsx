@@ -221,6 +221,8 @@ export const en = {
     setupStarting: 'Waiting for its setup',
     setupStep: (name: string, step: number, steps: number) => `Setting up: ${name} (step ${step} of ${steps})`,
     setupTitle: (title: string) => `${title} (setup)`,
+    repairing: (step: string) => `An agent repairs what kept “${step}” from passing`,
+    repairTitle: (title: string) => `${title} (repair)`,
     starting: (node: string | null) => (node === null ? 'Starting' : `Starting on ${node}`),
     stopping: (who: string | null) => `Stopping${who === null ? '' : ` · requested by ${who}`}`,
     stopped: (who: string | null, time: string | null) =>
@@ -371,6 +373,8 @@ export const en = {
     sameSession: 'its agent remembers it',
     setup: 'Setup',
     setupFor: 'Setup for',
+    repairs: 'Repairs',
+    repairFor: 'Repairs the environment for',
     setupPassed: (steps: number) => `${steps} ${plural(steps, 'step', 'steps')} passed`,
     setupFailed: (name: string, step: number, steps: number) => `ended at ${name} (step ${step} of ${steps})`,
     setupEnded: 'ended before the first step',

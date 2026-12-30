@@ -1018,7 +1018,17 @@ pub(crate) fn assign(core: &Core) -> Result<(), Fail> {
         let mut states = node_states(core, tx)?;
         let mut waiting = HashMap::new();
         let mut busy = store::busy_series(tx)?;
-        for job in store::queued_jobs(tx)? {
+        let mut queued = store::queued_jobs(tx)?;
+        // What a job waits for is what the agent that repairs its environment, or its next setup, waits
+        // for. Both are younger than the job, so it comes after them.
+        let mut younger = HashSet::new();
+        for job in &queued {
+            if crate::setup::unfinished(tx, job)?.is_some_and(|other| other > job.id) {
+                younger.insert(job.id);
+            }
+        }
+        queued.sort_by_key(|job| younger.contains(&job.id));
+        for job in queued {
             let Some(mut needs) = job_needs(tx, &job)? else {
                 continue;
             };

@@ -407,7 +407,7 @@ pub(crate) fn attention(
             .query_row(
                 "SELECT j.quiet_since_ms, coalesce(
                         (SELECT sa.node FROM jobs s JOIN attempts sa ON sa.job = s.id AND sa.attempt = s.attempts
-                          WHERE s.id = j.setup_job AND s.state NOT IN ('queued', 'finished')), a.node)
+                          WHERE (s.id = j.setup_job OR s.repair_of = j.id) AND s.state NOT IN ('queued', 'finished')), a.node)
                    FROM jobs j LEFT JOIN attempts a ON a.job = j.id AND a.attempt = j.attempts
                   WHERE j.id = ?1 AND j.state <> 'finished'",
                 [i64_of(job.get())],
