@@ -300,7 +300,7 @@ pub(crate) fn build_plan(
             .into_owned()
     };
     let session_id = match &job.fork {
-        Some(fork) => fork.session.session_id.to_string(),
+        Some(fork) => fork.session.to_string(),
         None => session_id(job).to_string(),
     };
     let mode = permission_mode(definition.permissions);

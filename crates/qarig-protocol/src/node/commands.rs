@@ -172,6 +172,10 @@ pub struct ContinueFrom {
     /// there includes in its totals.
     #[serde(default)]
     pub usage: Option<TokenCounts>,
+    /// Its directory was removed for its age: make it again where it was, with `ref` or the job's
+    /// `code` (protocol 1.16). Only nodes that say they can (`NodeInfo.makesAgain`) get it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub again: bool,
 }
 
 /// A message for the agent of a running attempt, or the answer to its question (protocol 1.4).

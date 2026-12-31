@@ -50,6 +50,7 @@ pub(super) fn after(mut command: StartJob, job: u64, epoch: u64) -> StartJob {
         new_session: true,
         git_ref: None,
         usage: None,
+        again: false,
     });
     command
 }
@@ -157,9 +158,8 @@ async fn cleaning_up_removes_only_what_no_job_used() {
     h.send(&write(&h, 7, 3, "{out}/r.ini")).await;
     h.settle().await;
     let begun = write(&h, 8, 4, "{out}/r.ini");
-    let (places, using) = series::open(&h.ctx, &begun)
-        .await
-        .unwrap_or_else(|e| panic!("{e:?}"));
+    let opened = series::open(&h.ctx, &begun).await;
+    let series::Opened { places, using, .. } = opened.unwrap_or_else(|e| panic!("{e:?}"));
     drop(using);
     std::fs::write(places.files.join("half"), "x").unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(trees(&h), ["j-7-3", "j-8-4"]);
@@ -191,6 +191,23 @@ async fn a_job_does_not_go_on_from_a_series_that_was_removed() {
     let detail = rejected[0]["detail"].as_str().unwrap_or_default();
     assert!(detail.contains("was removed: start a new job"), "{detail}");
     assert_eq!(rejected[0]["reason"], "workspace_unavailable");
+    assert_eq!(trees(&h), ["j-8-4"]);
+    // Unless all of it runs again: then the series has its directory back, and later jobs find it.
+    let mut again = after(write(&h, 11, 7, "{out}/r.ini"), 7, 3);
+    again
+        .continues
+        .iter_mut()
+        .for_each(|from| from.again = true);
+    h.send(&again).await;
+    h.settle().await;
+    h.send(&after(write(&h, 12, 8, "{out:11}/r.ini"), 11, 7))
+        .await;
+    h.settle().await;
+    let back = h.ctx.worktrees.root.join("j-7-3");
+    let made = back.join("out").join("11").join("r.ini");
+    assert_eq!(round(&made), "[a]\n\tround = 8\n");
+    sql("UPDATE launches SET ended_at_ms = 1 WHERE lease_epoch IN (7, 8)");
+    cleanup::pass(&h.ctx, &h.executor, Some(now_ms())).await;
     assert_eq!(trees(&h), ["j-8-4"]);
 
     sql("UPDATE series SET removing_at_ms = 5 WHERE id = 4");

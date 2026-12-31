@@ -153,6 +153,7 @@ pub(crate) struct LaunchRow {
     pub marker: String,
     pub pid: Option<u32>,
     pub process_start_time: Option<u64>,
+    pub runtime: String,
     pub session_id: Option<String>,
     pub stop_requested: bool,
     pub resources: Vec<String>,
@@ -1105,7 +1106,7 @@ fn unsent_before(
 
 const LAUNCH_SELECT: &str = "SELECT lease_epoch, job, attempt, state, boot_id, marker, pid,
                                     process_start_time, session_id, stop_requested,
-                                    resources_json, finished_json, job_key
+                                    resources_json, finished_json, job_key, runtime
                                FROM launches";
 
 fn launch_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LaunchRow> {
@@ -1124,6 +1125,7 @@ fn launch_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LaunchRow> {
             .get::<_, Option<i64>>(6)?
             .and_then(|p| u32::try_from(p).ok()),
         process_start_time: row.get::<_, Option<i64>>(7)?.map(to_u64),
+        runtime: row.get(13)?,
         session_id: row.get(8)?,
         stop_requested: row.get(9)?,
         resources: serde_json::from_str(&resources).unwrap_or_default(),

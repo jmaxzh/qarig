@@ -351,6 +351,7 @@ pub(crate) struct Created {
 }
 
 /// Creates the worktree of an attempt: fetches `version` and checks it out detached in `<root>/<repo>-<job>-<lease epoch>`.
+/// `name` is another name for it: that of a directory that was removed and is made again.
 /// `note_dir` learns the directory before anything exists there.
 ///
 /// On an error, and when the future is dropped, what exists by then stays, with its record:
@@ -360,13 +361,15 @@ pub(crate) async fn create(
     command: &StartJob,
     repo: &RepoName,
     version: Version<'_>,
+    name: Option<String>,
     note_dir: impl Fn(&Path),
 ) -> Result<Created, Rejection> {
     let trees = &ctx.worktrees;
     let checkout = repos::registered(&ctx.config, repo)?;
     let lasting = |detail: String| Rejection::new(RejectReason::WorkspaceUnavailable, detail);
     let root = ready_root(ctx)?;
-    let dir_name = format!("{repo}-{}-{}", command.job.get(), command.lease_epoch.get());
+    let dir_name = name
+        .unwrap_or_else(|| format!("{repo}-{}-{}", command.job.get(), command.lease_epoch.get()));
     let resolved = root.join(&dir_name);
     let path = policy::working_dir_for_programs(&resolved).ok_or_else(|| {
         lasting(format!(
@@ -386,6 +389,15 @@ pub(crate) async fn create(
         )));
     }
     if path.symlink_metadata().is_ok() {
+        let recorded = paths::resolve(&path)
+            .ok()
+            .and_then(|dir| containing(&ctx.store, &dir).ok().flatten());
+        if recorded.is_some() {
+            return Err(temporary(format!(
+                "`{}` was made again for another job meanwhile",
+                path.display()
+            )));
+        }
         return Err(lasting(format!(
             "`{}` exists, and this node did not create it",
             path.display()

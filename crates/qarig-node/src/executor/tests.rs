@@ -1324,8 +1324,16 @@ async fn a_full_disk_keeps_only_new_directories_away() {
         new_session: false,
         git_ref: None,
         usage: None,
+        again: false,
     });
     assert_eq!(h.executor.admission(&job).map(|why| why.reason), None);
+    // One that is gone has to be made like a new one.
+    let mut again = job.clone();
+    again
+        .continues
+        .iter_mut()
+        .for_each(|from| from.again = true);
+    assert_eq!(h.executor.admission(&again).map(|why| why.reason), full);
 }
 
 /// Commands of the hub are handled in the connection's loop: none of them waits for a disk

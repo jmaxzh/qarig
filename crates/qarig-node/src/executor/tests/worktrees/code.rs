@@ -104,6 +104,7 @@ impl Fixture {
             &command,
             &RepoName::new("app"),
             Version::Local(code),
+            None,
             |_| {},
         )
         .await
@@ -683,9 +684,16 @@ async fn a_directory_is_in_use_as_a_whole() {
     let code = f.sent(&mine, "one");
     let command = f.job(7, None);
     let repo = RepoName::new("app");
-    let made = worktree::create(&f.h.ctx, &command, &repo, Version::Local(&code), |_| {})
-        .await
-        .unwrap_or_else(|e| panic!("{e:?}"));
+    let made = worktree::create(
+        &f.h.ctx,
+        &command,
+        &repo,
+        Version::Local(&code),
+        None,
+        |_| {},
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{e:?}"));
     // The first job ran in `sub`, another one works in `other`.
     f.ended(7, &made.path.join("sub"));
     let other = made.path.join("other");
@@ -706,6 +714,7 @@ async fn a_directory_is_in_use_as_a_whole() {
             new_session: true,
             git_ref: None,
             usage: None,
+            again: false,
         }),
         ..f.job(9, None)
     };

@@ -275,6 +275,26 @@ pub struct DispatchResponse {
     /// there. Going on from that one uses it again.
     #[serde(default)]
     pub earlier: Option<EarlierDirectory>,
+    /// For a job that goes on from one whose directory was removed for its age: what it is made again with.
+    #[serde(default)]
+    pub made_again: Option<MadeAgain>,
+}
+
+/// The directory of an earlier job, made again for one that goes on from it
+/// (`DispatchResponse.madeAgain`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MadeAgain {
+    /// The job whose directory it was.
+    pub job: JobId,
+    /// The branch, tag or commit that is checked out; `None` for code that comes from the hub or the
+    /// dispatching machine.
+    #[serde(rename = "ref")]
+    pub git_ref: Option<String>,
+    /// How many setup steps run, all of them from the start.
+    pub steps: u32,
+    /// The files that came along with earlier jobs and are not kept any more.
+    pub missing_files: Vec<String>,
 }
 
 /// A directory with the repository of a new job that an earlier job of its task left

@@ -44,8 +44,22 @@ fn runtime_rejection(error: &RuntimeError) -> Rejection {
 }
 
 /// What an agent that goes on with earlier work is told of where it is.
-fn place_of_work(dir: &std::path::Path, commit: Option<&str>) -> String {
+/// `again`: the directory was removed in between and made again. `lost`: what earlier jobs put beside
+/// it was.
+fn place_of_work(dir: &std::path::Path, commit: Option<&str>, again: bool, lost: bool) -> String {
     let mut text = format!("\n\n---\nYou work in `{}` again.", dir.display());
+    if again {
+        text.push_str(
+            " Nobody had worked there for days, so it was removed, and now it was made again: whatever git \
+             does not track is gone (installed packages, build output, notes, screenshots), except for what \
+             steps named here have just made. Make again what you need.",
+        );
+    } else if lost {
+        text.push_str(
+            " Nobody had worked there for days, so the files that earlier jobs had put beside the code were \
+             removed. Make again what you need of them.",
+        );
+    }
     if let Some(commit) = commit {
         text.push_str(&format!(
             " Commit {commit} is checked out there now; what you saw of the files before may be out of date."
@@ -98,7 +112,8 @@ impl Executor {
         let command = job.agent.definition.runtime == RuntimeId::Command;
         // One that makes nothing new may be what clears the disk.
         let small = command && job.workspace.repo().is_none();
-        let in_place = small || job.continues.is_some() || job.setup.is_some();
+        let goes_on = job.continues.as_ref().is_some_and(|from| !from.again);
+        let in_place = small || goes_on || job.setup.is_some();
         // Commands and agents do not take each other's places.
         let active = self
             .attempts()
@@ -200,7 +215,11 @@ impl Executor {
         }
         let (working_dir, commit) = self.workspace(command).await?;
         let place = self.place(command, &working_dir).await;
-        let (places, using) = series::open(&self.ctx, command).await?;
+        let series::Opened {
+            places,
+            using,
+            lost,
+        } = series::open(&self.ctx, command).await?;
         let files = if command.setup.is_none() {
             files::bring(&self.ctx, command, &places).await?
         } else {
@@ -257,9 +276,9 @@ impl Executor {
         let endpoint = telemetry.as_ref().map(Registration::endpoint);
         let mut spec = JobSpec::from_start_job(command, working_dir, endpoint, marker);
         spec.fork = fork;
-        if command.continues.is_some() && !is_command {
-            spec.prompt
-                .push_str(&place_of_work(&spec.working_dir, commit.as_deref()));
+        if let Some(from) = command.continues.as_ref().filter(|_| !is_command) {
+            let said = place_of_work(&spec.working_dir, commit.as_deref(), from.again, lost);
+            spec.prompt.push_str(&said);
         }
         if !is_command {
             spec.prompt
@@ -401,23 +420,32 @@ impl Executor {
                 attempt.working_dir = Some(dir.to_path_buf());
             }
         };
+        let mut name = None;
         if matches!(command.workspace, WorkspaceSpec::GitWorktree { .. }) {
             if let Some(setup) = &command.setup {
                 // As the setup left it: it has checked out what the job tests.
                 return self.earlier_worktree(command, setup, false, note_dir).await;
             }
             if let Some(from) = &command.continues {
-                return self.earlier_worktree(command, from, true, note_dir).await;
+                if !from.again || self.earlier_is_there(command, from)? {
+                    return self.earlier_worktree(command, from, true, note_dir).await;
+                }
+                name = self.earlier_name(from)?;
             }
         }
         if let WorkspaceSpec::GitWorktree { repo, git_ref } = &command.workspace {
+            let git_ref = match &command.continues {
+                Some(from) => &from.git_ref,
+                None => git_ref,
+            };
             // Not minutes of fetching for a job whose device is in use.
             let held = self.held_resources(Some(command.lease_epoch));
             policy::check_resources(config, self.screen_locked(), &command.resources, &held)
                 .await?;
             let code = self.code(command).await?;
             let version = Version::new(git_ref.as_deref(), code.as_ref());
-            let created = worktree::create(&self.ctx, command, repo, version, note_dir).await?;
+            let created =
+                worktree::create(&self.ctx, command, repo, version, name, note_dir).await?;
             let dir = subdirectory(&created.path, command.subdirectory.as_deref())?;
             return Ok((dir, Some(created.commit)));
         }
@@ -476,24 +504,20 @@ impl Executor {
         if from.new_session {
             return Ok(None);
         }
-        let dir = JobDir::for_attempt(&self.ctx.data_dir, from.job, from.attempt, from.lease_epoch);
-        let session: Option<SessionRef> = std::fs::read(dir.session_file())
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-        let (Some(mut session), Some(id)) = (session, row.session_id) else {
+        // Not from the job directory, which goes after its time.
+        let Some(id) = row.session_id else {
             return Err(lasting(format!(
                 "the agent session of job {} is not recorded here any more: continue with a new session",
                 from.job
             )));
         };
-        if session.runtime != command.agent.definition.runtime {
+        if row.runtime != command.agent.definition.runtime.to_string() {
             return Err(lasting(
                 "the session is another runtime's: continue with a new session".to_owned(),
             ));
         }
-        session.session_id = SessionId::new(id);
         Ok(Some(Fork {
-            session,
+            session: SessionId::new(id),
             usage: from.usage,
         }))
     }
@@ -585,6 +609,59 @@ impl Executor {
         Ok(None)
     }
 
+    /// Where the earlier job worked, as recorded.
+    fn earlier_dir(&self, from: &ContinueFrom) -> Result<Option<PathBuf>, crate::db::DbError> {
+        let dir = self.ctx.store.with_conn(|conn| {
+            conn.query_row(
+                "SELECT working_dir FROM launches WHERE lease_epoch = ?1",
+                [epoch_i64(from.lease_epoch)],
+                |row| row.get::<_, Option<String>>(0),
+            )
+        })?;
+        Ok(dir.map(PathBuf::from))
+    }
+
+    /// Whether the worktree of an earlier job is there, although the hub takes it for gone: then
+    /// the job goes on in it. While it is being made or removed the job waits.
+    fn earlier_is_there(&self, command: &StartJob, from: &ContinueFrom) -> Result<bool, Rejection> {
+        let later = |detail: String| Rejection::new(RejectReason::Capacity, detail);
+        let unreadable =
+            |e: crate::db::DbError| later(format!("the recorded worktrees cannot be read: {e}"));
+        let Some(dir) = self.earlier_dir(from).map_err(unreadable)? else {
+            return Ok(false);
+        };
+        let resolved = qarig_platform::paths::resolve(&dir)
+            .map_err(|e| later(format!("`{}`: {e}", dir.display())))?;
+        match worktree::containing(&self.ctx.store, &resolved).map_err(unreadable)? {
+            // What an earlier run of the node made for this attempt is made anew.
+            Some(found) if found.epoch != command.lease_epoch => match found.state {
+                worktree::State::Ready if found.used => Ok(true),
+                _ => Err(later(format!(
+                    "`{}` is being made or removed",
+                    found.path.display()
+                ))),
+            },
+            _ => Ok(false),
+        }
+    }
+
+    /// The name of the directory an earlier job had in the worktree root; `None` when it was not
+    /// there. Under the same path the agent finds what it remembers, and Claude Code its session.
+    fn earlier_name(&self, from: &ContinueFrom) -> Result<Option<String>, Rejection> {
+        let dir = self.earlier_dir(from).map_err(|e| {
+            let detail = format!("the recorded worktrees cannot be read: {e}");
+            Rejection::new(RejectReason::Capacity, detail)
+        })?;
+        let root = worktree::ready_root(&self.ctx)?;
+        let in_root = |dir: &&std::path::Path| {
+            let parent = dir.parent().map(qarig_platform::paths::resolve);
+            matches!(parent, Some(Ok(parent)) if parent == root)
+        };
+        let found = dir.as_deref().and_then(|dir| dir.ancestors().find(in_root));
+        let name = found.and_then(|dir| dir.file_name()?.to_str());
+        Ok(name.map(str::to_owned))
+    }
+
     /// The worktree of the earlier job, with the commit asked for checked out if `switch`,
     /// otherwise as it is.
     async fn earlier_worktree(
@@ -600,22 +677,14 @@ impl Executor {
             |e: crate::db::DbError| later(format!("the recorded worktrees cannot be read: {e}"));
         let removed = || {
             lasting(format!(
-                "the worktree of job {} was removed: dispatch a new job",
+                "the worktree of job {0} was removed: continue job {0} again, and it is made again, or \
+                 dispatch a new job",
                 from.job
             ))
         };
-        let dir: PathBuf = self
-            .ctx
-            .store
-            .with_conn(|conn| {
-                conn.query_row(
-                    "SELECT working_dir FROM launches WHERE lease_epoch = ?1",
-                    [epoch_i64(from.lease_epoch)],
-                    |row| row.get::<_, Option<String>>(0),
-                )
-            })
+        let dir = self
+            .earlier_dir(from)
             .map_err(unreadable)?
-            .map(PathBuf::from)
             .ok_or_else(removed)?;
         let resolved = qarig_platform::paths::resolve(&dir)
             .map_err(|e| later(format!("`{}`: {e}", dir.display())))?;

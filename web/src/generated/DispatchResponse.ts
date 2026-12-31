@@ -2,6 +2,7 @@
 import type { EarlierDirectory } from "./EarlierDirectory";
 import type { JobId } from "./JobId";
 import type { JobState } from "./JobState";
+import type { MadeAgain } from "./MadeAgain";
 import type { TaskId } from "./TaskId";
 
 /**
@@ -32,4 +33,8 @@ chosen: string | null,
  * For a job that gets a new directory: the latest job of its task with the same repository whose directory is still
  * there. Going on from that one uses it again.
  */
-earlier: EarlierDirectory | null, };
+earlier: EarlierDirectory | null, 
+/**
+ * For a job that goes on from one whose directory was removed for its age: what it is made again with.
+ */
+madeAgain: MadeAgain | null, };

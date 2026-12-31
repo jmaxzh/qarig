@@ -63,15 +63,15 @@ pub(crate) struct Making {
 }
 
 /// Every series that was started on a node, makes a directory there and is not over. One that only goes on in a
-/// directory from before claims nothing.
+/// directory from before claims nothing; one that makes it again does from its own first job on.
 pub(crate) fn making(conn: &Connection) -> Result<Vec<Making>, Fail> {
     let mut stmt = conn.prepare_cached(
         "SELECT coalesce(j.series, j.id), j.id, j.workspace_json, j.requires_json,
                 (SELECT a.node FROM attempts a JOIN jobs m ON m.id = a.job
-                  WHERE m.series = coalesce(j.series, j.id)
+                  WHERE m.series = coalesce(j.series, j.id) AND m.id >= coalesce(j.again_from, 0)
                     AND (a.node_started_at_ms IS NOT NULL OR a.phase IN ('assigned', 'launching', 'running', 'stopping'))
                   ORDER BY a.lease_epoch DESC LIMIT 1)
-           FROM jobs j WHERE j.state <> 'finished' AND j.continues_job IS NULL ORDER BY j.id",
+           FROM jobs j WHERE j.state <> 'finished' AND (j.continues_job IS NULL OR j.again_from IS NOT NULL) ORDER BY j.id",
     )?;
     let mut rows = stmt.query([])?;
     let mut found: Vec<Making> = Vec::new();

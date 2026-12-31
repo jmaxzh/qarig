@@ -75,6 +75,7 @@ pub(crate) fn node_info(ctx: &Context, protocol: Option<ProtocolVersion>) -> Nod
         series: true,
         code_changes: true,
         runs_when_full: true,
+        makes_again: true,
     }
 }
 

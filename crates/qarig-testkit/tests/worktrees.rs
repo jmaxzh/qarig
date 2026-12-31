@@ -668,6 +668,124 @@ async fn a_job_goes_on_where_another_stopped() -> TestResult {
     fixture.cluster.shutdown().await
 }
 
+/// The directory of a job goes a week after it, and with it the node's record of the session. Whoever goes on
+/// later gets the same directory at the same commit, with every step run again; the agent remembers what was said
+/// and is told what is gone.
+#[tokio::test]
+async fn a_job_goes_on_after_its_directory_was_removed() -> TestResult {
+    let f = Fixture::start(|_, _| Ok(())).await?;
+    let node_toml = f.cluster.node_data_dir().join("node.toml");
+    let mut config: qarig_protocol::config::NodeConfig =
+        toml::from_str(&std::fs::read_to_string(&node_toml)?)?;
+    config.policy.allow_commands = true;
+    config.policy.allow_commands_on_hub = true;
+    std::fs::write(&node_toml, toml::to_string(&config)?)?;
+    let mut node = f.spawn_node()?;
+    f.cluster.node_online().await?;
+    let failed = json!([[
+        { "tool": "report_checks", "args": { "results": [{ "id": "A1", "status": "failed", "baseline": "passed", "observation": "signed out" }] } },
+        { "final": "A1 fails" }
+    ]]);
+    write_fake_codex_script(&f.cluster.codex_home(), failed)?;
+    let steps = json!([
+        { "name": "install", "command": ["git", "--version"] },
+        { "name": "build", "command": ["git", "rev-parse", "HEAD"] },
+    ]);
+    let job = f
+        .dispatch(json!({ "checks": [{ "id": "A1", "title": "Signed in" }], "setup": { "steps": steps } }))
+        .await?;
+    let first = f.finished(job).await?;
+    assert_eq!(first["verdict"], "failed", "{first}");
+    let dir = PathBuf::from(first["workingDirectory"].as_str().unwrap_or_default());
+    let session_file = |node_dir: PathBuf| {
+        std::fs::read_dir(node_dir.join("jobs"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| entry.path().join("session.json").is_file())
+    };
+    assert!(session_file(f.cluster.node_data_dir()));
+    // While it is there, going on says nothing of it.
+    write_fake_codex_script(
+        &f.cluster.codex_home(),
+        json!([[{ "final": "nothing new" }]]),
+    )?;
+    let (status, body) = f.go_on(&first, json!({})).await?;
+    assert_eq!((status, &body["madeAgain"]), (201, &Value::Null), "{body}");
+    let second = f.finished(body["job"].as_u64().unwrap_or_default()).await?;
+    assert_eq!(second["setup"], Value::Null, "{second}");
+
+    node.stop(Duration::from_secs(30))?;
+    // The records of a job whose files the hub never took stay for two weeks.
+    f.age(15)?;
+    let mut node = f.spawn_node()?;
+    f.cluster.node_online().await?;
+    let api = f.cluster.api()?;
+    let gone = eventually(PATIENCE, || async {
+        let nodes = api.get("/api/v1/nodes").await.ok()?;
+        let known = nodes.to_string().contains("\"usedBytes\":0");
+        (known && !dir.exists() && !session_file(f.cluster.node_data_dir())).then_some(())
+    });
+    if let Err(e) = gone.await {
+        let nodes = api.get("/api/v1/nodes").await?;
+        let kept = session_file(f.cluster.node_data_dir());
+        return Err(format!("{e}; there: {}, session: {kept}, {nodes}", dir.exists()).into());
+    }
+    let forks = |log: &[Value]| {
+        let forked = log.iter().filter(|e| e["recv"]["method"] == "thread/fork");
+        forked.count()
+    };
+    let before = forks(&f.cluster.fake_codex_log());
+    write_fake_codex_script(&f.cluster.codex_home(), second_round())?;
+    // From the first, although the second worked there after it: nothing of that is left.
+    let (status, body) = f.go_on(&first, json!({ "onlyUnfinished": true })).await?;
+    assert_eq!(status, 201, "{body}");
+    assert_eq!(
+        body["madeAgain"],
+        json!({ "job": first["id"], "ref": f.main, "steps": 2, "missingFiles": [] })
+    );
+    let view = f.finished(body["job"].as_u64().unwrap_or_default()).await?;
+    assert_eq!(view["verdict"], "passed", "{view}");
+    assert_eq!(view["workingDirectory"], first["workingDirectory"]);
+    assert_eq!(view["commit"], json!(f.main));
+    assert_eq!(f.git(&dir, &["rev-parse", "HEAD"])?, f.main);
+    let setup = f
+        .finished(view["setup"]["job"].as_u64().unwrap_or_default())
+        .await?;
+    let ran = setup["untrusted"]["finalMessage"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(ran.contains(&f.main), "{setup}");
+    let id = i64::try_from(setup["id"].as_u64().unwrap_or_default())?;
+    let plan: String =
+        f.cluster
+            .hub_db()?
+            .query_row("SELECT prompt FROM jobs WHERE id = ?1", [id], |r| r.get(0))?;
+    let plan: Value = serde_json::from_str(&plan)?;
+    assert_eq!(plan["done"].as_u64().unwrap_or_default(), 0, "{plan}");
+    let log = f.cluster.fake_codex_log();
+    assert_eq!(forks(&log), before + 1, "it remembers");
+    let prompt = log
+        .iter()
+        .rfind(|e| e["recv"]["method"] == "turn/start")
+        .and_then(|e| e["recv"]["params"]["input"][0]["text"].as_str())
+        .unwrap_or_default();
+    assert!(prompt.contains("now it was made again"), "{prompt}");
+
+    // Now it is there.
+    write_fake_codex_script(
+        &f.cluster.codex_home(),
+        json!([[{ "final": "nothing new" }]]),
+    )?;
+    let (status, body) = f.go_on(&view, json!({ "newSession": true })).await?;
+    assert_eq!((status, &body["madeAgain"]), (201, &Value::Null), "{body}");
+    let last = f.finished(body["job"].as_u64().unwrap_or_default()).await?;
+    assert_eq!(last["outcome"], "completed", "{last}");
+    assert_eq!(last["workingDirectory"], first["workingDirectory"]);
+    node.stop(Duration::from_secs(30))?;
+    f.cluster.shutdown().await
+}
+
 /// Changes nobody committed are somebody's work: no other version is checked out over them. A
 /// new session is told how the earlier job ended, and works where it did.
 #[tokio::test]

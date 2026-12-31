@@ -297,6 +297,7 @@ async fn dispatch_identifies_the_codex_turn() {
         deduplicated: false,
         chosen: None,
         earlier: None,
+        made_again: None,
     });
     let served = response.clone();
     let api = FakeApi::start(move |r| match r.path.as_str() {

@@ -9,7 +9,8 @@ use std::time::Duration;
 use qarig_protocol::config::RepoDef;
 use qarig_protocol::ids::RepoName;
 use qarig_testkit::{
-    NodeProcess, TestCluster, TestResult, hub_config, node_config, workspace_binary,
+    NodeProcess, TEST_AGENT, TestCluster, TestResult, eventually, hub_config, node_config,
+    workspace_binary, write_fake_codex_script,
 };
 use rmcp::ServiceExt;
 use rmcp::model::{CallToolRequestParams, ContentBlock};
@@ -283,6 +284,97 @@ async fn rounds_on_another_machine_are_like_rounds_here() -> TestResult {
         "{err}"
     );
     assert_eq!(f.git(&f.base.join("app.git"), &["for-each-ref"])?, remote);
+    node.stop(Duration::from_secs(30))?;
+    f.cluster.shutdown().await
+}
+
+/// Code that was never pushed is still on the hub when the directory with it was removed: an agent goes on
+/// with it. What an agent changed in it is not in a directory made again, so that is not done without a word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_goes_on_with_code_nobody_pushed_after_its_directory_was_removed() -> TestResult {
+    let (f, mut node) = Fixture::start().await?;
+    let codex = f.cluster.codex_home();
+    f.write("a.txt", "not pushed\n")?;
+    let mut jobs = Vec::new();
+    let dispatch = [
+        "dispatch", "--agent", TEST_AGENT, "--repo", "app", "--local",
+    ];
+    for script in [
+        json!([[{ "final": "looked" }]]),
+        json!([[{ "write": "web/b.ini", "text": "changed" }, { "final": "changed it" }]]),
+    ] {
+        write_fake_codex_script(&codex, script)?;
+        let sent = f.json("", &[&dispatch[..], &["--prompt", "Look."]].concat())?;
+        let id = sent["job"].as_u64().ok_or("no job")?;
+        let view = f.cluster.api()?.finished(id).await?;
+        assert_eq!(view["outcome"], "completed", "{view}");
+        let dir = PathBuf::from(view["workingDirectory"].as_str().unwrap_or_default());
+        jobs.push((id.to_string(), dir));
+    }
+    node.stop(Duration::from_secs(30))?;
+    const WEEK: i64 = 8 * 24 * 3600 * 1000;
+    let db = rusqlite::Connection::open(f.cluster.node_data_dir().join("node.db"))?;
+    db.execute("UPDATE launches SET ended_at_ms = ended_at_ms - ?1", [WEEK])?;
+    drop(db);
+    let hub = rusqlite::Connection::open(f.cluster.data_dir().join("qarig.db"))?;
+    hub.busy_timeout(Duration::from_secs(30))?;
+    hub.execute(
+        "UPDATE jobs SET finished_at_ms = finished_at_ms - ?1",
+        [WEEK],
+    )?;
+    drop(hub);
+    let [config, no_system] = f.env();
+    let env = [
+        config,
+        no_system,
+        ("TEST_NODE_CLEANUP_MS", Path::new("300")),
+    ];
+    let program = workspace_binary(&qarig(), "test-node")?;
+    let mut node = f.cluster.spawn_node_with(&program, &env)?;
+    f.cluster.node_online().await?;
+    let api = f.cluster.api()?;
+    eventually(Duration::from_secs(60), || async {
+        let nodes = api.get("/api/v1/nodes").await.ok()?;
+        let gone = jobs.iter().all(|(_, dir)| !dir.exists());
+        (gone && nodes.to_string().contains("\"usedBytes\":0")).then_some(())
+    })
+    .await?;
+
+    let (looked, dir) = &jobs[0];
+    write_fake_codex_script(&codex, json!([[{ "final": "looked again" }]]))?;
+    let output = f.cli("", &["continue", looked, "--prompt", "And now?"])?;
+    let said = text(&output.stdout) + &text(&output.stderr);
+    assert!(output.status.success(), "{said}");
+    assert!(
+        said.contains("made again with the code sent along"),
+        "{said}"
+    );
+    let view = api.finished(3).await?;
+    assert_eq!(view["outcome"], "completed", "{view}");
+    assert_eq!(
+        view["workingDirectory"].as_str().map(Path::new),
+        Some(dir.as_path())
+    );
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt"))?, "not pushed\n");
+    assert_eq!(view["local"]["changedFiles"][0], "a.txt", "{view}");
+
+    let (changed, dir) = &jobs[1];
+    let output = f.cli("", &["continue", changed, "--prompt", "And now?"])?;
+    let said = text(&output.stderr);
+    assert!(!output.status.success(), "{said}");
+    assert!(
+        said.contains(&format!("`qarig changes {changed}`")),
+        "{said}"
+    );
+    // With the code as it is here now it is clear what is meant.
+    let output = f.cli(
+        "",
+        &["continue", changed, "--local", "--prompt", "And now?"],
+    )?;
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let view = api.finished(4).await?;
+    assert_eq!(view["outcome"], "completed", "{view}");
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt"))?, "not pushed\n");
     node.stop(Duration::from_secs(30))?;
     f.cluster.shutdown().await
 }

@@ -58,6 +58,8 @@ pub(crate) struct JobCore {
     pub repair_of: Option<u64>,
     /// Whether its resources stay with its series ([`crate::holds`]).
     pub hold: bool,
+    /// The first job that works in a directory made again, if this one goes on in such a directory.
+    pub again_from: Option<u64>,
 }
 
 /// The ended attempt a job goes on from.
@@ -74,7 +76,7 @@ impl JobCore {
     const COLUMNS: &'static str = "id, task, agent, agent_def, inline_definition, runtime, prompt, \
         workspace_json, requires_json, timeout_s, state, attempts, target_node, job_key, \
         continues_job, continues_attempt, continues_new_session, continues_ref, setup_job, \
-        coalesce(series, id), save_json, setup_repair, repair_of, hold";
+        coalesce(series, id), save_json, setup_repair, repair_of, hold, again_from";
 
     fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         let state: String = row.get(10)?;
@@ -116,6 +118,7 @@ impl JobCore {
             setup_repair: row.get::<_, Option<bool>>(21)?.unwrap_or(false),
             repair_of: row.get::<_, Option<i64>>(22)?.map(u64_of),
             hold: row.get(23)?,
+            again_from: row.get::<_, Option<i64>>(24)?.map(u64_of),
         })
     }
 
@@ -663,7 +666,7 @@ pub(crate) fn start_job_frame(
         continues: job
             .continues
             .as_ref()
-            .map(|from| continue_from(conn, from))
+            .map(|from| continue_from(conn, from, job.again_from.is_some()))
             .transpose()?,
         code: crate::files::code(conn, job.id)?,
         subdirectory: crate::files::subdirectory(conn, job.id)?,
@@ -693,11 +696,12 @@ fn setup_from(conn: &Connection, setup: u64) -> Result<ContinueFrom, Fail> {
             new_session: true,
             git_ref: None,
         },
+        false,
     )
 }
 
 /// What the node needs to know of the attempt a job goes on from.
-fn continue_from(conn: &Connection, from: &Continues) -> Result<ContinueFrom, Fail> {
+fn continue_from(conn: &Connection, from: &Continues, again: bool) -> Result<ContinueFrom, Fail> {
     let gone = || Fail::Other(format!("job {} is not recorded any more", from.job));
     let earlier = attempt(conn, from.job, from.attempt)?.ok_or_else(gone)?;
     let key = job(conn, from.job)?.ok_or_else(gone)?.key;
@@ -713,6 +717,7 @@ fn continue_from(conn: &Connection, from: &Continues) -> Result<ContinueFrom, Fa
         } else {
             session_usage(conn, from)?
         },
+        again,
     })
 }
 
