@@ -19,7 +19,7 @@ use qarig_protocol::api::{
     CheckView, DispatchResponse, ListJobsQuery, SavedView, StepsQuery, WaitRequest,
     WaitRequestError,
 };
-use qarig_protocol::domain::{JobFile, LocalCode, Outcome, WorkspaceSpec};
+use qarig_protocol::domain::{Outcome, WorkspaceSpec};
 use qarig_protocol::ids::JobId;
 use qarig_protocol::steps::truncate_text;
 use rmcp::handler::server::common::{schema_for_empty_input, schema_for_input};
@@ -43,8 +43,7 @@ use crate::reports;
 use crate::restart::Patience;
 use crate::room;
 use crate::saved;
-use crate::snapshot;
-use crate::upload::{self, Code};
+use crate::upload::{self, Along};
 
 /// Creates the API client for a call.
 pub type ClientSource = Arc<dyn Fn() -> Result<ApiClient, Failure> + Send + Sync>;
@@ -236,20 +235,15 @@ impl QarigMcp {
                     .into_request(self.env.mcp_dispatcher(meta))
                     .map_err(|message| Failure::invalid(Some("workspace"), message))?;
                 crate::client::check_prompt(&request.prompt)?;
-                let along = Along::send(&client, local, &files).await?;
-                if let (Some(commit), WorkspaceSpec::GitWorktree { git_ref, .. }) =
-                    (&along.pushed, &mut request.workspace)
-                {
-                    *git_ref = Some(commit.clone());
-                }
-                (request.local, request.files) = (along.code.clone(), along.files.clone());
+                let along = send(&client, local.as_deref(), &files).await?;
+                along.go_with(&mut request);
                 if let WorkspaceSpec::Directory { path } = &mut request.workspace {
                     *path = crate::client::local_workspace_form(path);
                 }
                 let value = client
                     .post(&["api", "v1", "jobs"], &request, REQUEST_TIMEOUT)
                     .await?;
-                Ok(along.added_to(value))
+                Ok(added_to(&along, value))
             }
             tools::RUN_COMMAND => {
                 let params: RunCommandParams = parse(name, arguments)?;
@@ -273,10 +267,8 @@ impl QarigMcp {
                     if let Some(earlier) = request.in_job {
                         left_behind = changes::left_behind(&client, &home, earlier).await;
                     }
-                    request.subdirectory =
-                        Some(snapshot::place_to_run(dir)?).filter(|place| !place.is_empty());
-                    qarig_client::room::note_checkout(&home.dir, dir);
-                    request.local = Some(upload::code_for_command(&client, dir).await?);
+                    let (code, place) = upload::code_for_command(&client, &home, dir).await?;
+                    (request.local, request.subdirectory) = (Some(code), place);
                 }
                 let value = client
                     .post(&["api", "v1", "commands"], &request, REQUEST_TIMEOUT)
@@ -395,12 +387,12 @@ impl QarigMcp {
                 if params.local.is_some() && params.git_ref.is_some() {
                     return Err(Failure::invalid(Some("local"), "give either ref or local"));
                 }
-                let along = Along::send(&client, params.local.clone(), &params.files).await?;
+                let along = send(&client, params.local.as_deref(), &params.files).await?;
                 let mut request = params.into_request(self.env.mcp_dispatcher(meta));
                 request.git_ref = along.pushed.clone().or(request.git_ref);
                 (request.local, request.files) = (along.code.clone(), along.files.clone());
                 let value = client.post(&path, &request, REQUEST_TIMEOUT).await?;
-                Ok(along.added_to(value))
+                Ok(added_to(&along, value))
             }
             _ => Err(Failure::invalid(
                 Some("name"),
@@ -408,15 +400,6 @@ impl QarigMcp {
             )),
         }
     }
-}
-
-/// The code and files of this machine that go along with a job.
-#[derive(Debug, Default)]
-struct Along {
-    code: Option<LocalCode>,
-    /// The commit to test when the remote has the code already.
-    pushed: Option<String>,
-    files: Vec<JobFile>,
 }
 
 /// A path of a tool call. It must be absolute: which directory the server was started in is not known to
@@ -432,41 +415,24 @@ fn absolute(field: &str, path: &str) -> Result<std::path::PathBuf, Failure> {
     ))
 }
 
-impl Along {
-    /// Sends them to the hub. The paths must be absolute: which directory the server was
-    /// started in is not known to its caller.
-    async fn send(
-        client: &ApiClient,
-        local: Option<String>,
-        files: &[String],
-    ) -> Result<Self, Failure> {
-        let local = local.map(|dir| absolute("local", &dir)).transpose()?;
-        let files: Vec<_> = files
-            .iter()
-            .map(|path| absolute("files", path))
-            .collect::<Result<_, _>>()?;
-        let mut along = Self {
-            files: upload::files(client, &files).await?,
-            ..Self::default()
-        };
-        if let Some(dir) = local {
-            match upload::code(client, &dir).await? {
-                Code::Sent(code) => along.code = Some(code),
-                Code::Pushed(commit) => along.pushed = Some(commit),
-            }
-        }
-        Ok(along)
-    }
+/// Sends the code and files a tool call names to the hub.
+async fn send(client: &ApiClient, local: Option<&str>, files: &[String]) -> Result<Along, Failure> {
+    let local = local.map(|dir| absolute("local", dir)).transpose()?;
+    let files: Vec<_> = files
+        .iter()
+        .map(|path| absolute("files", path))
+        .collect::<Result<_, _>>()?;
+    Along::send(client, local.as_deref(), &files).await
+}
 
-    /// Says in the result of a dispatch which code the job tests.
-    fn added_to(&self, mut response: Value) -> Value {
-        if let Some(code) = &self.code {
-            response["local"] = serde_json::to_value(&code.changes).unwrap_or_default();
-        } else if let Some(commit) = &self.pushed {
-            response["commit"] = commit.clone().into();
-        }
-        response
+/// Says in the result of a dispatch which code the job tests.
+fn added_to(along: &Along, mut response: Value) -> Value {
+    if let Some(code) = &along.code {
+        response["local"] = serde_json::to_value(&code.changes).unwrap_or_default();
+    } else if let Some(commit) = &along.pushed {
+        response["commit"] = commit.clone().into();
     }
+    response
 }
 
 /// The tools, in the order of `docs/api.md` §7.
