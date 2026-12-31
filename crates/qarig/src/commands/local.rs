@@ -146,14 +146,9 @@ fn print_started(home: &Home, hub: &HubHandle, out: Output) {
 }
 
 /// The program runs: its status says so, and if it is what an upgrade installed, it stays.
-/// What the upgrade replaced goes at the next start.
+/// What the upgrade replaced goes at the next start, what earlier ones did now.
 fn is_ready(home: &Home, reporter: &mut Reporter) -> anyhow::Result<()> {
-    if upgrade::undecided(home) {
-        // Undecided, a later `install` would put the old database over this program's.
-        upgrade::commit(home)?;
-    } else {
-        upgrade::clean(home);
-    }
+    upgrade::settle(home)?;
     reporter.ready();
     Ok(())
 }

@@ -131,7 +131,7 @@ path = 'C:\src\my-repo'
 qarig dispatch --agent coder --repo my-repo --ref feature/login --prompt "Fix the failing login test."
 ```
 
-节点从 `origin` 拉取这个分支（也可以是标签或提交；不写 `--ref` 就用远端的默认分支），在新建的 git worktree 里运行任务，不动你自己的代码目录。最后一个任务结束一周后，节点会删掉这个 worktree；里面还有改动、未跟踪的文件，或者别处都没有的提交时不删，`qarig doctor` 会列出来。加 `--no-worktree` 则直接在你的代码目录里运行。
+节点从 `origin` 拉取这个分支（也可以是标签或提交；不写 `--ref` 就用远端的默认分支），在新建的 git worktree 里运行任务，不动你自己的代码目录。最后一个任务结束一周后，节点会删掉这个 worktree。里面改过的文件和别处都没有的提交会先存 30 天，用 `qarig changes 任务编号 --out 目录` 取回；删不掉的 worktree，`qarig doctor` 会列出来。加 `--no-worktree` 则直接在你的代码目录里运行。
 
 **6. 让编排 agent 来派任务。** `qarig mcp` 向本机调度端提供 MCP 工具（`dispatch_job`、`wait_jobs`、`get_job`、`get_job_steps`、`stop_job` 等，见 [docs/api.md §7](docs/api.md#7-mcp-tools)）。
 

@@ -133,7 +133,7 @@ pub struct JobView {
     pub untrusted: JobUntrusted,
 }
 
-/// What jobs changed in the code that was sent along (`JobView.codeChanges`).
+/// What jobs changed in the code that was sent along, or in a worktree that was removed (`JobView.codeChanges`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CodeChangesView {

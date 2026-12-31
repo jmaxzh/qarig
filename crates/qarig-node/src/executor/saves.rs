@@ -153,6 +153,85 @@ impl Executor {
         }
     }
 
+    /// Tells the hub what was kept of a git worktree that is about to go (ADR 0047), for each of the attempts that
+    /// worked there: whoever goes on from one has to hear that something was changed. Says why the worktree
+    /// has to stay when that cannot be done. The caller holds its lock.
+    pub(crate) async fn say_kept(
+        &self,
+        attempts: &[AttemptIds],
+        from: &str,
+        changes: &Changes,
+    ) -> Result<(), String> {
+        let Some((_, blob)) = &changes.bundle else {
+            return Ok(());
+        };
+        let failed =
+            |e: crate::db::DbError| format!("what was changed there cannot be recorded: {e}");
+        let mut told = attempts.is_empty();
+        let mut sent = Vec::new();
+        for ids in attempts {
+            let epoch = epoch_i64(ids.epoch);
+            // Said when the directory could not be removed then: `same` as it is now, or not.
+            let (said, same): (bool, bool) = self
+                .ctx
+                .store
+                .with_conn(|conn| {
+                    conn.query_row(
+                        "SELECT changes_said, EXISTS (SELECT 1 FROM evidence
+                                                       WHERE lease_epoch = ?1 AND name = ?2 AND sha256 = ?3)
+                           FROM launches WHERE lease_epoch = ?1",
+                        params![epoch, CHANGES_NAME, blob.sha256.to_hex()],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                })
+                .map_err(failed)?;
+            told |= same || !said;
+            if said {
+                continue;
+            }
+            self.copy_for_hub(*ids, changes)?;
+            let event = KnownEvent::CodeChanges(CodeChangesEvent {
+                job: ids.job,
+                attempt: ids.attempt,
+                lease_epoch: ids.epoch,
+                sent: from.to_owned(),
+                files: changes.files.clone(),
+                count: changes.count,
+                commits: changes.commits,
+                settled: true,
+                blob: Some(blob.clone()),
+                problem: None,
+            });
+            self.ctx.events.flush().await;
+            self.ctx
+                .store
+                .commit(vec![event.into()], |tx, _| {
+                    record_file(tx, *ids, blob, CHANGES_NAME)?;
+                    // The job directory may be gone already: its copy goes the same way.
+                    tx.execute(
+                        "UPDATE job_dirs SET removed_at_ms = NULL WHERE lease_epoch = ?1",
+                        [epoch],
+                    )?;
+                    tx.execute(
+                        "UPDATE launches SET changes_said = 1 WHERE lease_epoch = ?1",
+                        [epoch],
+                    )
+                })
+                .map_err(failed)?;
+            sent.push(*ids);
+        }
+        for ids in sent {
+            let dir = JobDir::for_attempt(&self.ctx.data_dir, ids.job, ids.attempt, ids.epoch);
+            let state = self.upload_evidence(ids, &dir, false).await;
+            self.note_files(ids, CollectItem::Files, state);
+        }
+        if told {
+            Ok(())
+        } else {
+            Err("it was changed again after the hub was told what was changed there".to_owned())
+        }
+    }
+
     /// Copies the bundle to where files are uploaded from; the original stays with the node. As it
     /// is: with secrets masked, as in other files, it would be broken.
     fn copy_for_hub(&self, ids: AttemptIds, changes: &Changes) -> Result<(), String> {

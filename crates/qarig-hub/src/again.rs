@@ -98,7 +98,7 @@ pub(crate) fn tested(
     // What git ignored is gone either way. What git knew is not to be missing without a word.
     let changed: Option<bool> = conn
         .query_row(
-            "SELECT count > 0 OR commits > 0 OR problem IS NOT NULL FROM code_changes
+            "SELECT count > 0 OR commits > 0 OR sha256 IS NOT NULL OR problem IS NOT NULL FROM code_changes
               WHERE job = ?1 AND attempt = ?2",
             params![i64_of(job), attempt],
             |r| r.get(0),
@@ -294,6 +294,12 @@ mod tests {
                 "INSERT INTO code_changes (job, attempt, sent, files_json, count, commits, settled)
                       VALUES (3, 1, '{COMMIT}', '[]', 0, 1, 1)"
             ),
+        )?;
+        assert!(says(3, "`qarig changes 3`")?);
+        // Commits that were undone are changes too.
+        sql(
+            &core,
+            &format!("UPDATE code_changes SET commits = 0, sha256 = '{lost}', size = 4"),
         )?;
         assert!(says(3, "`qarig changes 3`")?);
 

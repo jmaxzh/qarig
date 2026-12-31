@@ -43,6 +43,57 @@ fn skills_dir(client: SkillClient) -> Option<PathBuf> {
     }
 }
 
+/// Where a client keeps its own settings: without that directory it is not used here.
+fn client_dir(client: SkillClient) -> Option<PathBuf> {
+    match client {
+        SkillClient::Claude => skills_dir(client)?.parent().map(Path::to_path_buf),
+        SkillClient::Codex => std::env::var_os("CODEX_HOME")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::home_dir().map(|home| home.join(".codex"))),
+    }
+}
+
+/// The clients on this machine that do not have the skill.
+pub fn missing() -> Vec<SkillClient> {
+    [SkillClient::Claude, SkillClient::Codex]
+        .into_iter()
+        .filter(|client| {
+            lacks(
+                client_dir(*client).as_deref(),
+                skills_dir(*client).as_deref(),
+            )
+        })
+        .collect()
+}
+
+fn lacks(client: Option<&Path>, skills: Option<&Path>) -> bool {
+    match (client, skills) {
+        (Some(client), Some(skills)) => client.is_dir() && !file_in(skills).exists(),
+        _ => false,
+    }
+}
+
+/// What it means that `clients` do not have the skill, and what to do; `None` without any.
+pub fn advice(clients: &[SkillClient]) -> Option<String> {
+    let (mut names, mut options) = (Vec::new(), String::new());
+    for client in clients {
+        let (name, option) = match client {
+            SkillClient::Claude => ("Claude Code", "claude"),
+            SkillClient::Codex => ("Codex", "codex"),
+        };
+        names.push(name);
+        options.push_str(&format!(" --install {option}"));
+    }
+    (!names.is_empty()).then(|| {
+        format!(
+            "{} on this machine is not told of qarig: its sessions build and test here, where the disk fills up, and \
+             go around qarig on the other machines. To change that: qarig skill{options}",
+            names.join(" and ")
+        )
+    })
+}
+
 /// Runs the command.
 pub fn skill(args: SkillArgs, out: Output) -> Result<u8, Failure> {
     let mut files = Vec::new();
@@ -170,5 +221,29 @@ mod tests {
         assert!(install(true));
         assert_eq!(read(), installed_text());
         assert_eq!(files().ok(), Some(1));
+    }
+
+    /// Only who uses a client here is told, and only as long as it has no skill of that name.
+    #[test]
+    fn a_client_without_the_skill_is_named_with_the_command() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let (client, skills) = (dir.path().join("c"), dir.path().join("c").join("skills"));
+        let lacking = || lacks(Some(&client), Some(&skills));
+        assert!(!lacking());
+        std::fs::create_dir(&client).unwrap_or_else(|e| panic!("{e}"));
+        assert!(lacking());
+        write(&file_in(&skills)).unwrap_or_else(|e| panic!("{e:#}"));
+        assert!(!lacking());
+
+        assert_eq!(advice(&[]), None);
+        let both = advice(&[SkillClient::Claude, SkillClient::Codex]).unwrap_or_default();
+        assert!(
+            both.starts_with("Claude Code and Codex on this machine"),
+            "{both}"
+        );
+        assert!(
+            both.ends_with("qarig skill --install claude --install codex"),
+            "{both}"
+        );
     }
 }

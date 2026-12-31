@@ -413,7 +413,7 @@ Version 1.13 ([ADR 0041](adr/0041-heavy-work-elsewhere.md)):
 - The directory is on `code.base`, and the difference to `code.commit` is not committed there. `job_started.commit` is `code.commit`.
 - Before the code in a directory is replaced or the directory is removed the node keeps what git does not ignore. If it cannot, it rejects the job with
   `workspace_unavailable`, and the directory stays.
-- `code_changes` follows `job_finished` for every attempt in such a directory, also of a job that brought no code itself; the bundle follows as a `file` artifact.
+- `code_changes` follows `job_finished` for every attempt in such a directory, also of a job that brought no code itself; the bundle follows as a `file` artifact. For a worktree of the registered repository it is sent only when the worktree is removed for its age and had changes or commits of its own, for every attempt that worked there; `sent` is then the latest commit below its `HEAD` that the remote has.
   It holds `refs/qarig/changes/sent` (the commit sent along), `refs/qarig/changes/now` (every file as the job left it, on top of the commit that was checked out
   then) and below `refs/qarig/changes/` the branches (`heads/`), tags (`tags/`) and stashes (`stash/`) made there. It builds on `code.requires`.
 
@@ -878,7 +878,7 @@ SHA-256 and served over HTTP on the node port, with `Authorization: Bearer <welc
 | Handshake step | 10 s |
 | Unauthenticated connections / handshakes per second | 16 / 10 |
 | Reconnect delay after `rejected` | at least 5 s |
-| Per job and per node | blob bytes limited by the hub (16 GiB per job, 64 GiB per node, not configurable yet; only what is still stored counts, and the hub removes old files by age, `[hub] keep_files_days`); a new upload is also refused while it, plus what unfinished uploads still have to send, would leave less than 1 GiB free on the hub's disk; on the node `[node] max_outbox_bytes` (backlog) and `min_free_disk_bytes` (disk watermark) |
+| Per job and per node | blob bytes limited by the hub (16 GiB per job, 64 GiB per node, not configurable yet; only what is still stored counts, and the hub removes old files by age, `[hub] keep_files_days`); a new upload is also refused while it, plus what unfinished uploads still have to send, would leave less than 1 GiB free on the hub's disk (256 MiB for a file of at most 64 MiB); on the node `[node] max_outbox_bytes` (backlog) and `min_free_disk_bytes` (disk watermark) |
 | Directory workspaces | only under `[policy] workspace_roots` (default: none), never overlapping the node's data directory, qarig's configuration or a runtime's configuration and credentials (`~/.codex`, `~/.claude`); paths are resolved (links, junctions, case) before the check; the agent then runs in, and `job_started.workingDirectory` reports, the plain form (on Windows without the `\\?\` prefix, which `cmd.exe` refuses); a directory whose plain form is longer than Windows programs accept without long path support (257 UTF-16 units) is refused as `workspace_unavailable` |
 | messages, answers and questions | 32 KiB |
 | evidence | 20 files per result, 256 MiB per file, 512 MiB per attempt; `observation` and descriptions 4 KiB |

@@ -622,6 +622,44 @@ async fn a_first_installation_that_fails_registers_nothing() {
     ok(setup.install("v1").await);
 }
 
+/// A machine that starts only for upgrades keeps what the latest one replaced, not what all of them did.
+#[tokio::test]
+async fn upgrades_in_a_row_leave_one_backup() {
+    let setup = Setup::new();
+    let upgraded = |text: &'static str| {
+        let mut upgrade =
+            Upgrade::stage(setup.home(), &setup.files(text)).unwrap_or_else(|e| panic!("{e:#}"));
+        upgrade
+            .apply(setup.home(), &[PathBuf::from("node").join("node.db")])
+            .unwrap_or_else(|e| panic!("{e:#}"));
+        upgrade::settle(setup.home()).unwrap_or_else(|e| panic!("{e:#}"));
+        assert!(!upgrade::undecided(setup.home()));
+        // Its id is the time.
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    upgraded("v1");
+    let mut left: Vec<Vec<String>> = Vec::new();
+    for text in ["v2", "v3", "v4"] {
+        upgraded(text);
+        left.push(setup.leftovers());
+    }
+    // The database, and both programs as they were.
+    assert!(left.iter().all(|names| names.len() == 3), "{left:?}");
+    assert!(
+        left[1].iter().all(|name| !left[2].contains(name)),
+        "{left:?}"
+    );
+    let old = setup
+        .leftovers()
+        .into_iter()
+        .find(|name| name.starts_with("helper.old-"));
+    let old = std::fs::read_to_string(setup.home().dir.join("bin").join(old.unwrap_or_default()));
+    assert_eq!(old.unwrap_or_default(), "v3");
+    // Started without an upgrade, it needs none of them.
+    upgrade::settle(setup.home()).unwrap_or_else(|e| panic!("{e:#}"));
+    assert_eq!(setup.leftovers(), [""; 0]);
+}
+
 /// The installed program itself runs `install` (after a change of the configuration).
 #[tokio::test]
 async fn the_installed_program_only_restarts() {

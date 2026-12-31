@@ -142,15 +142,15 @@ pub struct NodeSection {
     /// a person removes it (`qarig node remove-dir`). `0` keeps them for good.
     pub keep_job_dirs_days: u32,
     /// How many days a worktree qarig created is kept after the last job that used it
-    /// ended. One with uncommitted or untracked files, or with a commit no branch or remote
-    /// has, is kept however old it is. `0` keeps them all.
+    /// ended. Uncommitted and untracked files, and commits no branch or remote has, are kept
+    /// elsewhere first (`keep_code_days`). `0` keeps them all.
     pub keep_worktrees_days: u32,
     /// How many days the directory of a series of jobs (what came along, what they made, their
     /// temporary files) is kept after its last job ended. One with a repository in it is kept however old it is.
     /// `0` keeps them all.
     pub keep_series_days: u32,
-    /// How long the node keeps a copy of what jobs changed in code that was sent along, in days,
-    /// also when their directory is gone. `0`: for good.
+    /// How long the node keeps a copy of what jobs changed in code that was sent along, or in a
+    /// worktree that was removed, in days, also when their directory is gone. `0`: for good.
     pub keep_code_days: u32,
 }
 

@@ -908,7 +908,8 @@ pub struct SeriesDirectoryEvent {
 
 /// What a job, and those before it that worked with the same code, changed in the code that was sent
 /// along (`StartJob.code`). Sent once after the `job_finished` of every attempt in such a directory;
-/// the bundle follows as a `file` artifact.
+/// the bundle follows as a `file` artifact. For a worktree of the registered repository: sent when it is
+/// removed for its age, if it had changes, for every attempt that worked there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CodeChangesEvent {

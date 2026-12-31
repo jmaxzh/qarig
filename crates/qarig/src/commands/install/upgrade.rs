@@ -9,7 +9,8 @@
 //!
 //! Programs are never overwritten: Windows refuses that while they run, and macOS kills a
 //! program whose file changes. The old file is renamed, the new one moved in. What an upgrade
-//! leaves behind ([`clean`]) goes at the first start after it was decided.
+//! leaves behind goes at the first start after it was decided ([`clean`]), or with the next upgrade
+//! ([`settle`]): a machine that only ever starts for upgrades has one backup, not all of them.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -208,11 +209,33 @@ pub fn commit(home: &Home) -> anyhow::Result<()> {
     }
 }
 
+/// What the installed program does with upgrades once it is ready: one that is undecided is decided, and
+/// only what it replaced stays; without one nothing does.
+pub fn settle(home: &Home) -> anyhow::Result<()> {
+    if !undecided(home) {
+        clean(home);
+        return Ok(());
+    }
+    // Without its id nothing can be told apart, and all of it stays for the next start.
+    let id = Upgrade::read(home).ok().flatten().map(|upgrade| upgrade.id);
+    // Undecided, a later `install` would put the old database over this program's.
+    commit(home)?;
+    if let Some(id) = id {
+        clean_except(home, Some(&id));
+    }
+    Ok(())
+}
+
 /// Removes what earlier upgrades left behind. Files still in use stay for the next time. Not
 /// to be called while an upgrade is undecided.
 pub fn clean(home: &Home) {
-    remove_matching(&home.dir.join(BIN_DIR_NAME), |name| name.contains(".old-"));
-    remove_matching(&home.dir, |name| name.starts_with("upgrade-"));
+    clean_except(home, None);
+}
+
+fn clean_except(home: &Home, id: Option<&str>) {
+    let goes = |name: &str, kind: &str| name.split_once(kind).is_some_and(|(_, of)| Some(of) != id);
+    remove_matching(&home.dir.join(BIN_DIR_NAME), |name| goes(name, ".old-"));
+    remove_matching(&home.dir, |name| goes(name, "upgrade-"));
 }
 
 fn remove_matching(dir: &Path, matches: impl Fn(&str) -> bool) {

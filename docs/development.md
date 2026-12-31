@@ -143,7 +143,7 @@ subdirectory, on the hub's machine and elsewhere.
    ├─ node-token             user-only; written by `up` (local node) or `node install`
    ├─ secrets.toml           user-only: values of ${node:NAME} secrets (§4.1)
    ├─ code/<lease epoch>/    the node's own git directory for a directory with code that was sent along
-   ├─ kept/<sha256>.bundle   what jobs changed in such directories
+   ├─ kept/<sha256>.bundle   what jobs changed in such directories, and in worktrees that were removed
    ├─ incoming/              code sent along with jobs, while their worktrees are made
    ├─ bundles/<sha256>.tar   skill bundles fetched from the hub, verified (below)
    ├─ jobs/<job>-<attempt>-<epoch>/   attempt directories (qarig_runtimes::JobDir)
@@ -234,9 +234,9 @@ Configuration of M2 ([ADR 0025](adr/0025-m2-multiple-machines.md)).
 | `node.toml` | `[node] worktree_root` | `worktrees/` in the node's data directory | where jobs get their worktrees (absolute). Choose a short path on Windows |
 | `node.toml` | `[policy] allow_user_plugins` | `false` | whether agents with `user_plugins` may run: with every plugin and MCP server of the machine's own Codex configuration, whatever `mcp_commands` and `mcp_urls` say |
 | `node.toml` | `[node] keep_job_dirs_days` | `7` | days a job directory is kept after its job ended, once its files are uploaded; for 14 days, or this long if that is longer, when the hub never took them; without end when evidence or files to send back are among them. `0`: for good |
-| `node.toml` | `[node] keep_worktrees_days` | `7` | days a worktree is kept after the last job that used it ended; one with something to keep stays. `0`: for good |
+| `node.toml` | `[node] keep_worktrees_days` | `7` | days a worktree is kept after the last job that used it ended; what was changed there is kept elsewhere first. `0`: for good |
 | `node.toml` | `[node] keep_series_days` | `7` | days the directory of a series is kept after its last job ended; one with a repository in it stays. `0`: for good |
-| `node.toml` | `[node] keep_code_days` | `30` | days a copy is kept of what jobs changed in code that was sent along, also when the directory is gone. `0`: for good |
+| `node.toml` | `[node] keep_code_days` | `30` | days a copy is kept of what jobs changed in code that was sent along, or in a worktree that was removed. `0`: for good |
 | `node.toml` | `[node] min_free_work_disk_bytes` | 5 GiB | with less on the disk of `worktree_root` the node gets only jobs that make no directory. `0`: any is enough |
 | `qarig.toml` | `[agents.<name>] user_plugins` | `false` | run the agent with the node's own Codex plugins; a configuration error unless `runtime = "codex"` and `permissions = "full-access"` |
 | `qarig.toml` | `[nodes.<name>] ssh` | none | the SSH destination the hub keeps a tunnel to: one word that does not start with `-` |

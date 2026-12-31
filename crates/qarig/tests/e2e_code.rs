@@ -366,6 +366,11 @@ async fn an_agent_goes_on_with_code_nobody_pushed_after_its_directory_was_remove
         said.contains(&format!("`qarig changes {changed}`")),
         "{said}"
     );
+    let shown = text(&f.cli("", &["changes", changed])?.stdout);
+    assert!(
+        shown.contains("it changed") && shown.contains(&format!("qarig apply {changed}")),
+        "{shown}"
+    );
     // With the code as it is here now it is clear what is meant.
     let output = f.cli(
         "",
