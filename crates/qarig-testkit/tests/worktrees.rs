@@ -240,12 +240,21 @@ impl Fixture {
         assert_eq!(self.git(&dir, &["status", "--porcelain"])?, "");
         assert_eq!(std::fs::read_to_string(dir.join("b.txt"))?.trim(), "b");
 
-        // Nothing else is left: no directory, no record, nothing in git.
-        let left: Vec<PathBuf> = std::fs::read_dir(&self.root)?
-            .map(|entry| entry.map(|e| e.path()))
-            .filter(|path| !matches!(path, Ok(path) if path.ends_with(".qarig-worktrees")))
-            .collect::<Result<_, _>>()?;
-        assert_eq!(left, [dir]);
+        // Nothing else is left: no directory, no record, nothing in git. The node reports the end of
+        // the job before it removes the empty directory of its series.
+        let left = || -> std::io::Result<Vec<PathBuf>> {
+            std::fs::read_dir(&self.root)?
+                .map(|entry| entry.map(|e| e.path()))
+                .filter(|path| !matches!(path, Ok(path) if path.ends_with(".qarig-worktrees")))
+                .collect()
+        };
+        let only = [dir];
+        let tidy = eventually(PATIENCE, || async {
+            left().is_ok_and(|left| left == only).then_some(())
+        });
+        if tidy.await.is_err() {
+            assert_eq!(left()?, only);
+        }
         let rows: i64 = self.cluster.node_db()?.query_row(
             "SELECT count(*) FROM worktrees WHERE state = 'ready' AND git_pid IS NULL",
             [],
