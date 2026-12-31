@@ -529,6 +529,42 @@ fn wait_that_times_out_exits_with_9() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("timed out; still pending: #4"));
 }
 
+/// The hub took the command, then it restarts: the command is not run a second time, and its end is
+/// waited for.
+#[test]
+fn run_waits_for_a_hub_that_restarts() {
+    let asked = std::sync::atomic::AtomicU32::new(0);
+    let api = FakeApi::start(move |request| {
+        if request.path == "/api/v1/commands" {
+            let response =
+                json!({ "job": 7, "task": "cli:job-7", "state": "queued", "deduplicated": false });
+            return (201, response);
+        }
+        match asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 | 1 => error(ErrorDetail::Unavailable, "restarting"),
+            _ => (
+                200,
+                to_value(&WaitResponse {
+                    finished: vec![finished_job(7)],
+                    pending: vec![],
+                    timed_out: false,
+                    retry_after_s: None,
+                    attention: Vec::new(),
+                    attention_cursor: 0,
+                }),
+            ),
+        }
+    });
+    let home = api.home();
+    let args = ["run", "--node", "n", "--workspace", "/w", "--", "true"];
+    let output = run(home.path(), &args);
+    assert_eq!(code(&output), 0, "{output:?}");
+    let paths: Vec<String> = api.requests().into_iter().map(|r| r.path).collect();
+    let dispatched = paths.iter().filter(|p| *p == "/api/v1/commands").count();
+    assert_eq!(dispatched, 1, "{paths:?}");
+    assert_eq!(paths.iter().filter(|p| *p == "/api/v1/wait").count(), 3);
+}
+
 /// A `NodeView` as the hub sends it.
 fn node_view(name: &str, running: u32, draining: bool) -> Value {
     json!({

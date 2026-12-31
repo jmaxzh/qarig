@@ -34,6 +34,7 @@ use crate::home::Home;
 use crate::identity::Environment;
 use crate::output::{self, Output};
 use crate::reports;
+use crate::restart::Patience;
 use crate::saved;
 use crate::snapshot;
 use crate::upload::{self, Code};
@@ -681,8 +682,19 @@ pub async fn run(
     }
     let job = response.job;
     let mut view = loop {
-        if let Some(view) = ended(client, job, MAX_WAIT_TIMEOUT_S).await? {
-            break view;
+        match ended(client, job, MAX_WAIT_TIMEOUT_S, Patience::long()).await {
+            Ok(Some(view)) => break view,
+            Ok(None) => {}
+            Err(mut failure) => {
+                // Nobody else says so, and it would be run a second time.
+                if is_transient(&failure) {
+                    let number = job.get();
+                    failure.error.message.push_str(&format!(
+                        "; {job} was dispatched and goes on without the hub: `qarig wait {number}` once it is back"
+                    ));
+                }
+                return Err(failure);
+            }
         }
     };
     let finished: JobView = decode(view.clone())?;
@@ -874,24 +886,30 @@ async fn fetch_saved(client: &ApiClient, job: JobId, dir: &std::path::Path) {
     }
 }
 
-/// Waits at most `timeout_s` for a job's end: its view, if it ended.
+/// Waits at most `timeout_s` for a job's end: its view, if it ended. `patience` is for a hub that restarts.
 pub(crate) async fn ended(
     client: &ApiClient,
     job: JobId,
     timeout_s: u32,
+    mut patience: Patience,
 ) -> Result<Option<Value>, Failure> {
-    let request = WaitRequest {
-        jobs: vec![job],
-        task: None,
-        mode: WaitMode::Any,
-        attention: None,
-        timeout_s,
-    };
-    let budget = Duration::from_secs(u64::from(timeout_s)) + WAIT_MARGIN;
-    let answer = client
-        .post(&["api", "v1", "wait"], &request, budget)
-        .await?;
-    Ok(answer["finished"].get(0).cloned())
+    let until = Instant::now() + Duration::from_secs(timeout_s.into());
+    loop {
+        let left = until.saturating_duration_since(Instant::now()).as_secs();
+        let timeout_s = u32::try_from(left).unwrap_or(u32::MAX).max(1);
+        let request = WaitRequest {
+            jobs: vec![job],
+            task: None,
+            mode: WaitMode::Any,
+            attention: None,
+            timeout_s,
+        };
+        let budget = Duration::from_secs(u64::from(timeout_s)) + WAIT_MARGIN;
+        match client.post(&["api", "v1", "wait"], &request, budget).await {
+            Ok(answer) => return Ok(answer["finished"].get(0).cloned()),
+            Err(failure) => patience.after(failure).await?,
+        }
+    }
 }
 
 /// The exit code of a command's job: the command's own, 1 when it has none that fits.

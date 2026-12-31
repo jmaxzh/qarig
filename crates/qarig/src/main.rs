@@ -19,6 +19,7 @@ mod mcp;
 mod output;
 mod program;
 mod reports;
+mod restart;
 mod room;
 mod saved;
 mod snapshot;
