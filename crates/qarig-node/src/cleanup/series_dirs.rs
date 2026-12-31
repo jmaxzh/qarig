@@ -13,7 +13,6 @@
 //! Its record stays, so that a job that goes on from it is refused instead of starting afresh.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use qarig_platform::paths;
 use qarig_protocol::ids::LeaseEpoch;
@@ -21,16 +20,16 @@ use qarig_protocol::node::{KnownEvent, SeriesDirectoryEvent};
 use rusqlite::params;
 
 use super::asking::{self, Doubt, Use};
-use super::{LastUse, ROOT_AWAY, Stays, Visit, foreign_place, keep, removed_form, same_path};
+use super::{
+    LastUse, ROOT_AWAY, Stays, Visit, delete, foreign_place, keep, removed_form, same_path,
+    take_away,
+};
 use crate::context::Context;
 use crate::db::DbError;
 use crate::executor::Executor;
 use crate::series::{self, Series};
 use crate::store::{epoch_i64, now_ms};
-use crate::worktree::{self, detached, full_form, remove_tree};
-
-/// How long a directory that was renamed is tried to be deleted at once.
-const PATIENCE: Duration = Duration::from_secs(1);
+use crate::worktree::{self, detached, full_form};
 
 pub(super) async fn clean(ctx: &Context, executor: &Executor, listed: &Series, visit: Visit) {
     let _using = ctx.worktrees.dirs.lock(&listed.path).await;
@@ -194,39 +193,17 @@ fn there(path: &Path) -> bool {
     path.symlink_metadata().is_ok()
 }
 
-/// Removes an examined series: marks it, renames both directories, deletes them. Renaming fails on
-/// Windows while a program uses something in one, and then neither goes. Returns why it stays, if it
-/// does.
+/// Removes an examined series, both directories or neither. Returns why it stays, if it does.
 async fn remove(ctx: &Context, row: &Series) -> Option<String> {
-    let (path, temp) = (removed_form(&row.path), removed_form(&row.temp));
-    if let Some(way) = [&path, &temp].into_iter().find(|form| there(form)) {
-        return Some(format!("`{}` is in the way", way.display()));
-    }
-    if let Err(e) = mark(ctx, row, true) {
-        return Some(format!("its removal cannot be recorded: {e}"));
-    }
-    // The directory itself last: `go_on` reads from it whether both were renamed.
-    let mut renamed: Vec<(&PathBuf, &PathBuf)> = Vec::new();
-    for (from, to) in [(&row.temp, &temp), (&row.path, &path)] {
-        if !there(from) {
-            continue;
-        }
-        if let Err(e) = std::fs::rename(from, to) {
-            for (from, to) in renamed {
-                if let Err(e) = std::fs::rename(to, from) {
-                    // The mark stays, and with it the removal.
-                    return Some(format!(
-                        "its removal is not finished, `{}` is left: {e}",
-                        to.display()
-                    ));
-                }
-            }
-            unmark(ctx, row);
-            return Some(format!("it is in use: {e}"));
-        }
-        renamed.push((from, to));
+    if let Some(why) = take_away(&in_order(row), |removing| mark(ctx, row, removing)) {
+        return Some(why);
     }
     finish_removal(ctx, row).await
+}
+
+/// The directory itself last: [`go_on`] reads from it whether both were renamed.
+fn in_order(row: &Series) -> [&Path; 2] {
+    [&row.temp, &row.path]
 }
 
 /// Goes on with a removal a crash or an error interrupted. The caller holds its lock.
@@ -251,13 +228,8 @@ pub(crate) async fn go_on(ctx: &Context, row: &Series) -> Option<String> {
 }
 
 async fn finish_removal(ctx: &Context, row: &Series) -> Option<String> {
-    for renamed in [removed_form(&row.path), removed_form(&row.temp)] {
-        if let Err(e) = remove_tree(&renamed, PATIENCE).await {
-            return Some(format!(
-                "its removal is not finished, `{}` is left: {e}",
-                renamed.display()
-            ));
-        }
+    if let Some(why) = delete(&in_order(row)).await {
+        return Some(why);
     }
     if let Err(e) = finish(ctx, row) {
         return Some(format!("its removal cannot be recorded: {e}"));

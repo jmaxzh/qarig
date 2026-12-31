@@ -297,7 +297,7 @@ ignores an id it knows. When a node has connected again and the hub has applied 
 
 For a job that continues, the node looks up `leaseEpoch` in its launch records. It rejects the attempt with `capacity` while the earlier
 one has not ended, processes of it may still run, or another job works in its worktree; with `workspace_unavailable` when it has no
-record of it, the worktree (since 1.16 without `continues.again`, §5.16) or the session is gone, or `ref` is given and files git knows are changed.
+record of it, the worktree (since 1.16 without `continues.again`, §5.16) or the session is gone, or `ref` or `code` is given and what is there cannot be kept.
 
 ### 5.5 What 1.5 adds
 
@@ -413,7 +413,7 @@ Version 1.13 ([ADR 0041](adr/0041-heavy-work-elsewhere.md)):
 - The directory is on `code.base`, and the difference to `code.commit` is not committed there. `job_started.commit` is `code.commit`.
 - Before the code in a directory is replaced or the directory is removed the node keeps what git does not ignore. If it cannot, it rejects the job with
   `workspace_unavailable`, and the directory stays.
-- `code_changes` follows `job_finished` for every attempt in such a directory, also of a job that brought no code itself; the bundle follows as a `file` artifact. For a worktree of the registered repository it is sent only when the worktree is removed for its age and had changes or commits of its own, for every attempt that worked there; `sent` is then the latest commit below its `HEAD` that the remote has.
+- `code_changes` follows `job_finished` for every attempt in such a directory, also of a job that brought no code itself; the bundle follows as a `file` artifact. Since [ADR 0048](adr/0048-one-kind-of-directory.md) a node makes such a directory for a `ref` too; `sent` is then that commit. For a worktree of the registered repository, which nodes made before, it is sent only when the worktree is removed for its age and had changes or commits of its own, for every attempt that worked there; `sent` is then the latest commit below its `HEAD` that the remote has.
   It holds `refs/qarig/changes/sent` (the commit sent along), `refs/qarig/changes/now` (every file as the job left it, on top of the commit that was checked out
   then) and below `refs/qarig/changes/` the branches (`heads/`), tags (`tags/`) and stashes (`stash/`) made there. It builds on `code.requires`.
 
@@ -729,7 +729,7 @@ Workspaces:
 | `kind` | Fields | The agent runs in |
 |---|---|---|
 | `directory` | `path` | an existing directory on the node, under one of its `workspaceRoots` (§10) |
-| `git_worktree` | `repo`, `ref` (optional) | a new worktree of the registered repository `repo`: the node fetches the repository, then checks `ref` (a branch of the remote, else a tag of it, else a commit id; `null`: the remote's default branch) out detached. A fetch that fails for now (network, credentials, a lock, a timeout) rejects the attempt with `repo_unavailable`; a `ref` that does not exist with `workspace_unavailable` |
+| `git_worktree` | `repo`, `ref` (optional) | a new directory with a version of the registered repository `repo` (since [ADR 0048](adr/0048-one-kind-of-directory.md) with a repository of its own, before a git worktree): the node fetches the repository, then checks `ref` (a branch of the remote, else a tag of it, else a commit id; `null`: the remote's default branch) out detached. A fetch that fails for now (network, credentials, a lock, a timeout) rejects the attempt with `repo_unavailable`; a `ref` that does not exist with `workspace_unavailable` |
 | `repository` | `repo` | the registered checkout itself, as it is; nothing is fetched |
 
 `repo` is a registered name (`[a-z0-9][a-z0-9._-]{0,63}`), never a path or a URL.

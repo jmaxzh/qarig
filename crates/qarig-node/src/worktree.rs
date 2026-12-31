@@ -26,7 +26,7 @@ use crate::context::Context;
 use crate::db::DbError;
 use crate::files::Code;
 use crate::policy::{self, Rejection};
-use crate::repos::{self, Git, GitCommand, GitError, GitOwner, PathLocks, temporary};
+use crate::repos::{self, Git, GitCommand, GitError, GitOwner, PathLocks, known_below, temporary};
 use crate::store::{Store, epoch_i64, now_ms};
 
 /// How long fetching the repository and creating the worktree may take together, counted
@@ -297,9 +297,9 @@ impl<'a> Version<'a> {
         }
     }
 
-    /// What a directory with a repository of its own is given of it, once `commit` was fetched.
-    fn given(self, commit: &str) -> Given {
-        match self {
+    /// What a directory is given of it, once `commit` was fetched into `checkout`.
+    async fn given(self, git: &Git, checkout: &Path, commit: &str) -> Result<Given, Rejection> {
+        Ok(match self {
             Self::Local(Code { spec, .. }) => Given {
                 commit: commit.to_owned(),
                 base: spec.base.to_ascii_lowercase(),
@@ -311,10 +311,13 @@ impl<'a> Version<'a> {
                 commit: commit.to_owned(),
                 base: commit.to_owned(),
                 branch: None,
-                known: vec![commit.to_owned()],
+                // A commit can also be one only this machine's checkout has.
+                known: known_below(git, checkout, commit).await.map_err(|e| {
+                    temporary(format!("which commits its remote has cannot be read: {e}"))
+                })?,
                 unfinished: false,
             },
-        }
+        })
     }
 }
 
@@ -350,7 +353,8 @@ pub(crate) struct Created {
     pub commit: String,
 }
 
-/// Creates the worktree of an attempt: fetches `version` and checks it out detached in `<root>/<repo>-<job>-<lease epoch>`.
+/// Creates the directory of an attempt: fetches `version` and checks it out in `<root>/<repo>-<job>-<lease epoch>`, with a
+/// repository of its own ([`code`]).
 /// `name` is another name for it: that of a directory that was removed and is made again.
 /// `note_dir` learns the directory before anything exists there.
 ///
@@ -421,9 +425,10 @@ pub(crate) async fn create(
     }
 }
 
-/// Checks out `version`, detached, in a worktree an earlier job used, and returns the commit
-/// checked out; with [`Version::Default`] everything stays as it is. `using` is the worktree's lock. Refused
-/// while files git knows are changed: they are somebody's work ([`cleanup::check_switch`]).
+/// Checks out `version` in a directory an earlier job used, and returns the commit
+/// checked out; with [`Version::Default`] everything stays as it is. `using` is the directory's lock. What is there is
+/// kept first ([`code::keep`]). A git worktree of the registered repository gets a repository of its own on the way, unless
+/// files git knows are changed ([`cleanup::check_switch`]).
 ///
 /// A checkout that began is carried through, also when the future is dropped: one broken off
 /// would leave a worktree that looks changed.
@@ -449,20 +454,18 @@ pub(crate) async fn switch(
                 ));
             }
             // Whatever is there is what the job goes on with.
-            return Ok(given.commit.clone());
+            let checkout = repos::registered(&ctx.config, &worktree.repo)?;
+            return Ok(code::head(ctx, &worktree.place(&checkout), given).await);
         }
         let checked = cleanup::check_own(ctx, worktree).await;
         checked.map_err(lasting)?;
         return head(ctx, &path).await;
     }
-    let own = worktree.given.is_some() || matches!(version, Version::Local(_));
     if worktree.given.is_none() {
         let checked = cleanup::check_switch(ctx, worktree).await;
         checked.map_err(|why| lasting(format!("{version} is not checked out: {why}")))?;
-        if own {
-            let checked = cleanup::check_all_commits(ctx, worktree).await;
-            checked.map_err(|why| lasting(format!("{version} is not checked out: {why}")))?;
-        }
+        let checked = cleanup::check_all_commits(ctx, worktree).await;
+        checked.map_err(|why| lasting(format!("{version} is not checked out: {why}")))?;
     }
     let checkout = repos::registered(&ctx.config, &worktree.repo)?;
     let marker = ctx.store.marker(command.lease_epoch);
@@ -489,60 +492,32 @@ pub(crate) async fn switch(
             ))
         })??;
     drop(repo);
-    let ctx = Arc::clone(ctx);
-    if own {
-        let given = version.given(&commit);
-        // The code sent along was fetched into such a ref.
-        let pinned = matches!(version, Version::Local(_));
-        let row = worktree.clone();
-        // Carried through, too: broken off, the directory would have no repository.
-        let switching = tokio::spawn(async move {
-            let _using = using;
-            let owner = GitOwner {
-                marker: &marker,
-                on_spawn: &|_| {},
-            };
-            replace(&ctx, &row, &checkout, (given, pinned), attempt, &owner).await
-        });
-        return switching
-            .await
-            .unwrap_or_else(|e| Err(temporary(format!("the checkout was broken off: {e}"))));
-    }
+    let given = version.given(git, &checkout, &commit).await?;
+    // The code sent along was fetched into such a ref.
+    let pinned = matches!(version, Version::Local(_));
+    let (ctx, row) = (Arc::clone(ctx), worktree.clone());
+    // Carried through: broken off, the directory would have no repository.
     let switching = tokio::spawn(async move {
         let _using = using;
         let owner = GitOwner {
             marker: &marker,
             on_spawn: &|_| {},
         };
-        let checkout = GitCommand::new(
-            &path,
-            // An ignored file may be the only copy of something.
-            ["checkout", "--quiet", "--detach", "--no-overwrite-ignore"],
-        )
-        .arg(&commit)
-        .arg("--")
-        .timeout(CREATE_TIMEOUT)
-        .for_attempt(&owner);
-        match ctx.worktrees.git.run(checkout).await {
-            Ok(_) => head(&ctx, &path).await,
-            Err(e) => {
-                let detail = format!(
-                    "worktree `{}`: cannot check out the commit: {e}",
-                    path.display()
-                );
-                Err(
-                    if ctx.disk_low(&ctx.worktrees.root) || add_may_work_later(&e) {
-                        temporary(detail)
-                    } else {
-                        Rejection::new(RejectReason::WorkspaceUnavailable, detail)
-                    },
-                )
-            }
-        }
+        replace(&ctx, &row, &checkout, (given, pinned), attempt, &owner).await
     });
     switching
         .await
         .unwrap_or_else(|e| Err(temporary(format!("the checkout was broken off: {e}"))))
+}
+
+/// Has a ref below `pins` keep a commit of the registered repository: what is checked out in a directory stays as
+/// long as the directory.
+async fn pin(git: &Git, checkout: &Path, pins: &str, commit: &str) -> Result<(), GitError> {
+    let pin = GitCommand::new(checkout, ["update-ref"])
+        .arg(format!("{pins}/code"))
+        .arg(commit)
+        .timeout(RECORD_TIMEOUT);
+    git.run(pin).await.map(drop)
 }
 
 /// Puts other code into a directory with a repository of its own, or makes it one. With `given` comes
@@ -566,29 +541,18 @@ async fn replace(
     };
     let not_recorded =
         |e: DbError| temporary(format!("what is checked out cannot be recorded: {e}"));
-    // Whatever version it is, the repository keeps it as long as the directory is there.
     let pins = pins(&row.path, row.epoch, attempt);
     if !pinned {
-        let pin = GitCommand::new(checkout, ["update-ref"])
-            .arg(format!("{pins}/code"))
-            .arg(&given.commit)
-            .timeout(RECORD_TIMEOUT);
-        let pinned = ctx.worktrees.git.run(pin).await;
+        let pinned = pin(&ctx.worktrees.git, checkout, &pins, &given.commit).await;
         pinned.map_err(|e| refused(e.to_string()))?;
     }
     let before = match &row.given {
         Some(before) => before.clone(),
         None => {
             let commit = head(ctx, &row.path).await?;
-            let before = code::adopt(ctx, &place, &commit, owner)
+            code::adopt(ctx, &place, &commit, owner)
                 .await
-                .map_err(refused)?;
-            // From here on it is no worktree of the registered repository, also after a crash. What
-            // earlier jobs changed in it is not said in their name.
-            say_nothing_of(&ctx.store, &row.path).map_err(not_recorded)?;
-            record_given(&ctx.store, row.epoch, &before).map_err(not_recorded)?;
-            forget_record(&ctx.worktrees.git, checkout, &row.path).await;
-            before
+                .map_err(refused)?
         }
     };
     code::keep(ctx, &place, &before, None)
@@ -598,6 +562,13 @@ async fn replace(
                 "what is there cannot be kept, so nothing was replaced: {why}"
             ))
         })?;
+    if row.given.is_none() {
+        // From here on it is no worktree of the registered repository, also after a crash. What
+        // earlier jobs changed in it is not said in their name.
+        say_nothing_of(&ctx.store, &row.path).map_err(not_recorded)?;
+        record_given(&ctx.store, row.epoch, &before).map_err(not_recorded)?;
+        forget_record(&ctx.worktrees.git, checkout, &row.path).await;
+    }
     let on_its_way = Given {
         unfinished: true,
         ..before.clone()
@@ -737,48 +708,32 @@ async fn create_locked(
             format!("worktree `{}` cannot be created: {e}", path.display()),
         ));
     }
-    if matches!(version, Version::Local(_)) {
-        let place = Place {
-            path: path.to_path_buf(),
-            epoch,
-            checkout: checkout.to_path_buf(),
-        };
-        let given = version.given(&commit);
-        if let Err(why) = code::fill(ctx, &place, &given, &pins(path, epoch, epoch), &owner).await {
-            if ctx.disk_low(&trees.root) {
-                return Err(disk_full());
-            }
-            let detail =
-                format!("repository `{repo}`: cannot check out the code sent along: {why}");
-            return Err(if code::may_work_later(&why) {
-                temporary(detail)
-            } else {
-                Rejection::new(RejectReason::WorkspaceUnavailable, detail)
-            });
+    let place = Place {
+        path: path.to_path_buf(),
+        epoch,
+        checkout: checkout.to_path_buf(),
+    };
+    let given = version.given(&trees.git, checkout, &commit).await?;
+    let pins = pins(path, epoch, epoch);
+    let filled = async {
+        if !matches!(version, Version::Local(_)) {
+            let pinned = pin(&trees.git, checkout, &pins, &commit).await;
+            pinned.map_err(|e| e.to_string())?;
         }
-        record_given(&ctx.store, epoch, &given).map_err(not_recorded)?;
-        return ready(ctx, path, commit, epoch).map_err(not_recorded);
-    }
-    let add = GitCommand::new(
-        checkout,
-        ["worktree", "add", "--quiet", "--detach", "--end-of-options"],
-    )
-    .arg(path)
-    .arg(&commit)
-    // Cleaning up reads what was checked out here from the worktree's reflog.
-    .setting("core.logAllRefUpdates=true")
-    .for_attempt(&owner);
-    if let Err(e) = trees.git.run(add).await {
+        code::fill(ctx, &place, &given, &pins, &owner).await
+    };
+    if let Err(why) = filled.await {
         if ctx.disk_low(&trees.root) {
             return Err(disk_full());
         }
-        let detail = format!("repository `{repo}`: cannot create the worktree: {e}");
-        return Err(if add_may_work_later(&e) {
+        let detail = format!("repository `{repo}`: cannot check out {version}: {why}");
+        return Err(if code::may_work_later(&why) {
             temporary(detail)
         } else {
             Rejection::new(RejectReason::WorkspaceUnavailable, detail)
         });
     }
+    record_given(&ctx.store, epoch, &given).map_err(not_recorded)?;
     ready(ctx, path, commit, epoch).map_err(not_recorded)
 }
 
@@ -802,17 +757,6 @@ fn ready(
         path: path.to_path_buf(),
         commit,
     })
-}
-
-/// Whether a failed `git worktree add` may succeed at another time: a filter that downloads
-/// files (Git LFS), missing objects of a partial clone, or another git at work.
-fn add_may_work_later(error: &GitError) -> bool {
-    let GitError::Failed(text) = error else {
-        return !matches!(error, GitError::Spawn(_));
-    };
-    ["filter", "promisor", "unable to access", ".lock"]
-        .iter()
-        .any(|sign| text.contains(sign))
 }
 
 /// Ends the git processes recorded for worktrees that were never used: an earlier run of

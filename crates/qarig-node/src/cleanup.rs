@@ -34,7 +34,7 @@ use crate::context::Context;
 use crate::db::DbError;
 use crate::executor::{AttemptIds, Executor};
 use crate::readahead::read_ahead;
-use crate::repos::{Git, GitCommand, GitError, local_refs, object_id};
+use crate::repos::{Git, GitCommand, GitError, known_below, local_refs, object_id};
 use crate::series;
 use crate::store::{NewEvent, epoch_i64, now_ms};
 use crate::worktree::{self, State, Worktree, detached, full_form, remove_tree};
@@ -343,12 +343,7 @@ async fn examine(
         // Whoever looks for them asks the hub, so it has to know the jobs, also when a person named the directory.
         asking::check_hub(ctx, &[&row.path], &uses, age, Doubt::KeepsIfAsked)
             .await
-            .map_err(|stays| match stays {
-                Stays::Because(why) => keep(format!(
-                    "it has changes, and nobody would find them again: {why}"
-                )),
-                other => other,
-            })?;
+            .map_err(not_found_again)?;
         let told: Vec<AttemptIds> = uses
             .iter()
             .filter(|used| !used.is_foreign())
@@ -406,13 +401,35 @@ async fn examine_code(
             row.repo
         )));
     };
-    code::keep(ctx, &row.place(&registered.path), given, None)
+    let place = row.place(&registered.path);
+    let kept = async {
+        let changes = code::keep(ctx, &place, given, None).await?;
+        code::check_kept(ctx, &place, &changes).await?;
+        Ok(changes)
+    };
+    let changes = kept
         .await
-        .map_err(|why| keep(format!("what is in it cannot be kept: {why}")))?;
+        .map_err(|why: String| keep(format!("what is in it cannot be kept: {why}")))?;
     if executor.uses(&row.path) {
         return Err(Stays::InTime);
     }
-    asking::check_hub(ctx, &[&row.path], &uses, age, doubt).await
+    if changes.bundle.is_none() {
+        return asking::check_hub(ctx, &[&row.path], &uses, age, doubt).await;
+    }
+    // Whoever looks for them asks the hub, so it has to know the jobs, also when a person named the directory.
+    asking::check_hub(ctx, &[&row.path], &uses, age, Doubt::KeepsIfAsked)
+        .await
+        .map_err(not_found_again)
+}
+
+/// Why changes keep a directory whose jobs the hub does not vouch for.
+fn not_found_again(stays: Stays) -> Stays {
+    match stays {
+        Stays::Because(why) => keep(format!(
+            "it has changes, and nobody would find them again: {why}"
+        )),
+        other => other,
+    }
 }
 
 /// Whether a worktree is still one of the repository it was made from: git in it reads that
@@ -769,7 +786,7 @@ async fn own_work(
         return Ok(None);
     }
     Ok(Some(code::Own {
-        known: known_below(look, &head).await?,
+        known: known_below(look.git, look.path, &head).await?,
         head,
         commits,
     }))
@@ -840,25 +857,6 @@ async fn lost_commits(look: &Look<'_>, local: &str) -> Result<(String, Vec<Strin
         );
     }
     Ok((head, lost))
-}
-
-/// The latest commits below `head`, or itself, that a remote-tracking branch or a tag leads to: whoever
-/// dispatched the job can have them. A branch in the owner's checkout is not enough for that.
-async fn known_below(look: &Look<'_>, head: &str) -> Result<Vec<String>, Stays> {
-    let args = [
-        "rev-list",
-        "--boundary",
-        head,
-        "--not",
-        "--remotes",
-        "--tags",
-    ];
-    let list = look.git.run(look.command(&args).limit(LIST_LIMIT)).await?;
-    if list.trim().is_empty() {
-        return Ok(vec![head.to_owned()]);
-    }
-    let below = list.lines().filter_map(|line| line.strip_prefix('-'));
-    Ok(below.filter_map(object_id).collect())
 }
 
 /// Whether the content of a file is not the commit's. With `index`, a file of its own that knows no
@@ -1105,31 +1103,62 @@ fn mark_removing(ctx: &Context, row: &Worktree, removing: bool) -> Result<(), Db
     Ok(())
 }
 
-/// Records that a worktree marked for removal stays. Should this fail, the next pass sees that
-/// nothing was renamed.
-fn unmark(ctx: &Context, row: &Worktree) {
-    if let Err(e) = mark_removing(ctx, row, false) {
-        tracing::error!(error = %e, "cannot record that a worktree stays");
+/// Puts directories out of the way before they are deleted, all of them or none: marks them (`mark`), so that after a
+/// crash a renamed one is known to be the node's, and renames them, which fails on Windows while a program uses something
+/// in one. Returns why they stay, if they do.
+fn take_away(dirs: &[&Path], mark: impl Fn(bool) -> Result<(), DbError>) -> Option<String> {
+    let there = |path: &Path| path.symlink_metadata().is_ok();
+    let forms: Vec<(&Path, PathBuf)> = dirs.iter().map(|dir| (*dir, removed_form(dir))).collect();
+    if let Some((_, way)) = forms.iter().find(|(_, form)| there(form)) {
+        return Some(format!("`{}` is in the way", way.display()));
     }
-}
-
-/// Removes an examined worktree: marks it, renames it, deletes it, then git's record.
-/// Renaming fails on Windows while a program uses something in it, and then nothing has
-/// happened. The mark comes first so that after a crash a renamed directory is known to be
-/// the node's. Returns why it stays, if it does.
-async fn remove(ctx: &Context, row: &Worktree, git_dir: Option<&Path>) -> Option<String> {
-    let renamed = removed_form(&row.path);
-    if renamed.symlink_metadata().is_ok() {
-        return Some(format!("`{}` is in the way", renamed.display()));
-    }
-    if let Err(e) = mark_removing(ctx, row, true) {
+    if let Err(e) = mark(true) {
         return Some(format!("its removal cannot be recorded: {e}"));
     }
-    if let Err(e) = std::fs::rename(&row.path, &renamed) {
-        unmark(ctx, row);
+    let present: Vec<_> = forms.iter().filter(|(dir, _)| there(dir)).collect();
+    for (done, (from, to)) in present.iter().enumerate() {
+        let Err(e) = std::fs::rename(from, to) else {
+            continue;
+        };
+        for (from, to) in &present[..done] {
+            if let Err(e) = std::fs::rename(to, from) {
+                // The mark stays, and with it the removal.
+                return Some(unfinished(to, &e));
+            }
+        }
+        // Should this fail, the next pass sees that nothing was renamed.
+        if let Err(e) = mark(false) {
+            tracing::error!(error = %e, "cannot record that a directory stays");
+        }
         return Some(format!("it is in use: {e}"));
     }
-    finish_removal(ctx, row, &renamed, git_dir).await
+    None
+}
+
+fn unfinished(left: &Path, error: &io::Error) -> String {
+    format!(
+        "its removal is not finished, `{}` is left: {error}",
+        left.display()
+    )
+}
+
+/// Deletes what [`take_away`] renamed. Returns why not, if it cannot.
+async fn delete(dirs: &[&Path]) -> Option<String> {
+    for dir in dirs {
+        let renamed = removed_form(dir);
+        if let Err(e) = remove_tree(&renamed, Duration::from_secs(1)).await {
+            return Some(unfinished(&renamed, &e));
+        }
+    }
+    None
+}
+
+/// Removes an examined worktree, then git's record. Returns why it stays, if it does.
+async fn remove(ctx: &Context, row: &Worktree, git_dir: Option<&Path>) -> Option<String> {
+    if let Some(why) = take_away(&[&row.path], |removing| mark_removing(ctx, row, removing)) {
+        return Some(why);
+    }
+    finish_removal(ctx, row, git_dir).await
 }
 
 /// Goes on with a removal a crash or an error interrupted.
@@ -1140,23 +1169,17 @@ async fn continue_removal(ctx: &Context, row: &Worktree) -> Option<String> {
     let renamed = removed_form(&row.path);
     if renamed.symlink_metadata().is_err() && row.path.symlink_metadata().is_ok() {
         // Marked, but not renamed. Someone may have used it since: examined again next time.
-        unmark(ctx, row);
+        if let Err(e) = mark_removing(ctx, row, false) {
+            tracing::error!(error = %e, "cannot record that a worktree stays");
+        }
         return None;
     }
-    finish_removal(ctx, row, &renamed, None).await
+    finish_removal(ctx, row, None).await
 }
 
-async fn finish_removal(
-    ctx: &Context,
-    row: &Worktree,
-    renamed: &Path,
-    git_dir: Option<&Path>,
-) -> Option<String> {
-    if let Err(e) = remove_tree(renamed, Duration::from_secs(1)).await {
-        return Some(format!(
-            "its removal is not finished, `{}` is left: {e}",
-            renamed.display()
-        ));
+async fn finish_removal(ctx: &Context, row: &Worktree, git_dir: Option<&Path>) -> Option<String> {
+    if let Some(why) = delete(&[&row.path]).await {
+        return Some(why);
     }
     let registered = ctx.config.repos.get(&row.repo).map(|r| r.path.as_path());
     if let Some(repo) = git_dir.or(registered) {

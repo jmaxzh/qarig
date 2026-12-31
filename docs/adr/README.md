@@ -29,7 +29,7 @@ A decision is changed by adding a new ADR that supersedes the old one, never by 
 | [0022](0022-m1a-review-decisions.md) | M1a review decisions: rejection backoff, Windows session 0, killing the hub; adoption and hub checks in M1b | Amended by 0024 |
 | [0023](0023-m1b-claude-code-telemetry-and-usage.md) | M1b: Claude Code runtime, telemetry receiver and usage of record | Accepted |
 | [0024](0024-m1b-hub-hardening.md) | M1b hub hardening: adoption preconditions, pausing every node, a proof for API clients | Amended by 0025 |
-| [0025](0025-m2-multiple-machines.md) | M2: several machines — installing nodes, tunnels, repositories, quotas, restores, cleaning up | Amended by 0029, 0032, 0037 |
+| [0025](0025-m2-multiple-machines.md) | M2: several machines — installing nodes, tunnels, repositories, quotas, restores, cleaning up | Amended by 0029, 0032, 0037, 0048 |
 | [0026](0026-qarig-real-device-acceptance.md) | The project is called qarig and is made for acceptance on real machines | Accepted |
 | [0027](0027-checks-and-evidence.md) | Checks: results one by one, evidence on the hub, a verdict that follows from them | Amended by 0031, 0036, 0039, 0042 |
 | [0028](0028-questions-messages-and-continuing.md) | Questions, messages and continuing: an acceptance run is a conversation | Accepted |
@@ -45,10 +45,11 @@ A decision is changed by adding a new ADR that supersedes the old one, never by 
 | [0038](0038-what-an-agent-is-told.md) | What an agent is told: work goes through qarig, and the machine picks its shell | Amended by 0047 |
 | [0039](0039-what-was-not-tried.md) | What was not tried: a check that passed in part is not passed | Amended by 0042 |
 | [0040](0040-repairing-the-environment.md) | Repairing the environment: a failed setup step is looked into before anybody is asked | Accepted |
-| [0041](0041-heavy-work-elsewhere.md) | Heavy work elsewhere: a command on the code as it is here, round after round | Amended by 0045, 0047 |
+| [0041](0041-heavy-work-elsewhere.md) | Heavy work elsewhere: a command on the code as it is here, round after round | Amended by 0045, 0047, 0048 |
 | [0042](0042-checks-of-commands.md) | Checks of commands: the caller says what it found, and the screen stays meanwhile | Accepted |
 | [0043](0043-sharing-a-machine.md) | Sharing a machine: a session ends only its own jobs, and a job can have a machine to itself | Accepted |
 | [0044](0044-programs-stay-with-the-screen.md) | What a command opens stays open as long as the screen is kept | Accepted |
 | [0045](0045-room-for-a-directory.md) | Room for a directory: kept from before a job starts until its series is over | Amended by 0046 |
-| [0046](0046-a-directory-made-again.md) | A directory made again: going on after what a job left is gone | Amended by 0047 |
-| [0047](0047-what-keeps-a-disk-full.md) | What keeps a disk full: changes in a worktree, old backups, and nobody told of qarig | Accepted |
+| [0046](0046-a-directory-made-again.md) | A directory made again: going on after what a job left is gone | Amended by 0047, 0048 |
+| [0047](0047-what-keeps-a-disk-full.md) | What keeps a disk full: changes in a worktree, old backups, and nobody told of qarig | Amended by 0048 |
+| [0048](0048-one-kind-of-directory.md) | One kind of directory for code: a repository of its own, also for a branch | Accepted |

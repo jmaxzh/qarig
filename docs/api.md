@@ -347,8 +347,8 @@ Both need the API token; the board's cookie is not enough ([ADR 0028](adr/0028-q
   Nothing is sent twice. `conflict`: the job does not run, its node is not connected or too old, or the question is another.
 - **`POST /jobs/{job}/continue`** with `ContinueRequest {prompt, ref, onlyUnfinished, newSession, agent, model, effort, title, timeoutS, clientRequestId,
   dispatcher}` makes a new job in the same task, on the same node, in the same directory; `JobView.continues` names the earlier one.
-  Its agent is a copy that remembers the earlier job. `ref` checks out another version first, only in a worktree qarig made and
-  only when no file git knows is changed. The checks are those the earlier job was asked for, with `onlyUnfinished` those of them that have not
+  Its agent is a copy that remembers the earlier job. `ref` checks out another version first, only in a directory qarig made;
+  what is there that git does not ignore is kept first, and when it cannot be the job is refused. The checks are those the earlier job was asked for, with `onlyUnfinished` those of them that have not
   passed; checks its agent `added` are the agent's text and not taken over. `newSession` starts a new agent there, told how the earlier job ended, and allows another `agent` or `model`; without `newSession` the session goes on with the model it ran with. `conflict`: the job has not
   ended, never ran, or has nothing left to do. What only the node can see, such as changed files, ends the new job as
   `infra_error`.

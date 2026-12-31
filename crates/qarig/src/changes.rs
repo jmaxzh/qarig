@@ -1,9 +1,10 @@
-//! What a job changed in the code that was sent along: waiting for it, fetching it and saying it
+//! What a job changed in the code of its directory: waiting for it, fetching it and saying it
 //! (`run --local`, `apply`, the MCP tools).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use qarig_protocol::Timestamp;
 use qarig_protocol::api::{CodeChangesView, JobView, SavedState, SavedView};
 use qarig_protocol::domain::{CHANGES_NOW_REF, JobState, NO_PUSH_WORDS, Outcome};
 use qarig_protocol::ids::JobId;
@@ -52,10 +53,20 @@ pub async fn arrived(
             Some(Outcome::Lost) => PATIENCE_WHEN_LOST,
             _ => PATIENCE,
         };
-        // Nothing will come of one that is not over, never ran, or got no code of ours.
+        // Nothing will come of one that is not over, never ran, or got no directory with a version of the code.
         let pointless =
-            view.state != JobState::Finished || view.started_at.is_none() || view.local.is_none();
-        if there || pointless || started.elapsed() >= limit.unwrap_or(patience).min(patience) {
+            view.state != JobState::Finished || view.started_at.is_none() || view.commit.is_none();
+        // A node before ADR 0048 says it of a `ref` only when the directory goes.
+        let silent = view.code_changes.is_none()
+            && view.local.is_none()
+            && view.finished_at.is_some_and(|at| {
+                Timestamp::now().unix_millis() - at.unix_millis() > PATIENCE.as_millis() as i128
+            });
+        if there
+            || pointless
+            || silent
+            || started.elapsed() >= limit.unwrap_or(patience).min(patience)
+        {
             return Ok(view);
         }
         tokio::time::sleep(pause).await;
@@ -208,8 +219,8 @@ pub fn text(view: &JobView, bundle: Option<&Path>) -> String {
     let job = view.id.get();
     let Some(changes) = &view.code_changes else {
         return format!(
-            "nothing is known of changes by job {job}. When it worked in the repository's own checkout or in a worktree \
-             (`--ref`), they are in its directory; those of a worktree are here once it was removed for its age\n"
+            "nothing is known of changes by job {job}. When it worked in a directory of the machine's owner, they are \
+             there. A machine with an older qarig says what was changed after `--ref` only when the directory is removed for its age\n"
         );
     };
     let mut text = match line(changes) {

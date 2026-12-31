@@ -20,7 +20,7 @@ use qarig_protocol::config::NodeConfig;
 use qarig_protocol::domain::SNAPSHOT_REF;
 use qarig_protocol::ids::{LeaseEpoch, RepoName};
 use qarig_protocol::node::RejectReason;
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 use crate::files::Code;
@@ -31,6 +31,12 @@ const MAX_STDERR_BYTES: usize = 16 * 1024;
 
 /// The most bytes kept of a git command's standard output unless the caller allows more.
 pub(crate) const MAX_STDOUT_BYTES: usize = 1024 * 1024;
+
+/// The most output read of a command that lists commits.
+const LIST_LIMIT: usize = 256 * 1024 * 1024;
+
+/// How long such a command may take.
+const LIST_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// How long the output pipes are read after git itself exited: a process it left behind
 /// (a credential cache, a shared ssh connection) may hold them open.
@@ -63,14 +69,16 @@ const OLDEST_GIT: (u32, u32) = (2, 31);
 
 /// Commands that run no hooks. Before every other one the hooks defined in the
 /// configuration are looked up and switched off.
-const WITHOUT_HOOKS: [&str; 16] = [
+const WITHOUT_HOOKS: [&str; 18] = [
     "--version",
     "bundle",
+    "check-attr",
     "check-ref-format",
     "commit-tree",
     "config",
     "diff-tree",
     "for-each-ref",
+    "hash-object",
     "log",
     "ls-files",
     "ls-remote",
@@ -124,6 +132,7 @@ pub(crate) struct GitCommand<'a> {
     dir: &'a Path,
     args: Vec<OsString>,
     settings: Vec<String>,
+    input: Option<Vec<u8>>,
     env: Vec<(OsString, OsString)>,
     limit: usize,
     timeout: Option<Duration>,
@@ -146,6 +155,7 @@ impl<'a> GitCommand<'a> {
                 .map(|a| a.as_ref().to_os_string())
                 .collect(),
             settings: Vec::new(),
+            input: None,
             env: Vec::new(),
             limit: MAX_STDOUT_BYTES,
             timeout: None,
@@ -176,6 +186,12 @@ impl<'a> GitCommand<'a> {
     /// Another environment variable.
     pub fn env(mut self, name: &str, value: impl AsRef<OsStr>) -> Self {
         self.env.push((name.into(), value.as_ref().to_os_string()));
+        self
+    }
+
+    /// What it reads from its standard input.
+    pub fn input(mut self, input: impl Into<Vec<u8>>) -> Self {
+        self.input = Some(input.into());
         self
     }
 
@@ -323,7 +339,10 @@ impl Git {
             .env("LANGUAGE", "")
             .envs(command.env.iter().map(|(k, v)| (k, v)))
             .envs(self.without_hooks(hooks))
-            .stdin(Stdio::null())
+            .stdin(match command.input {
+                Some(_) => Stdio::piped(),
+                None => Stdio::null(),
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         // git looks for a repository in the parents of the directory it starts in, unless
@@ -341,6 +360,12 @@ impl Git {
         }
         if let Some(on_spawn) = command.on_spawn {
             on_spawn(tree.identity());
+        }
+        if let Some((mut pipe, input)) = tree.take_stdin().zip(command.input) {
+            // It ends when git does; what git did not read it did not want.
+            tokio::spawn(async move {
+                let _ = pipe.write_all(&input).await;
+            });
         }
         let stdout = tokio::spawn(read_capped(tree.take_stdout(), command.limit));
         let stderr = tokio::spawn(read_capped(tree.take_stderr(), MAX_STDERR_BYTES));
@@ -912,6 +937,34 @@ pub(crate) async fn forget_local(git: &Git, repo: &Path, refs: &str) -> Result<(
             .await?;
     }
     Ok(())
+}
+
+/// The latest commits below `head`, or itself, that a remote-tracking branch or a tag leads to: whoever
+/// dispatched the job can have them. A commit only this machine's checkout has is not enough for that.
+pub(crate) async fn known_below(
+    git: &Git,
+    repo: &Path,
+    head: &str,
+) -> Result<Vec<String>, GitError> {
+    let args = [
+        "rev-list",
+        "--boundary",
+        head,
+        "--not",
+        "--remotes",
+        "--tags",
+    ];
+    let list = GitCommand::new(repo, args)
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .timeout(LIST_TIMEOUT)
+        .limit(LIST_LIMIT);
+    let list = git.run(list).await?;
+    if list.trim().is_empty() {
+        return Ok(vec![head.to_owned()]);
+    }
+    let below = list.lines().filter_map(|line| line.strip_prefix('-'));
+    Ok(below.filter_map(object_id).collect())
 }
 
 /// The full id of the commit `name` leads to in `repo`, if it is there.

@@ -261,8 +261,7 @@ impl Fixture {
             |r| r.get(0),
         )?;
         assert_eq!(rows, 1);
-        let records = std::fs::read_dir(self.app.join(".git").join("worktrees"))?.count();
-        assert_eq!(records, 1);
+        assert!(!self.app.join(".git").join("worktrees").exists());
         assert_eq!(self.git(&self.app, &["status", "--porcelain"])?, "");
 
         node.stop(Duration::from_secs(30))?;
@@ -429,7 +428,11 @@ async fn a_job_in_a_repository_runs_on_the_node_it_names() -> TestResult {
     let view = f.finished(never).await?;
     assert_eq!(view["outcome"], "infra_error", "{view}");
     // The two worktrees and the root's marker.
-    assert_eq!(std::fs::read_dir(&root)?.count(), 3);
+    eventually(PATIENCE, || async {
+        let left = std::fs::read_dir(&root).ok()?.count();
+        (left == 3).then_some(())
+    })
+    .await?;
     assert!(dir.join("b.txt").is_file());
 
     other.stop(Duration::from_secs(30))?;
@@ -475,9 +478,14 @@ async fn the_worktree_of_a_job_lost_in_a_restore_stays_until_it_may_go() -> Test
     let view = f.finished(job).await?;
     assert_eq!(view["outcome"], "completed", "{view}");
     let dir = PathBuf::from(view["workingDirectory"].as_str().unwrap_or_default());
-    // Everything is acknowledged, so the node will not report the job again.
+    // Everything is said and acknowledged, so the node will not report the job again.
     eventually(PATIENCE, || async {
         let db = f.cluster.node_db().ok()?;
+        let said = "SELECT count(*) FROM launches WHERE changes_said = 1";
+        let said: i64 = db.query_row(said, [], |r| r.get(0)).ok()?;
+        if said == 0 {
+            return None;
+        }
         let left: i64 = db
             .query_row("SELECT count(*) FROM outbox", [], |r| r.get(0))
             .ok()?;
@@ -640,7 +648,23 @@ async fn a_job_goes_on_where_another_stopped() -> TestResult {
     assert_eq!(view["commit"], json!(fixed));
     let dir = PathBuf::from(view["workingDirectory"].as_str().unwrap_or_default());
     assert_eq!(fixture.git(&dir, &["rev-parse", "HEAD"])?, fixed);
-    assert!(dir.join("notes.txt").exists() && dir.join("fix.txt").exists());
+    // What the first agent left was kept elsewhere, and the second one is told.
+    assert!(!dir.join("notes.txt").exists() && dir.join("fix.txt").exists());
+    let prompt = fixture
+        .cluster
+        .fake_codex_log()
+        .iter()
+        .rfind(|e| e["recv"]["method"] == "turn/start")
+        .and_then(|e| e["recv"]["params"]["input"][0]["text"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    assert!(prompt.contains("is not in it any more"), "{prompt}");
+    let kept = &fixture
+        .cluster
+        .api()?
+        .job(first["id"].as_u64().unwrap_or_default())
+        .await?["codeChanges"];
+    assert_eq!(kept["files"][0]["path"], "notes.txt", "{kept}");
 
     let log = fixture.cluster.fake_codex_log();
     let fork = log.iter().find(|e| e["recv"]["method"] == "thread/fork");
@@ -786,10 +810,10 @@ async fn a_job_goes_on_after_its_directory_was_removed() -> TestResult {
     f.cluster.shutdown().await
 }
 
-/// Changes nobody committed are somebody's work: no other version is checked out over them. A
+/// Changes that cannot be kept are not replaced by another version. A
 /// new session is told how the earlier job ended, and works where it did.
 #[tokio::test]
-async fn changed_files_are_not_overwritten_and_a_new_session_is_told_what_happened() -> TestResult {
+async fn what_cannot_be_kept_stays_and_a_new_session_is_told_what_happened() -> TestResult {
     let fixture = Fixture::start(|_, _| Ok(())).await?;
     let mut node = fixture.spawn_node()?;
     fixture.cluster.node_online().await?;
@@ -797,6 +821,9 @@ async fn changed_files_are_not_overwritten_and_a_new_session_is_told_what_happen
     fixture.fix()?;
     let dir = PathBuf::from(first["workingDirectory"].as_str().unwrap_or_default());
     std::fs::write(dir.join("a.txt"), "changed\n")?;
+    let inner = dir.join("inner");
+    fixture.git(&dir, &["init", "--quiet", "inner"])?;
+    fixture.commit(&inner, "x.txt", "x\n")?;
     let (status, body) = fixture.go_on(&first, json!({ "ref": "fix" })).await?;
     assert_eq!(status, 201, "{body}");
     let refused = fixture
@@ -805,23 +832,28 @@ async fn changed_files_are_not_overwritten_and_a_new_session_is_told_what_happen
     assert_eq!(refused["outcome"], "infra_error", "{refused}");
     let error = refused["untrusted"]["error"].as_str().unwrap_or_default();
     assert!(
-        error.contains("a.txt") && error.contains("not committed"),
+        error.contains("inner") && error.contains("nothing was replaced"),
         "{error}"
     );
     assert_eq!(std::fs::read_to_string(dir.join("a.txt"))?, "changed\n");
 
     // Nor in what an agent made of the worktree: git would run what that configuration names.
     fixture.git(&dir, &["checkout", "--quiet", "--", "a.txt"])?;
-    let dot_git = std::fs::read(dir.join(".git"))?;
+    std::fs::rename(&inner, fixture.base.join("inner"))?;
+    let aside = fixture.base.join("dot-git");
+    std::fs::rename(dir.join(".git"), &aside)?;
     let other = fixture.base.join("other");
     fixture.git(&fixture.base, &["init", "--quiet", &plain(&other)])?;
     let link = format!("gitdir: {}\n", plain(&other.join(".git")));
     std::fs::write(dir.join(".git"), link)?;
-    let (_, body) = fixture.go_on(&first, json!({ "ref": "fix" })).await?;
+    let (_, body) = fixture
+        .go_on(&first, json!({ "ref": "fix", "newSession": true }))
+        .await?;
     let job = body["job"].as_u64().unwrap_or_default();
     let refused = fixture.finished(job).await?;
-    assert_eq!(refused["outcome"], "infra_error", "{refused}");
-    std::fs::write(dir.join(".git"), dot_git)?;
+    assert_eq!(refused["outcome"], "completed", "{refused}");
+    // It is replaced without being read.
+    assert!(dir.join(".git").is_dir() && dir.join("fix.txt").is_file());
 
     write_fake_codex_script(&fixture.cluster.codex_home(), second_round())?;
     let (_, body) = fixture

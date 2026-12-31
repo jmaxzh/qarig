@@ -32,7 +32,7 @@
 ## 现在能做什么
 
 - **在真正要用的地方试**：每台机器上有一个小程序，在已登录用户的桌面会话里启动 Codex 或 Claude Code，所以 agent 能操作真实的窗口。用什么操作由你放行：Playwright、某个 MCP、Codex 的 computer use。
-- **测你指定的分支**：`--repo my-app --ref feature/login` 会在那台机器上拉取分支，给任务单独建一个 git worktree，不动你在那台机器上的代码目录。
+- **测你指定的分支**：`--repo my-app --ref feature/login` 会在那台机器上拉取分支，给任务单独建一个带自己仓库的目录，不动你在那台机器上的代码目录。
 - **重活放到有空间的机器上跑**：`qarig run --local -- pnpm test` 把一条命令放到有空间的机器上，用你现在的代码、在同一个子目录里跑。改完代码再 `qarig run --in 57 --local -- pnpm test`，就在装好依赖的目录里接着跑。命令改了哪些文件会列出来，`qarig apply 57` 写回本机；同一个文件你也改过，就一个都不写。那边不能推送，被换掉的内容留底 30 天。
 - **没推送的改动也能测**：`--local` 把工作目录现在的样子带过去，包括没推送的提交和没提交的改动，本机的分支和文件不会变。`--file setup.exe --file scripts/` 可以带上安装包、测试脚本或目录。结论里写明基于哪个提交、哪些文件还没提交。没被 git 忽略的新文件都会带上，注意别把 `.env` 带出去。
 - **自己直接操作，也能出验收报告**：`qarig run --check "A1=..."` 写明这条命令要验什么，看过结果后用 `qarig review 57 A1 passed --reason "看到了什么" --untested "没测哪些" --evidence shot.png` 逐项给结论，没给结论的算没测。加上 `--resource screen --hold`，两条命令之间屏幕一直留给你，打开的程序也不会关，最后一条结束 15 分钟后放开。
@@ -131,7 +131,7 @@ path = 'C:\src\my-repo'
 qarig dispatch --agent coder --repo my-repo --ref feature/login --prompt "Fix the failing login test."
 ```
 
-节点从 `origin` 拉取这个分支（也可以是标签或提交；不写 `--ref` 就用远端的默认分支），在新建的 git worktree 里运行任务，不动你自己的代码目录。最后一个任务结束一周后，节点会删掉这个 worktree。里面改过的文件和别处都没有的提交会先存 30 天，用 `qarig changes 任务编号 --out 目录` 取回；删不掉的 worktree，`qarig doctor` 会列出来。加 `--no-worktree` 则直接在你的代码目录里运行。
+节点从 `origin` 拉取这个分支（也可以是标签或提交；不写 `--ref` 就用远端的默认分支），在新建的目录里运行任务；这个目录有自己的仓库，不动你自己的代码目录，也不能从里面推送。最后一个任务结束一周后，节点会删掉它。里面的改动会先存 30 天，用 `qarig changes 任务编号 --out 目录` 取回；删不掉的目录，`qarig doctor` 会列出来。加 `--no-worktree` 则直接在你的代码目录里运行。
 
 **6. 让编排 agent 来派任务。** `qarig mcp` 向本机调度端提供 MCP 工具（`dispatch_job`、`wait_jobs`、`get_job`、`get_job_steps`、`stop_job` 等，见 [docs/api.md §7](docs/api.md#7-mcp-tools)）。
 

@@ -142,8 +142,8 @@ subdirectory, on the hub's machine and elsewhere.
    ├─ node-status.json       the running node's status (§4.4)
    ├─ node-token             user-only; written by `up` (local node) or `node install`
    ├─ secrets.toml           user-only: values of ${node:NAME} secrets (§4.1)
-   ├─ code/<lease epoch>/    the node's own git directory for a directory with code that was sent along
-   ├─ kept/<sha256>.bundle   what jobs changed in such directories, and in worktrees that were removed
+   ├─ code/<lease epoch>/    the node's own git directory for each directory with code
+   ├─ kept/<sha256>.bundle   what jobs changed in such directories
    ├─ incoming/              code sent along with jobs, while their worktrees are made
    ├─ bundles/<sha256>.tar   skill bundles fetched from the hub, verified (below)
    ├─ jobs/<job>-<attempt>-<epoch>/   attempt directories (qarig_runtimes::JobDir)
@@ -251,7 +251,7 @@ worktrees of a job that is still using them are never removed. The rules for rem
 `cleanup::series_dirs`, `cleanup::clean_job_dir` and `cleanup::asking` (what the hub is asked) in `qarig-node`, and `removal::answer`, `blobs::remove_expired`
 and `blobs::remove_over_limit` in the hub.
 
-A worktree is created in `<worktree_root>/<repo>-<job>-<lease epoch>`. git must be 2.31 or later (`doctor` checks it; tested
+The directory of a job with a repository is created in `<worktree_root>/<repo>-<job>-<lease epoch>`. git must be 2.31 or later (`doctor` checks it; tested
 with 2.56) and needs a remote named `origin` and a login that works without a prompt (an ssh agent, a credential helper
 that has the login). The file `.qarig-worktrees` in the worktree root is created on first use. If it is missing while
 worktrees are recorded there, jobs wait with `repo_unavailable`: mount the disk, or, if the worktrees were deleted by
