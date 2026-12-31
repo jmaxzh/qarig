@@ -480,6 +480,8 @@ pub(crate) async fn switch(
     let ctx = Arc::clone(ctx);
     if own {
         let given = version.given(&commit);
+        // The code sent along was fetched into such a ref.
+        let pinned = matches!(version, Version::Local(_));
         let row = worktree.clone();
         // Carried through, too: broken off, the directory would have no repository.
         let switching = tokio::spawn(async move {
@@ -488,7 +490,7 @@ pub(crate) async fn switch(
                 marker: &marker,
                 on_spawn: &|_| {},
             };
-            replace(&ctx, &row, &checkout, given, attempt, &owner).await
+            replace(&ctx, &row, &checkout, (given, pinned), attempt, &owner).await
         });
         return switching
             .await
@@ -531,12 +533,13 @@ pub(crate) async fn switch(
         .unwrap_or_else(|e| Err(temporary(format!("the checkout was broken off: {e}"))))
 }
 
-/// Puts other code into a directory with a repository of its own, or makes it one.
+/// Puts other code into a directory with a repository of its own, or makes it one. With `given` comes
+/// whether a ref of the attempt keeps it already.
 async fn replace(
     ctx: &Context,
     row: &Worktree,
     checkout: &Path,
-    given: Given,
+    (given, pinned): (Given, bool),
     attempt: LeaseEpoch,
     owner: &GitOwner<'_>,
 ) -> Result<String, Rejection> {
@@ -553,12 +556,14 @@ async fn replace(
         |e: DbError| temporary(format!("what is checked out cannot be recorded: {e}"));
     // Whatever version it is, the repository keeps it as long as the directory is there.
     let pins = pins(&row.path, row.epoch, attempt);
-    let pin = GitCommand::new(checkout, ["update-ref"])
-        .arg(format!("{pins}/code"))
-        .arg(&given.commit)
-        .timeout(RECORD_TIMEOUT);
-    let pinned = ctx.worktrees.git.run(pin).await;
-    pinned.map_err(|e| refused(e.to_string()))?;
+    if !pinned {
+        let pin = GitCommand::new(checkout, ["update-ref"])
+            .arg(format!("{pins}/code"))
+            .arg(&given.commit)
+            .timeout(RECORD_TIMEOUT);
+        let pinned = ctx.worktrees.git.run(pin).await;
+        pinned.map_err(|e| refused(e.to_string()))?;
+    }
     let before = match &row.given {
         Some(before) => before.clone(),
         None => {

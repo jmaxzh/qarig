@@ -7,7 +7,7 @@
 //! is updated instead of the index. Ignored files stay out. The same content on the same commit
 //! always gives the same commit, so that results of several machines are of one version.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -27,6 +27,9 @@ const REMOTE: &str = "origin";
 const AUTHOR: &str = "qarig";
 const AUTHOR_EMAIL: &str = "qarig@localhost";
 const MESSAGE: &str = "Changes that were not committed";
+
+/// How many threads read directories.
+const DIR_READERS: usize = 8;
 
 /// Environment variables that point git at another repository than the directory given.
 const REPOSITORY_VARS: [&str; 9] = [
@@ -168,25 +171,32 @@ pub(crate) fn parts(output: &[u8]) -> impl Iterator<Item = &[u8]> {
 /// The top of the repository `dir` lies in, and where in it `dir` is: names separated by `/`, empty
 /// for the top.
 pub fn place(dir: &Path) -> Result<(PathBuf, String), Failure> {
-    let git = Git { dir, instead: None };
-    let read = |what: &str| {
-        git.output(&["rev-parse", what], &[], None)
-            .map(|output| String::from_utf8_lossy(&output).trim_end().to_owned())
-            .map_err(|e| {
-                invalid(format!(
-                    "{} is not in the working directory of a git repository: {e}",
-                    dir.display()
-                ))
-            })
-    };
-    let top = PathBuf::from(read("--show-toplevel")?);
-    Ok((top, read("--show-prefix")?.trim_end_matches('/').to_owned()))
+    let read = Git { dir, instead: None }
+        .output(
+            &["rev-parse", "--show-toplevel", "--show-prefix"],
+            &[],
+            None,
+        )
+        .map_err(|e| {
+            invalid(format!(
+                "{} is not in the working directory of a git repository: {e}",
+                dir.display()
+            ))
+        })?;
+    let read = String::from_utf8_lossy(&read);
+    let mut lines = read.lines();
+    let top = PathBuf::from(lines.next().unwrap_or_default());
+    let place = lines.next().unwrap_or_default().trim_end_matches('/');
+    Ok((top, place.to_owned()))
 }
 
 /// Where in the repository a command is to run that is called in `dir`, as [`place`] says it. Git
 /// must know a file there: a directory without one does not go along.
 pub fn place_to_run(dir: &Path) -> Result<String, Failure> {
     let (_, place) = place(dir)?;
+    if place.is_empty() {
+        return Ok(place);
+    }
     let git = Git { dir, instead: None };
     let files = [
         "ls-files",
@@ -197,7 +207,7 @@ pub fn place_to_run(dir: &Path) -> Result<String, Failure> {
         ".",
     ];
     let files = git.output(&files, &[], None).map_err(|e| git.failed(&e))?;
-    if !place.is_empty() && files.is_empty() {
+    if files.is_empty() {
         return Err(invalid(format!(
             "{} does not go along: it has no file that git does not ignore",
             dir.display()
@@ -223,15 +233,7 @@ pub fn take(dir: &Path, temp: &Path, always: bool) -> Result<Snapshot, Failure> 
         let what = what.to_path_buf();
         move |e: std::io::Error| Failure::internal(format!("{}: {e}", what.display()))
     };
-    let top = Git { dir, instead: None }
-        .output(&["rev-parse", "--show-toplevel"], &[], None)
-        .map_err(|e| {
-            invalid(format!(
-                "{} is not in the working directory of a git repository: {e}",
-                dir.display()
-            ))
-        })?;
-    let top = PathBuf::from(String::from_utf8_lossy(&top).trim_end());
+    let (top, _) = place(dir)?;
     let real = Git {
         dir: &top,
         instead: None,
@@ -240,13 +242,24 @@ pub fn take(dir: &Path, temp: &Path, always: bool) -> Result<Snapshot, Failure> 
         .output(&["rev-parse", "--verify", "HEAD^{commit}"], &[], None)
         .map_err(|_| invalid(format!("{} has no commit yet", top.display())))?;
     let base = String::from_utf8_lossy(&base).trim().to_owned();
-    let path_of = |name: &str| -> Result<PathBuf, Failure> {
-        Ok(top.join(real.run(&["rev-parse", "--git-path", name])?))
+    let facts = real.run(&[
+        "rev-parse",
+        "--show-object-format",
+        "--git-path",
+        "objects",
+        "--git-path",
+        "shallow",
+        "--git-path",
+        "index",
+    ])?;
+    let facts: Vec<&str> = facts.lines().collect();
+    let [format, objects_path, shallow, real_index] = facts[..] else {
+        return Err(real.failed("git did not say where its files are"));
     };
+    let (shallow, real_index) = (top.join(shallow), top.join(real_index));
 
     // A repository of our own that borrows the objects of the real one.
     let own = temp.join("repository.git");
-    let format = real.run(&["rev-parse", "--show-object-format"])?;
     Git {
         dir: temp,
         instead: None,
@@ -260,7 +273,7 @@ pub fn take(dir: &Path, temp: &Path, always: bool) -> Result<Snapshot, Failure> 
         own.as_os_str(),
     ])?;
     let objects = own.join("objects");
-    let borrowed = path_of("objects")?;
+    let borrowed = top.join(objects_path);
     let borrowed = std::fs::canonicalize(&borrowed).map_err(io(&borrowed))?;
     let borrowed = qarig_platform::paths::plain(&borrowed);
     let borrowed = borrowed
@@ -269,13 +282,12 @@ pub fn take(dir: &Path, temp: &Path, always: bool) -> Result<Snapshot, Failure> 
     let info = objects.join("info");
     std::fs::create_dir_all(&info).map_err(io(&info))?;
     std::fs::write(info.join("alternates"), format!("{borrowed}\n")).map_err(io(&info))?;
-    let shallow = path_of("shallow")?;
     if shallow.is_file() {
         std::fs::copy(&shallow, own.join("shallow")).map_err(io(&shallow))?;
     }
 
     let index = temp.join("index");
-    copy_index(&path_of("index")?, &index)?;
+    copy_index(&real_index, &index)?;
     let working = Git {
         dir: &top,
         instead: Some((&index, &objects)),
@@ -412,23 +424,15 @@ fn commit_of_everything(git: &Git<'_>, top: &Path, base: &str) -> Result<String,
             top.display()
         )));
     }
-    refuse_lfs(
-        git,
-        &list(&[
-            "ls-files",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "-z",
-        ])?,
-    )?;
     // Files git was told not to look at are taken as they are, too. One with an `S` that is not
     // there was left out by a sparse checkout.
-    let mut hidden = Vec::new();
+    let (mut hidden, mut names) = (Vec::new(), Vec::new());
     for entry in parts(&list(&["ls-files", "-v", "-z"])?) {
         let (Some(tag), Some(name)) = (entry.first(), entry.get(2..)) else {
             continue;
         };
+        names.extend_from_slice(name);
+        names.push(0);
         let there = || {
             let name = String::from_utf8_lossy(name);
             top.join(name.as_ref()).symlink_metadata().is_ok()
@@ -438,6 +442,40 @@ fn commit_of_everything(git: &Git<'_>, top: &Path, base: &str) -> Result<String,
             hidden.extend_from_slice(name);
             hidden.push(0);
         }
+    }
+    // Both only look. `ls-files --others` finds the same as `status` and takes three times as long
+    // on Windows.
+    let new_files = || {
+        let mut status = vec!["-c", "filter.lfs.clean=", "-c", "filter.lfs.process="];
+        status.extend([
+            "-c",
+            "filter.lfs.required=false",
+            "status",
+            "--porcelain=v1",
+        ]);
+        status.extend(["-z", "--untracked-files=all", "--no-renames"]);
+        status.push("--ignore-submodules=all");
+        let mut names = Vec::new();
+        for entry in parts(&list(&status)?) {
+            if let Some(name) = entry.strip_prefix(b"?? ") {
+                names.extend_from_slice(name);
+                names.push(0);
+            }
+        }
+        Ok::<_, Failure>(names)
+    };
+    let (known, others) = std::thread::scope(|scope| {
+        let known = scope.spawn(|| refuse_lfs(git, &names));
+        let others = new_files();
+        let known = known
+            .join()
+            .unwrap_or_else(|_| Err(Failure::internal("a check of the files broke off")));
+        (known, others)
+    });
+    known?;
+    let others = others?;
+    if !others.is_empty() {
+        refuse_lfs(git, &others)?;
     }
     if !hidden.is_empty() {
         for flag in ["--no-assume-unchanged", "--no-skip-worktree"] {
@@ -524,34 +562,44 @@ fn refuse_lfs(git: &Git<'_>, names: &[u8]) -> Result<(), Failure> {
 /// A file or directory whose name differs only in case from the one git knows, which git does
 /// not notice where the file system ignores case: git's name and the one here.
 fn renamed_by_case(top: &Path, names: &[String]) -> Option<(String, String)> {
-    let mut listed: HashMap<&str, HashSet<String>> = HashMap::new();
-    let mut seen: HashSet<&str> = HashSet::new();
+    // Directories, and what git knows in each.
+    let mut known: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for name in names {
         let ends = name.match_indices('/').map(|(at, _)| at);
         for end in ends.chain([name.len()]) {
             let path = &name[..end];
-            if !seen.insert(path) {
-                continue;
-            }
             let (parent, last) = path.rsplit_once('/').unwrap_or(("", path));
-            let here = listed.entry(parent).or_insert_with(|| {
-                std::fs::read_dir(top.join(parent))
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                    .collect()
-            });
-            if here.contains(last) {
-                continue;
-            }
-            let wanted = last.to_lowercase();
-            if let Some(other) = here.iter().find(|name| name.to_lowercase() == wanted) {
-                return Some((path.to_owned(), other.clone()));
-            }
+            known.entry(parent).or_default().insert(last);
         }
     }
-    None
+    let renamed = |parent: &str, known: &BTreeSet<&str>| {
+        let here: HashSet<String> = std::fs::read_dir(top.join(parent))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        known.iter().find_map(|last| {
+            if here.contains(*last) {
+                return None;
+            }
+            let wanted = last.to_lowercase();
+            let other = here.iter().find(|name| name.to_lowercase() == wanted)?;
+            let slash = if parent.is_empty() { "" } else { "/" };
+            Some((format!("{parent}{slash}{last}"), other.clone()))
+        })
+    };
+    let known: Vec<(&str, BTreeSet<&str>)> = known.into_iter().collect();
+    let share = known.len().div_ceil(DIR_READERS).max(1);
+    std::thread::scope(|scope| {
+        let readers: Vec<_> = known
+            .chunks(share)
+            .map(|dirs| scope.spawn(|| dirs.iter().find_map(|(dir, known)| renamed(dir, known))))
+            .collect();
+        // All of them are waited for; the first in order counts.
+        let found: Vec<_> = readers.into_iter().map(|reader| reader.join()).collect();
+        found.into_iter().find_map(|found| found.ok().flatten())
+    })
 }
 
 /// The files that differ between two commits: the first ones, and how many there are.
@@ -578,8 +626,6 @@ fn changed(git: &Git<'_>, base: &str, commit: &str) -> Result<(Vec<String>, u32)
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use super::*;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;

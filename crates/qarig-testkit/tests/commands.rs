@@ -107,6 +107,38 @@ async fn a_command_brings_back_its_output_and_exit_code() -> TestResult {
     cluster.shutdown().await
 }
 
+/// Of a long output the end comes back, where a test run says how it went.
+#[tokio::test]
+async fn the_end_of_a_long_output_comes_back() -> TestResult {
+    let (cluster, dir) = cluster((true, true)).await?;
+    let api = cluster.api()?;
+    let lines: String = (0..3000).map(|n| format!("line {n}\n")).collect();
+    std::fs::write(dir.join("long.txt"), format!("{lines}458 passed\n"))?;
+    let command = [
+        "git",
+        "-c",
+        "core.pager=cat",
+        "grep",
+        "--no-index",
+        "-h",
+        "",
+        "long.txt",
+    ];
+    let job = started(&cluster, &dir, &command).await?;
+    let view = api.finished(job).await?;
+    let message = view["untrusted"]["finalMessage"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        message.starts_with("exit code 0 (the end of the output)\n\nline "),
+        "{message}"
+    );
+    assert!(message.trim_end().ends_with("line 2999\n458 passed"));
+    assert!(message.len() <= 16 * 1024, "{}", message.len());
+    assert_eq!(view["untrusted"]["finalMessageTruncated"], true);
+    cluster.shutdown().await
+}
+
 /// A command that has the machine to itself runs after what was there and before what came later, and
 /// never next to either.
 #[tokio::test]
