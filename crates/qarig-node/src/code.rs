@@ -1116,8 +1116,11 @@ async fn with_pointers(look: &Look<'_>, names: &[&str]) -> Result<Vec<String>, P
     let facts = look.git.run(command).await.map_err(said)?;
     let facts: Vec<&str> = facts.split('\0').collect();
     let mut same = Vec::new();
-    for fact in facts.chunks_exact(3).filter(|fact| fact[2] == "lfs") {
-        let name = fact[0];
+    for [name, _, filter] in facts.as_chunks::<3>().0 {
+        let name = *name;
+        if *filter != "lfs" {
+            continue;
+        }
         let file = look.place.path.join(name).symlink_metadata();
         if !file.is_ok_and(|meta| meta.is_file()) {
             continue;
