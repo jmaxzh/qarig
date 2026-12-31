@@ -71,7 +71,8 @@ pub enum Command {
     /// Say what you found out about a check of a command, or change the result an agent reported,
     /// which stays recorded.
     Review(ReviewArgs),
-    /// Let others use the screen or the phone that `run --hold` keeps, before its time is up.
+    /// Let others use the screen or the phone that `run --hold` keeps, and close what was left open for
+    /// it, before its time is up.
     Release(ReleaseArgs),
     /// Answer the question a job's agent asked.
     Answer(AnswerArgs),
@@ -457,9 +458,10 @@ pub struct RunCommandArgs {
     /// An exclusive resource it needs, for example `screen` (repeatable).
     #[arg(long = "resource", value_name = "NAME", value_parser = parse_checked::<ResourceName>)]
     pub resources: Vec<ResourceName>,
-    /// Keep what `--resource` names between this command and those that go on from it (`--in`), so that
-    /// nobody else takes the screen while you look at the result. It is free 15 minutes after the
-    /// last of them ended, or with `qarig release`.
+    /// Keep what `--resource` names, and open what the command leaves running, for the commands that
+    /// go on from it (`--in`): the window is still there and nobody else takes the screen while you
+    /// look at the result. Without it everything a command started ends with it. It is over 15
+    /// minutes after the last of them ended, or with `qarig release`.
     #[arg(long)]
     pub hold: bool,
     /// Something to find out with it, as `ID=TITLE` (repeatable). The exit code decides nothing: look at

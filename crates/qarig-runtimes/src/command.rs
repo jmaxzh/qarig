@@ -24,7 +24,7 @@ use qarig_protocol::node::{ExitInfo, ProcessEnd, ProcessIdentity};
 use qarig_protocol::steps::{PlanEntry, PlanEntryStatus, StepPayload, ToolKind, ToolStatus};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::RuntimeError;
@@ -375,20 +375,28 @@ impl Tail {
     }
 }
 
-/// Archives a stream line by line and hands the lines on as text, without colours.
+/// Archives a stream line by line and hands the lines on as text, without colours. After `leave`
+/// it only empties the stream: a program that goes on would fail to print otherwise.
 async fn read<R: AsyncRead + Unpin>(
     stream: Option<R>,
     direction: Direction,
     io: Arc<SessionIo>,
     lines: mpsc::Sender<String>,
+    mut leave: watch::Receiver<bool>,
 ) {
     let Some(stream) = stream else { return };
     let mut reader = BufReader::new(stream);
     loop {
         let mut line = Vec::new();
-        match reader.read_until(b'\n', &mut line).await {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {}
+        let read = tokio::select! {
+            biased;
+            _ = leave.wait_for(|left| *left) => None,
+            read = reader.read_until(b'\n', &mut line) => Some(read),
+        };
+        match read {
+            None => break,
+            Some(Ok(0) | Err(_)) => return,
+            Some(Ok(_)) => {}
         }
         while matches!(line.last(), Some(b'\n' | b'\r')) {
             line.pop();
@@ -403,9 +411,12 @@ async fn read<R: AsyncRead + Unpin>(
             .await
             .is_err()
         {
-            return;
+            break;
         }
     }
+    // The session's events only end when nobody holds them any more.
+    drop((io, lines));
+    let _ = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await;
 }
 
 /// `text` without terminal control sequences.
@@ -456,8 +467,8 @@ impl Ran {
     }
 }
 
-/// Waits for a program, showing its output meanwhile, and ends what it leaves running. In the
-/// steps it is the tool call `call_id`.
+/// Waits for a program, showing its output meanwhile, and ends what it leaves running, or hands it
+/// over ([`SessionIo::left`]). In the steps it is the tool call `call_id`.
 async fn watch(
     mut tree: ProcessTree,
     call_id: &str,
@@ -483,18 +494,21 @@ async fn watch(
         )
         .await;
     let (sender, mut lines) = mpsc::channel(256);
+    let (leave, left) = watch::channel(false);
     let readers = [
         tokio::spawn(read(
             tree.take_stdout(),
             Direction::Recv,
             Arc::clone(io),
             sender.clone(),
+            left.clone(),
         )),
         tokio::spawn(read(
             tree.take_stderr(),
             Direction::Stderr,
             Arc::clone(io),
             sender,
+            left,
         )),
     ];
     let mut tail = Tail::default();
@@ -536,10 +550,19 @@ async fn watch(
             break;
         }
     }
-    // What it left running holds the output; nothing of a job outlives it.
-    let _ = tree.kill_tree(KILL_TIMEOUT).await;
-    for reader in readers {
-        reader.abort();
+    let keep = match &io.left {
+        Some(place) if !was_stopped && tree.descendants_alive().unwrap_or(false) => Some(place),
+        _ => None,
+    };
+    if let Some(place) = keep {
+        leave.send_replace(true);
+        place.put(tree);
+    } else {
+        // What it left running holds the output; nothing of a job outlives it.
+        let _ = tree.kill_tree(KILL_TIMEOUT).await;
+        for reader in readers {
+            reader.abort();
+        }
     }
     while let Ok(line) = lines.try_recv() {
         tail.push(line);

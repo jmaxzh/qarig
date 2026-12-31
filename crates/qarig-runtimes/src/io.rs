@@ -7,7 +7,9 @@
 
 use std::path::PathBuf;
 use std::process::ExitStatus;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use qarig_platform::ProcessTree;
 use qarig_protocol::Timestamp;
 use qarig_protocol::domain::VerdictReport;
 use qarig_protocol::ids::{AttemptNo, SessionId, TurnId};
@@ -39,6 +41,25 @@ pub struct SessionIo {
     /// Known secret values, masked in everything that leaves the node. The archive
     /// masks with the same set.
     pub redactor: Redactor,
+    /// Where a command leaves what it started and what still runs when it ends. `None`: it is
+    /// ended with the command.
+    pub left: Option<LeftRunning>,
+}
+
+/// The programs a command left running, for whoever started the command.
+#[derive(Debug, Clone, Default)]
+pub struct LeftRunning(Arc<Mutex<Option<ProcessTree>>>);
+
+impl LeftRunning {
+    /// Leaves a tree whose root has ended.
+    pub fn put(&self, tree: ProcessTree) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(tree);
+    }
+
+    /// Takes what was left. Dropping it ends it.
+    pub fn take(&self) -> Option<ProcessTree> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
 }
 
 /// Something a session reports. Sent in the order it happened.

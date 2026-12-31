@@ -48,3 +48,4 @@ A decision is changed by adding a new ADR that supersedes the old one, never by 
 | [0041](0041-heavy-work-elsewhere.md) | Heavy work elsewhere: a command on the code as it is here, round after round | Accepted |
 | [0042](0042-checks-of-commands.md) | Checks of commands: the caller says what it found, and the screen stays meanwhile | Accepted |
 | [0043](0043-sharing-a-machine.md) | Sharing a machine: a session ends only its own jobs, and a job can have a machine to itself | Accepted |
+| [0044](0044-programs-stay-with-the-screen.md) | What a command opens stays open as long as the screen is kept | Accepted |

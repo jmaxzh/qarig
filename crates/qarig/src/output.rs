@@ -320,7 +320,8 @@ pub fn after_command(job: &JobView) -> String {
     if let Some(line) = held_line(job) {
         let _ = writeln!(
             out,
-            "{line}; go on with: qarig run --in {id} -- COMMAND, or let go of it: qarig release {id}"
+            "{line}, with the programs left open there; go on with: qarig run --in {id} -- COMMAND, or let go of it \
+             and close them: qarig release {id}"
         );
     }
     out

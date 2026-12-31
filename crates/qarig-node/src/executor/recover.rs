@@ -21,6 +21,7 @@ impl Executor {
             }
             Err(e) => tracing::error!(error = %e, "cannot read launch records"),
         }
+        self.end_kept_by_an_earlier_run().await;
         let rows = match self.ctx.store.open_launches() {
             Ok(rows) => rows,
             Err(e) => {
@@ -64,11 +65,44 @@ impl Executor {
                 // Recovered after a restart: the node holds no quota of that time.
                 quota_end: None,
                 checks: vec![],
+                left: None,
             };
             self.commit_finished(ids, end, None, "lost").await;
             lost.push(ids);
         }
         lost
+    }
+
+    /// Programs an earlier run kept open for the next command of a series: nobody waits for them any
+    /// more. (On Windows they ended with it.)
+    async fn end_kept_by_an_earlier_run(&self) {
+        let rows = match self.ctx.store.kept_running() {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::error!(error = %e, "cannot read launch records");
+                return;
+            }
+        };
+        let boot = self.ctx.store.boot_id().as_str().to_owned();
+        for row in rows {
+            let recorded = self.recorded(&row);
+            match qarig_platform::kill_recorded_tree(&recorded, &boot, RECOVERY_KILL_TIMEOUT).await
+            {
+                Ok(RecordedTree::Gone | RecordedTree::Killed) => {
+                    if let Err(e) = self.note_kept(LeaseEpoch::new(row.lease_epoch), false) {
+                        tracing::warn!(error = %e, "cannot record that kept programs are ended");
+                    }
+                }
+                other => {
+                    tracing::warn!(
+                        ?other,
+                        epoch = row.lease_epoch,
+                        "kept programs may still run"
+                    );
+                    self.keep_busy(&row, recorded);
+                }
+            }
+        }
     }
 
     /// Keeps the resources of an ended attempt busy until its processes are gone.

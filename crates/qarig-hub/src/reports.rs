@@ -592,7 +592,13 @@ pub(crate) fn review(
             .iter()
             .any(|row| row.id.as_str() == check)
         {
-            return Err(Fail::not_found("check", check));
+            return Err(match check_of_series(tx, &found, check)? {
+                Some(first) => Fail::invalid(
+                    Some("job"),
+                    format!("check {check} was given with #{first}: say there what you found; files of #{job} can show it"),
+                ),
+                None => Fail::not_found("check", check),
+            });
         }
         if found.is_command() {
             conclude(tx, &found, check, request, &by, now)?;
@@ -612,6 +618,24 @@ pub(crate) fn review(
         fx.job(job);
         job_report(tx, job, now)
     })
+}
+
+/// The latest other command of the job's series that has this check.
+fn check_of_series(
+    conn: &Connection,
+    job: &store::JobCore,
+    check: &str,
+) -> Result<Option<u64>, Fail> {
+    let found = conn
+        .query_row(
+            "SELECT c.job FROM job_checks c JOIN jobs j ON j.id = c.job
+              WHERE coalesce(j.series, j.id) = ?1 AND j.id <> ?2 AND j.runtime = 'command' AND c.check_id = ?3
+              ORDER BY j.id DESC LIMIT 1",
+            params![i64_of(job.series), i64_of(job.id), check],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(found.map(u64_of))
 }
 
 /// Records what the caller of a command found out about one of its checks, as an agent reports it:

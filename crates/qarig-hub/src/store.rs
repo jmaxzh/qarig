@@ -676,6 +676,7 @@ pub(crate) fn start_job_frame(
         save: job.save.clone(),
         files,
         setup: job.setup.map(|setup| setup_from(conn, setup)).transpose()?,
+        keep: crate::holds::keep(conn, job)?,
     }))
 }
 

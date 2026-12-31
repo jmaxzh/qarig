@@ -17,7 +17,7 @@ use qarig_protocol::ids::{
 use qarig_protocol::node::blob::BlobRef;
 use qarig_protocol::node::limits::{MAX_FRAME_BYTES, MAX_PROMPT_BYTES};
 use qarig_protocol::node::{
-    ContinueFrom, FrameError, HubFrame, JobKey, StartJob, StopReason, encode_frame,
+    ContinueFrom, FrameError, HubFrame, JobKey, KeepRunning, StartJob, StopReason, encode_frame,
 };
 use qarig_protocol::usage::TokenCounts;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -1377,6 +1377,10 @@ fn check_frame_size(core: &Core, new: &NewJob<'_>) -> Result<(), Fail> {
         places: true,
         save: new.save.to_vec(),
         subdirectory: new.subdirectory.map(str::to_owned),
+        keep: new.hold.then_some(KeepRunning {
+            series: JobId::new(u64::MAX),
+            for_s: u32::MAX,
+        }),
     });
     match encode_frame(&frame) {
         Ok(_) => Ok(()),

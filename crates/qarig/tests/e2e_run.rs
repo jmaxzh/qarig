@@ -349,6 +349,11 @@ async fn the_caller_is_told_what_is_left_to_do() -> TestResult {
     assert!(shown.contains("verdict:   blocked"), "{shown}");
     assert!(shown.contains("holds:     phone"), "{shown}");
 
+    // The file follows the end of the command.
+    f.cluster
+        .api()?
+        .job_until(1, |view| view["saved"][0]["state"] == "available")
+        .await?;
     let saved = f.cli(&["report", "1", "--out", "evidence"]).await?;
     assert!(saved.status.success(), "{}", text(&saved.stderr));
     let said = f

@@ -170,6 +170,20 @@
       "required": [
         "type"
       ]
+    },
+    {
+      "description": "End what the commands of a series left running (protocol 1.14).",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "let_go"
+        }
+      },
+      "$ref": "#/$defs/LetGo",
+      "required": [
+        "type"
+      ]
     }
   ],
   "$defs": {
@@ -591,6 +605,26 @@
         "text"
       ]
     },
+    "KeepRunning": {
+      "description": "How long the programs a command leaves running stay open (protocol 1.14). They end with\n`let_go`, with the time, before a job of another series that needs one of the command's devices\nstarts, and with the node program.",
+      "type": "object",
+      "properties": {
+        "forS": {
+          "description": "How long after the last job of the series they stay, in seconds, when the node hears\nnothing from the hub.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "series": {
+          "description": "The first job of the series: the jobs that go on from each other.",
+          "$ref": "#/$defs/JobId"
+        }
+      },
+      "required": [
+        "series",
+        "forS"
+      ]
+    },
     "Label": {
       "description": "A scheduling label: `[a-z0-9][a-z0-9._-]{0,63}`.",
       "type": "string",
@@ -601,6 +635,19 @@
       "type": "integer",
       "format": "uint64",
       "minimum": 0
+    },
+    "LetGo": {
+      "description": "The devices of a series are free for others (protocol 1.14): the node ends the programs its\ncommands left running, and keeps none of a command of it that still runs.",
+      "type": "object",
+      "properties": {
+        "series": {
+          "description": "The first job of the series.",
+          "$ref": "#/$defs/JobId"
+        }
+      },
+      "required": [
+        "series"
+      ]
     },
     "MessageId": {
       "description": "A message for the agent of a running job, given by the hub. The node takes each only once.",
@@ -1148,6 +1195,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/JobKey"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "keep": {
+          "description": "What the command leaves running stays open for the commands that go on from it (protocol\n1.14): its devices are kept for them. `None`: nothing of a job outlives it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeepRunning"
             },
             {
               "type": "null"

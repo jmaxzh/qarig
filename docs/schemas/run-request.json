@@ -46,7 +46,7 @@
       }
     },
     "hold": {
-      "description": "Whether `resources` stay with this command and those that go on from it (`in`) between two of\nthem, until 15 minutes after the last one ended or `POST /jobs/{job}/release`. With `in` they\nand this are taken over from a job that has it.",
+      "description": "Whether `resources`, and the programs the commands leave open, stay with this command and those\nthat go on from it (`in`) between two of them, until 15 minutes after the last one ended or `POST /jobs/{job}/release`. With `in` they\nand this are taken over from a job that has it.",
       "type": "boolean"
     },
     "in": {

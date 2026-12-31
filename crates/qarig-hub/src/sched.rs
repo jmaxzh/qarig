@@ -803,6 +803,17 @@ pub(crate) fn availability(
             return Err(Block::Resource(resource.to_string(), *held_by));
         }
     }
+    // What it left running stays open until it lets go: that is not a machine to itself. The machine
+    // is not kept meanwhile, or the commands that go on there could not.
+    if alone
+        && let Some((resource, holder)) = state
+            .held
+            .iter()
+            .filter(|(_, holder)| needs.of_series != Some(holder.series))
+            .min_by_key(|(_, holder)| holder.job)
+    {
+        return Err(Block::Resource(resource.clone(), Some(holder.job)));
+    }
     if alone && state.running + state.commands > 0 {
         return Err(Block::Others(state.oldest));
     }
@@ -1990,6 +2001,23 @@ mod tests {
         let mut setup = alone.clone();
         setup.setup_only = true;
         assert_eq!(block(&used, &setup), Ok(()));
+
+        // Nor is a machine with what a series keeps open there.
+        let held = NodeState {
+            held: HashMap::from([(
+                "phone".to_owned(),
+                crate::holds::Holder { series: 5, job: 6 },
+            )]),
+            ..ready.clone()
+        };
+        let mut next = alone.clone();
+        next.of_series = Some(5);
+        assert_eq!(block(&held, &next), Ok(()));
+        next.of_series = Some(8);
+        assert_eq!(
+            block(&held, &next),
+            Err(Block::Resource("phone".to_owned(), Some(6)))
+        );
 
         let kept = NodeState {
             kept_for: Some(7),

@@ -27,6 +27,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0006_series.sql"),
     include_str!("../migrations/0007_removal.sql"),
     include_str!("../migrations/0008_code.sql"),
+    include_str!("../migrations/0009_left_running.sql"),
 ];
 
 /// The schema version this build writes and reads.
@@ -196,7 +197,7 @@ mod tests {
         )
         .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(migrate(&mut conn).ok(), Some(SCHEMA_VERSION));
-        assert_eq!(SCHEMA_VERSION, 8);
+        assert_eq!(SCHEMA_VERSION, 9);
         let states: Vec<[String; 3]> = conn
             .prepare(
                 "SELECT raw_output_state, transcript_state, otel_state FROM job_dirs ORDER BY job",

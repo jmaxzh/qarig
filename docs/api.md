@@ -384,7 +384,7 @@ program without an agent ([ADR 0033](adr/0033-commands-without-an-agent.md), [AD
 - **`alone`**, for an agent `requires.alone`: it has the node to itself ([ADR 0043](adr/0043-sharing-a-machine.md)).
 - **`checks`**: what to find out with it (§3.5).
 - **`hold`**: `resources` stay with this command and those that go on from it with `in`, which take them and `hold` over without naming them; others wait. They are free 15 minutes after
-  the last of these ended, or with `POST /jobs/{job}/release` for any of them. `JobView.hold` `{resources, until}` is on the latest one, and the node's resource has `heldBy` and `heldUntil`.
+  the last of these ended, or with `POST /jobs/{job}/release` for any of them. What these commands leave running stays open as long ([ADR 0044](adr/0044-programs-stay-with-the-screen.md)). `JobView.hold` `{resources, until}` is on the latest one, and the node's resource has `heldBy` and `heldUntil`.
 - **`files`** as in §3.7, into any directory.
 - **`save`**: at most 32 paths on the node, relative ones in the working directory; a directory stands for the files in it, 256 in all. They
   are taken once the command has ended, however it ended: 2 GiB per file, 16 GiB together.

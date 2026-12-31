@@ -1034,6 +1034,11 @@ impl Store {
         self.launches_where("ended_at_ms IS NOT NULL AND tree_gone = 0 ORDER BY lease_epoch")
     }
 
+    /// Ended commands whose programs were kept open.
+    pub fn kept_running(&self) -> Result<Vec<LaunchRow>, DbError> {
+        self.launches_where("kept_running = 1 ORDER BY lease_epoch")
+    }
+
     /// Ended attempts whose `job_finished` the hub has not acknowledged yet.
     pub fn unacknowledged_ends(&self) -> Result<Vec<LaunchRow>, DbError> {
         let acked = self.acked_seq();

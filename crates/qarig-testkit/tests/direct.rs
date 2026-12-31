@@ -266,3 +266,76 @@ async fn a_device_stays_with_the_commands_that_go_on() -> TestResult {
     assert_eq!(late["hold"]["resources"], json!(["phone"]), "{late}");
     f.cluster.shutdown().await
 }
+
+/// Whether the program [`starts_a_program`] started runs: whether it goes on writing.
+async fn beats(f: &Fixture) -> bool {
+    let size = || std::fs::metadata(f.dir.join("beat")).map_or(0, |m| m.len());
+    let before = size();
+    for _ in 0..40 {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        if size() > before {
+            return true;
+        }
+    }
+    false
+}
+
+/// A command that ends and leaves a program running that writes to `beat`, again and again.
+fn starts_a_program(f: &Fixture) -> TestResult<Value> {
+    Ok(if cfg!(windows) {
+        std::fs::write(
+            f.dir.join("on.ps1"),
+            "while ($true) { [IO.File]::AppendAllText(\"$PSScriptRoot\\beat\", 'x'); Start-Sleep -Milliseconds 50 }",
+        )?;
+        json!([
+            "powershell",
+            "-NoProfile",
+            "-Command",
+            "Start-Process -NoNewWindow powershell -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','on.ps1'; \
+             while (-not (Test-Path beat)) { Start-Sleep -Milliseconds 50 }"
+        ])
+    } else {
+        json!([
+            "sh",
+            "-c",
+            "(while :; do printf x >> beat; sleep 0.05; done) & while [ ! -e beat ]; do sleep 0.05; done"
+        ])
+    })
+}
+
+/// What a command opened is there for the next one as long as the device is kept, and a job that
+/// wants the machine to itself waits for it.
+#[tokio::test]
+async fn a_program_stays_open_with_the_device() -> TestResult {
+    let f = Fixture::start().await?;
+    let program = starts_a_program(&f)?;
+    let (first, view) = f
+        .ran(
+            json!({ "command": program, "resources": ["phone"], "hold": true,
+                     "checks": [{ "id": "A1", "title": "It opens" }] }),
+        )
+        .await?;
+    assert_eq!(view["outcome"], "completed", "{view}");
+    assert!(beats(&f).await);
+    let alone = f.started(json!({ "alone": true })).await?;
+    let waiting = f.queued(alone).await?;
+    assert_eq!(waiting["waitingFor"]["reason"], "resource", "{waiting}");
+    assert_eq!(waiting["waitingFor"]["heldBy"], first, "{waiting}");
+
+    let (second, view) = f.ran(json!({ "in": first })).await?;
+    assert_eq!(view["outcome"], "completed", "{view}");
+    assert!(beats(&f).await);
+
+    // The checks are the first one's.
+    let body = json!({ "status": "failed", "reason": "no" });
+    let (status, error) = f.conclude(second, "A1", body).await?;
+    assert_eq!(status, 400, "{error}");
+    let why = error["message"].as_str().unwrap_or_default();
+    assert!(why.contains(&format!("#{first}")), "{why}");
+
+    let release = format!("/api/v1/jobs/{second}/release");
+    f.api()?.post(&release, &json!({})).await?;
+    f.api()?.finished(alone).await?;
+    assert!(!beats(&f).await);
+    f.cluster.shutdown().await
+}

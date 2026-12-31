@@ -243,6 +243,7 @@ fn start_job(working_dir: &str) -> StartJob {
         files: vec![],
         setup: None,
         subdirectory: None,
+        keep: None,
         places: false,
         save: vec![],
     }
@@ -313,6 +314,7 @@ async fn node_drives_a_runtime_through_the_interface() {
         archive,
         approvals: ApprovalPolicy::for_job(&spec),
         redactor,
+        left: None,
     };
     let mut session = runtime
         .start(resolved, io)

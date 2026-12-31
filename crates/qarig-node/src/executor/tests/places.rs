@@ -7,10 +7,15 @@ use crate::hubline::lets_everything_go;
 
 /// A harness whose node runs commands.
 fn commands() -> Harness {
+    commands_with(|_| {})
+}
+
+pub(super) fn commands_with(more: impl FnOnce(&mut NodeConfig)) -> Harness {
     let runtime = FakeRuntime::new(Script::Complete);
     let (ctx, runtime, work, dir) = harness_parts(runtime, |config| {
         config.policy.allow_commands = true;
         config.policy.max_permissions = Permissions::FullAccess;
+        more(config);
     });
     let ctx = Arc::new(ctx.with_commands(false));
     Harness {
@@ -23,7 +28,7 @@ fn commands() -> Harness {
 }
 
 /// `git config --file <file> a.round <n>`, which writes a file on every machine.
-fn write(h: &Harness, job: u64, epoch: u64, file: &str) -> StartJob {
+pub(super) fn write(h: &Harness, job: u64, epoch: u64, file: &str) -> StartJob {
     let mut command = start_job_in(&h.work, job, epoch, Permissions::FullAccess);
     let mut definition = command.agent.definition.clone();
     definition.runtime = RuntimeId::Command;
@@ -36,7 +41,7 @@ fn write(h: &Harness, job: u64, epoch: u64, file: &str) -> StartJob {
     command
 }
 
-fn after(mut command: StartJob, job: u64, epoch: u64) -> StartJob {
+pub(super) fn after(mut command: StartJob, job: u64, epoch: u64) -> StartJob {
     command.continues = Some(ContinueFrom {
         job: JobId::new(job),
         attempt: AttemptNo::FIRST,
