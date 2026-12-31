@@ -16,6 +16,18 @@
       "description": "Whether `clientRequestId` matched an earlier dispatch, so no new job was created.",
       "type": "boolean"
     },
+    "earlier": {
+      "description": "For a job that gets a new directory: the latest job of its task with the same repository whose directory is still\nthere. Going on from that one uses it again.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EarlierDirectory"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "job": {
       "description": "The job.",
       "$ref": "#/$defs/JobId"
@@ -36,6 +48,33 @@
     "deduplicated"
   ],
   "$defs": {
+    "EarlierDirectory": {
+      "description": "A directory with the repository of a new job that an earlier job of its task left\n(`DispatchResponse.earlier`).",
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "description": "The bytes in it, if they were counted.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "job": {
+          "description": "The job that worked there last.",
+          "$ref": "#/$defs/JobId"
+        },
+        "node": {
+          "description": "Its node.",
+          "$ref": "#/$defs/NodeName"
+        }
+      },
+      "required": [
+        "job",
+        "node"
+      ]
+    },
     "JobId": {
       "description": "A job, assigned by the hub in dispatch order starting at 1. Shown to people as `#N`.",
       "type": "integer",
@@ -71,6 +110,10 @@
           "const": "finished"
         }
       ]
+    },
+    "NodeName": {
+      "description": "A node's name. Assigned by the hub when the node's token is created; the node never\nchooses its own name on the wire. Generic names such as `win-laptop` or `mac-mini`\nare typical.",
+      "type": "string"
     },
     "TaskId": {
       "description": "A task: one unit of an orchestrator's work that groups jobs. Defaults to the\ndispatching session (`<dispatcher kind>:<session id>`) and can be set explicitly.",

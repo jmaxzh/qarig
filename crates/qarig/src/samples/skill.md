@@ -44,7 +44,7 @@ qarig release JOB                                             close what you lef
 qarig dispatch --agent AGENT --repo REPO --ref REF --prompt-file FILE --check "A1=..."
 qarig wait JOB --attention                                    returns when it ended or needs you; do not look in between
 qarig report JOB --out DIR                                    results and evidence
-qarig continue JOB --ref REF --only unfinished --prompt "..." after a fix, instead of a new job
+qarig continue JOB --ref REF --only unfinished --prompt "..." after a fix, instead of a new job, which makes a new directory
 ```
 
 `qarig status --agents` lists the agents, `qarig COMMAND --help` every option. What agents and commands on other machines

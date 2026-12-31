@@ -134,6 +134,10 @@ pub struct Requirements {
     /// starts there while it runs. For what measures time or memory. Its setup shares the machine.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub alone: bool,
+    /// The room in GiB the job's new directory needs, with all it installs and builds. Left out: what
+    /// directories with the repository took on the node before, and a fifth more; `[hub] room_bytes` while none was measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_gib: Option<u32>,
 }
 
 /// The requirements of a definition as carried in a snapshot (`start_job`). Like
@@ -180,10 +184,12 @@ impl Requirements {
             && self.platform.is_none()
             && self.labels.is_empty()
             && !self.alone
+            && self.room_gib.is_none()
     }
 
     /// Combines these requirements with additive overrides: resources and labels are
-    /// united (sorted, without duplicates); platforms must agree; `alone` holds if either says so.
+    /// united (sorted, without duplicates); platforms must agree; `alone` holds if either says so; `room_gib`
+    /// is that of the override, if it names one.
     pub fn merged(&self, extra: &Requirements) -> Result<Requirements, RequirementConflict> {
         let platform = match (self.platform, extra.platform) {
             (Some(base), Some(other)) if base != other => {
@@ -207,6 +213,7 @@ impl Requirements {
             platform,
             labels,
             alone: self.alone || extra.alone,
+            room_gib: extra.room_gib.or(self.room_gib),
         })
     }
 }
@@ -580,12 +587,14 @@ mod tests {
             platform: Some(Platform::Windows),
             labels: vec![Label::new("android")],
             alone: false,
+            room_gib: Some(5),
         };
         let extra = Requirements {
             resources: vec![ResourceName::new("screen"), ResourceName::new("phone")],
             platform: None,
             labels: vec![],
             alone: true,
+            room_gib: Some(9),
         };
         let merged = base.merged(&extra).unwrap_or_default();
         assert_eq!(

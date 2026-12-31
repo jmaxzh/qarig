@@ -376,8 +376,9 @@ which it grants to one version of a program. `qarig up --install` upgrades the h
 
 **What jobs leave** on a machine goes a week after the last job that used it, once the hub confirms that no waiting job needs it. What has to stay
 (changes that are not committed, a repository, files that did not arrive) is listed with the reason by `qarig status --nodes`;
-`qarig node remove-dir mac-mini <directory>` removes what you no longer need, but never changes or repositories. With less than 5 GiB free on
-the disk of the worktree root a machine gets no new jobs.
+`qarig node remove-dir mac-mini <directory>` removes what you no longer need, but never changes or repositories. A job that makes a new
+directory starts only where there is room for it, by what such directories took there before (15 GiB while that is not known; `--room GIB` says it for one job). With less than 5 GiB free
+a machine gets only jobs that need none, and whoever waits for a job there is told.
 
 **Remove a node**: `qarig node uninstall` there (its data stays), `qarig node forget mac-mini` on the hub.
 

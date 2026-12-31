@@ -41,7 +41,8 @@
   (`0011_series_removal.sql`) `attempts.series_remove_at_ms`: when the node removes that directory at the earliest, by its clock; schema 12
   (`0012_untested.sql`) `check_results.untested`; schema 13 (`0013_setup_repair.sql`) `jobs.setup_repair` and, on the job of an agent that repairs the
   environment for another job, `jobs.repair_of`; its `setup_job` is the setup that had failed; schema 14
-  (`0014_code_changes.sql`) `jobs.subdirectory`, `jobs.installs` and `code_changes`; schema 15 (`0015_holds.sql`) `jobs.hold` and `holds`.
+  (`0014_code_changes.sql`) `jobs.subdirectory`, `jobs.installs` and `code_changes`; schema 15 (`0015_holds.sql`) `jobs.hold` and `holds`; schema 16
+  (`0016_room.sql`) `attempts.disk_free_before`, `disk_free_after` and `directory_bytes`, and the kind `disk_low` in `job_attention`.
 
 ## 2. Conventions
 
@@ -285,3 +286,4 @@ delivery and execution guarantees:
 | `saves` | What an attempt is to send back, and whether that was reported (schema 6); `missed`: a file was there but could not be sent (schema 7) |
 | `messages` | The ids of the messages for agents the node took (schema 5): one that comes again is ignored |
 | `worktrees` | The git worktrees the node created for `git_worktree` workspaces, by path: the repository's name, the lease epoch of the attempt it was created for, the commit, the git process working on it (pid, start time, boot), its `state`: `creating` (what is there after a crash is unfinished), `ready`, `removing`, and why it was kept when the node last looked (`checked_at_ms`, `kept_reason`). The row is written before the directory exists and deleted after it is gone; a directory without a row is not qarig's and is never removed. An attempt whose launch record has `accepted_at_ms` has used its worktree. |
+| `directory_sizes` | What the worktrees measured last took, with what their series has beside them, ten for each repository (schema 10). A row outlives its worktree: it says how much room the next one needs |

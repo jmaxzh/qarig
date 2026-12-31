@@ -143,6 +143,8 @@ fn prompt(stop: &Stop, title: &str, how: &str, output: Option<&str>, before: &[S
          thing. When the code itself is at fault, for example because it does not compile, change nothing and say so. \
          That is a result.\n\
          - Run the failed step yourself to see whether it passes now.\n\
+         - Use the package stores and caches the machine has; one of your own in this directory fills the disk with what is \
+         there already.\n\
          - Undo what did not help. Do not stop programs or remove files that are not of this directory or of this job.\n\n\
          End with a few sentences: what was wrong, what you changed, and what is left. If it cannot be repaired here, say \
          what a person has to do. Your verdict, if you are asked for one: `passed` when the step should pass now, `failed` \

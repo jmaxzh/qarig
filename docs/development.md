@@ -237,13 +237,13 @@ Configuration of M2 ([ADR 0025](adr/0025-m2-multiple-machines.md)).
 | `node.toml` | `[node] keep_worktrees_days` | `7` | days a worktree is kept after the last job that used it ended; one with something to keep stays. `0`: for good |
 | `node.toml` | `[node] keep_series_days` | `7` | days the directory of a series is kept after its last job ended; one with a repository in it stays. `0`: for good |
 | `node.toml` | `[node] keep_code_days` | `30` | days a copy is kept of what jobs changed in code that was sent along, also when the directory is gone. `0`: for good |
-| `node.toml` | `[node] min_free_work_disk_bytes` | 5 GiB | with less on the disk of `worktree_root` the node gets no new jobs. `0`: any is enough |
+| `node.toml` | `[node] min_free_work_disk_bytes` | 5 GiB | with less on the disk of `worktree_root` the node gets only jobs that make no directory. `0`: any is enough |
 | `qarig.toml` | `[agents.<name>] user_plugins` | `false` | run the agent with the node's own Codex plugins; a configuration error unless `runtime = "codex"` and `permissions = "full-access"` |
 | `qarig.toml` | `[nodes.<name>] ssh` | none | the SSH destination the hub keeps a tunnel to: one word that does not start with `-` |
 | `qarig.toml` | `[hub] keep_files_days` | `30` | days the hub keeps the files nodes uploaded for a job after it finished. `0`: for good |
 | `qarig.toml` | `[hub] keep_evidence_days` | `365` | the same for evidence; never shorter than `keep_files_days`. `0`: for good |
 | `qarig.toml` | `[hub] max_job_files_bytes` | 20 GiB | files that went along with jobs or that commands sent back; above it the least recently used go. `0`: no limit |
-| `qarig.toml` | `[hub] room_bytes` | 15 GiB | a command that names no node goes only to one with this much free, and the machine jobs are dispatched from is said to run out of space below it. `0`: any is enough |
+| `qarig.toml` | `[hub] room_bytes` | 15 GiB | the room a job's new directory needs on a node that has not measured one with the repository yet; and the machine jobs are dispatched from is said to run out of space below it. `0`: any is enough |
 
 A repository's checkout and the worktree root count as `workspace_roots` without being listed there. The files and
 worktrees of a job that is still using them are never removed. The rules for removing are in

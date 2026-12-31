@@ -117,6 +117,7 @@ fn finished(start: &StartJob) -> KnownEvent {
         truncated: false,
         quota_end: Some(vec![snapshot(Some(RateLimitStatus::Rejected))]),
         checks: vec![],
+        disk: None,
     })
 }
 

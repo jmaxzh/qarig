@@ -23,11 +23,13 @@ async fn cluster() -> TestResult<(TestCluster, PathBuf)> {
 async fn cluster_with(
     configure: impl FnOnce(&mut NodeConfig),
 ) -> TestResult<(TestCluster, PathBuf)> {
-    let config = HubConfig::from_toml_str(&format!(
+    let mut config = HubConfig::from_toml_str(&format!(
         "[agents.{TEST_AGENT}]\nruntime = \"codex\"\npermissions = \"workspace-write\"\n\n\
          [agents.{FIXER}]\nruntime = \"codex\"\npermissions = \"full-access\"\n\n\
          [agents.{JUDGE}]\nruntime = \"codex\"\npermissions = \"full-access\"\nverdict = \"structured\"\n"
     ))?;
+    // Whatever room the machine that runs the tests has.
+    config.hub.room_bytes = 0;
     let cluster = TestCluster::start_with_node(&fake_codex!(), config, |options, _| {
         options.config.policy.max_permissions = Permissions::FullAccess;
         options.config.policy.allow_commands = true;

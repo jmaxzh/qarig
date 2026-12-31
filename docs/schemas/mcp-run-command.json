@@ -119,6 +119,16 @@
         "$ref": "#/$defs/ResourceName"
       }
     },
+    "room_gib": {
+      "description": "How much room its new directory needs, in GiB. Leave it out: then it is what directories with this\nrepository took before.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "default": null,
+      "minimum": 0
+    },
     "save": {
       "description": "Files and directories to send back when it ended, also when it failed, for example\n`[\"{out}/result.json\"]`. The result's `saved` says where each lies on this machine\n(`localPath`); of a command that takes longer than this call, `get_report` fetches them.",
       "type": "array",

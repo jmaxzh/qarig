@@ -22,6 +22,10 @@ low: boolean,
  */
 usedBytes: number, 
 /**
+ * The free bytes that are kept for jobs that run there or are about to.
+ */
+reservedBytes: number, 
+/**
  * Those that are old enough to go, but stay. `POST /api/v1/nodes/{name}/remove-dir` removes one.
  */
 kept: Array<KeptDirectory>, 

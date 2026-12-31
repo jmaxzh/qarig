@@ -4,9 +4,9 @@
 use std::fmt::Write as _;
 
 use qarig_protocol::api::{
-    AgentView, AttentionKind, AttentionView, DispatchResponse, JobActionResponse, JobView,
-    NodeView, QuestionView, QuotaState, SeriesView, SetupView, StepView, StorageView, TaskView,
-    TunnelState, WaitReason,
+    AgentView, AttentionKind, AttentionView, DiskView, DispatchResponse, EarlierDirectory,
+    JobActionResponse, JobView, NodeView, QuestionView, QuotaState, RoomNeeded, SeriesView,
+    SetupView, StepView, StorageView, TaskView, TunnelState, WaitReason,
 };
 use qarig_protocol::domain::{JobFile, JobState, LocalChanges, LocalCode, Verdict};
 use qarig_protocol::steps::StepPayload;
@@ -194,6 +194,9 @@ pub fn job_detail(job: &JobView) -> String {
     if let Some(left) = &job.series {
         let _ = writeln!(out, "  left:      {} ({})", left.path, left_size(left));
     }
+    if let Some(line) = job.disk.as_ref().and_then(disk_line) {
+        let _ = writeln!(out, "  disk:      {line}");
+    }
     let _ = writeln!(out, "  state:     {}", wire(&job.state));
     let _ = writeln!(out, "  outcome:   {}", opt(job.outcome.as_ref()));
     if let Some(node_outcome) = &job.node_outcome {
@@ -263,8 +266,13 @@ pub fn job_detail(job: &JobView) -> String {
             .unwrap_or_default();
         let _ = writeln!(
             out,
-            "  waiting:   {}{node}{holder}{until}",
-            wire(&waiting.reason)
+            "  waiting:   {}{node}{holder}{until}{}",
+            wire(&waiting.reason),
+            waiting
+                .room
+                .as_ref()
+                .map(|room| format!(": {}", room_text(room)))
+                .unwrap_or_default()
         );
     }
     if let Some(rejection) = &job.last_rejection {
@@ -404,14 +412,33 @@ pub fn attention_line(item: &AttentionView) -> String {
                 Some(WaitReason::LoggedOut) => {
                     format!("the agent is not logged in on {machine}: log in there")
                 }
-                Some(WaitReason::DiskLow) => {
-                    format!(
+                Some(WaitReason::DiskLow) => match waiting.and_then(|w| w.room.as_ref()) {
+                    Some(room) => format!(
+                        "{machine} has too little room ({}): make room (qarig status --nodes), or dispatch it again with \
+                         `--room GIB` when it needs less",
+                        room_text(room)
+                    ),
+                    None => format!(
                         "the disk of {machine} is nearly full: make room (qarig status --nodes)"
-                    )
-                }
+                    ),
+                },
                 _ => format!("the screen of {machine} is locked: unlock it"),
             };
             format!("{} waits: {what}, and it starts by itself", item.job)
+        }
+        (AttentionKind::DiskLow, _) => {
+            let (node, left) = match &item.disk {
+                Some(disk) => (
+                    disk.node.as_str(),
+                    format!(", {} left", bytes_text(disk.free_bytes)),
+                ),
+                None => ("its machine", String::new()),
+            };
+            format!(
+                "{} goes on, but the disk of {node} is nearly full{left}: have its agent remove what can be made again (qarig \
+                 message), stop a job of yours there, or leave it. qarig status --nodes shows what jobs left",
+                item.job
+            )
         }
         (AttentionKind::Offline, _) => {
             format!(
@@ -504,11 +531,64 @@ pub fn dispatch_line(response: &DispatchResponse) -> String {
     } else {
         ""
     };
+    let earlier = response
+        .earlier
+        .as_ref()
+        .map(|earlier| format!("\n  {}", earlier_line(earlier, false)));
     format!(
-        "{} {} in task {}{dedup}",
+        "{} {} in task {}{dedup}{}",
         response.job,
         wire(&response.state),
-        response.task
+        response.task,
+        earlier.unwrap_or_default()
+    )
+}
+
+/// That the task has a directory already, so that this job would not have needed a new one.
+pub fn earlier_line(earlier: &EarlierDirectory, command: bool) -> String {
+    let job = earlier.job.get();
+    let size = earlier
+        .bytes
+        .map(|bytes| format!(" ({})", bytes_text(bytes)))
+        .unwrap_or_default();
+    let how = if command {
+        format!("qarig run --in {job}")
+    } else {
+        format!("qarig continue {job}")
+    };
+    format!(
+        "the task has a directory on {} already{size}, with what {} installed there: next time go on in it with `{how}`",
+        earlier.node, earlier.job
+    )
+}
+
+/// How a job changed the free space of its node, and what it left in its directory.
+fn disk_line(disk: &DiskView) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some((before, after)) = disk.free_before.zip(disk.free_after) {
+        parts.push(format!(
+            "{} free, {} {} than before it",
+            bytes_text(after),
+            bytes_text(before.abs_diff(after)),
+            if after > before { "more" } else { "less" }
+        ));
+    }
+    if let Some(bytes) = disk.directory_bytes {
+        parts.push(format!("{} in its directory", bytes_text(bytes)));
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
+}
+
+/// Why a job has no room: `9.0 GB needed, 7.1 GB free`.
+fn room_text(room: &RoomNeeded) -> String {
+    let kept = match room.kept_bytes {
+        0 => String::new(),
+        bytes => format!(", {} of that kept for jobs before it", bytes_text(bytes)),
+    };
+    format!(
+        "{} needed for its directory, {} free{kept}",
+        bytes_text(room.needed_bytes),
+        bytes_text(room.free_bytes)
     )
 }
 
@@ -587,8 +667,12 @@ fn storage_lines(out: &mut String, node: &NodeView, storage: &StorageView) {
         .map_or_else(|| "?".to_owned(), bytes_text);
     let _ = writeln!(
         out,
-        "  {}: {free} free, {} left by jobs",
+        "  {}: {free} free{}, {} left by jobs",
         storage.root,
+        match storage.reserved_bytes {
+            0 => String::new(),
+            bytes => format!(" ({} of it kept for jobs that run)", bytes_text(bytes)),
+        },
         bytes_text(storage.used_bytes)
     );
     for dir in &storage.kept {
@@ -638,7 +722,7 @@ fn node_notes(node: &NodeView) -> String {
         notes.push("draining".to_owned());
     }
     if node.storage.as_ref().is_some_and(|storage| storage.low) {
-        notes.push("disk nearly full, gets no new jobs".to_owned());
+        notes.push("disk nearly full, gets no job that needs a new directory".to_owned());
     }
     for quota in &node.quota {
         let state = match quota.state {
@@ -713,4 +797,79 @@ pub fn step_text(step: &StepView) -> String {
         let _ = write!(out, "\n    {line}");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use qarig_protocol::api::{LowDisk, WaitingFor};
+    use qarig_protocol::ids::{JobId, NodeName};
+
+    use super::*;
+
+    const GB: u64 = 1_000_000_000;
+
+    #[test]
+    fn what_a_job_did_to_the_disk_is_one_line() {
+        let line = |before: Option<u64>, after: Option<u64>, directory: Option<u64>| {
+            disk_line(&DiskView {
+                free_before: before.map(|gb| gb * GB),
+                free_after: after.map(|gb| gb * GB),
+                directory_bytes: directory.map(|gb| gb * GB),
+            })
+        };
+        assert_eq!(
+            line(Some(20), Some(13), Some(6)).as_deref(),
+            Some("13.0 GB free, 7.0 GB less than before it; 6.0 GB in its directory")
+        );
+        assert_eq!(
+            line(Some(13), Some(20), None).as_deref(),
+            Some("20.0 GB free, 7.0 GB more than before it")
+        );
+        assert_eq!(line(Some(13), None, None), None);
+    }
+
+    /// Whoever reads it has to know what to do, without asking again.
+    #[test]
+    fn a_lack_of_room_says_how_much_and_what_helps() {
+        let mut item = AttentionView {
+            job: JobId::new(4),
+            kind: AttentionKind::PersonNeeded,
+            at: qarig_protocol::Timestamp::now(),
+            question: None,
+            waiting_for: Some(WaitingFor {
+                reason: WaitReason::DiskLow,
+                resource: None,
+                node: Some(NodeName::new("n")),
+                held_by: None,
+                resets_at: None,
+                room: Some(RoomNeeded {
+                    needed_bytes: 9 * GB,
+                    free_bytes: 7 * GB,
+                    kept_bytes: 0,
+                }),
+            }),
+            disk: None,
+        };
+        let said = attention_line(&item);
+        for part in ["9.0 GB needed for its directory, 7.0 GB free", "--room GIB"] {
+            assert!(said.contains(part), "{said}");
+        }
+        item.kind = AttentionKind::DiskLow;
+        item.disk = Some(LowDisk {
+            node: NodeName::new("n"),
+            free_bytes: 4 * GB,
+        });
+        let said = attention_line(&item);
+        assert!(
+            said.contains("the disk of n is nearly full, 4.0 GB left"),
+            "{said}"
+        );
+        let earlier = EarlierDirectory {
+            job: JobId::new(3),
+            node: NodeName::new("n"),
+            bytes: Some(6 * GB),
+        };
+        assert!(earlier_line(&earlier, true).contains("`qarig run --in 3`"));
+        assert!(earlier_line(&earlier, false).contains("(6.0 GB)"));
+    }
 }

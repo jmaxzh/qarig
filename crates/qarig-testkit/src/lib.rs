@@ -222,7 +222,10 @@ pub fn hub_config() -> TestResult<HubConfig> {
         "[agents.{TEST_AGENT}]\nruntime = \"codex\"\npermissions = \"workspace-write\"\n\n\
          [agents.{JUDGE_AGENT}]\nruntime = \"codex\"\npermissions = \"workspace-write\"\nverdict = \"structured\"\n"
     );
-    Ok(HubConfig::from_toml_str(&text)?)
+    let mut config = HubConfig::from_toml_str(&text)?;
+    // Whatever room the machine that runs the tests has.
+    config.hub.room_bytes = 0;
+    Ok(config)
 }
 
 /// The Claude Code agent [`claude_hub_config`] adds: `workspace-write`, with a structured

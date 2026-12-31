@@ -84,7 +84,18 @@ pub(crate) async fn run(ctx: Arc<Context>, executor: Arc<Executor>, interval: Du
         executor.put_away_rest(Vec::new()).await;
         kept::measure(&ctx, &executor).await;
         ctx.hub.storage_due.notify_one();
-        tokio::time::sleep(interval).await;
+        let next = tokio::time::sleep(interval);
+        tokio::pin!(next);
+        loop {
+            tokio::select! {
+                () = &mut next => break,
+                // How much a job left is asked for right after it, not in an hour.
+                () = ctx.directory_used.notified() => {
+                    kept::measure(&ctx, &executor).await;
+                    ctx.hub.storage_due.notify_one();
+                }
+            }
+        }
     }
 }
 

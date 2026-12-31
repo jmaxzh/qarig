@@ -3,4 +3,4 @@
 /**
  * Why a job needs attention.
  */
-export type AttentionKind = "question" | "quiet" | "offline" | "person_needed";
+export type AttentionKind = "question" | "quiet" | "offline" | "person_needed" | "disk_low";

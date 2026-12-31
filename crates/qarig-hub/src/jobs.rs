@@ -28,6 +28,7 @@ use crate::core::{Core, Effects, Fail};
 use crate::files;
 use crate::holds;
 use crate::reports;
+use crate::room;
 use crate::saved;
 use crate::sched::{self, Needs, NodeCaps};
 use crate::setup::{self, Since};
@@ -85,6 +86,7 @@ fn dedupe(
             state: core.state,
             deduplicated: true,
             chosen: None,
+            earlier: None,
         },
         created: false,
     }))
@@ -415,6 +417,7 @@ fn run_requires(request: &RunRequest, held: Option<&[ResourceName]>) -> Requirem
     Requirements {
         resources,
         alone: request.alone,
+        room_gib: request.room_gib,
         ..Requirements::default()
     }
 }
@@ -742,6 +745,13 @@ fn create(core: &Core, new: &NewJob<'_>) -> Result<Dispatched, Fail> {
         }
         store::touch_task(tx, task.as_str(), now)?;
         fx.kick = true;
+        let makes_one = new.needs.own_directory && !new.needs.continues;
+        let earlier = match (&new.needs.repo, new.task) {
+            (Some(repo), Some(task)) if makes_one => {
+                room::earlier(core, tx, task.as_str(), repo, new.needs.node.as_deref())?
+            }
+            _ => None,
+        };
         Ok(Dispatched {
             response: DispatchResponse {
                 job: JobId::new(job_id),
@@ -749,6 +759,7 @@ fn create(core: &Core, new: &NewJob<'_>) -> Result<Dispatched, Fail> {
                 state: JobState::Queued,
                 deduplicated: false,
                 chosen: None,
+                earlier,
             },
             created: true,
         })

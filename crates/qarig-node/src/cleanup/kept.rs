@@ -5,8 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use qarig_protocol::ids::{JobId, LeaseEpoch};
-use qarig_protocol::node::limits::{MAX_KEPT_DIRECTORIES, MAX_KEPT_REASON_BYTES, MAX_PATH_BYTES};
-use qarig_protocol::node::{KeptDirectory, StorageReport};
+use qarig_protocol::node::limits::{
+    MAX_KEPT_DIRECTORIES, MAX_KEPT_REASON_BYTES, MAX_LISTED_DIRECTORIES, MAX_PATH_BYTES,
+};
+use qarig_protocol::node::{JobDirectory, KeptDirectory, RepoSize, StorageReport};
 use qarig_protocol::steps::truncate_text;
 use rusqlite::{Connection, params};
 
@@ -19,6 +21,9 @@ use crate::inspect;
 use crate::series;
 use crate::store::{epoch_i64, now_ms};
 use crate::worktree::{self, detached};
+
+/// How many of the directories with a repository say how large the next one gets.
+const SIZES_PER_REPO: u32 = 10;
 
 /// What of a directory a person named became.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -81,9 +86,9 @@ pub(crate) fn report(ctx: &Context) -> Option<StorageReport> {
             [],
             |row| row.get(0),
         )?;
-        Ok((used, kept(conn)?))
+        Ok((used, kept(conn)?, repo_sizes(conn)?, directories(conn)?))
     });
-    let (used, mut kept) = match read {
+    let (used, mut kept, repos, directories) = match read {
         Ok(read) => read,
         Err(e) => {
             tracing::error!(error = %e, "cannot read what jobs left");
@@ -110,7 +115,100 @@ pub(crate) fn report(ctx: &Context) -> Option<StorageReport> {
         used_bytes: u64::try_from(used).unwrap_or_default(),
         kept,
         more: u32::try_from(more).unwrap_or(u32::MAX),
+        repos,
+        directories,
     })
+}
+
+/// The largest directory with each repository among those measured last. Many jobs only read code, so
+/// that an average would say too little for one that installs and builds.
+fn repo_sizes(conn: &Connection) -> rusqlite::Result<Vec<RepoSize>> {
+    let rows: Vec<(String, i64)> = conn
+        .prepare("SELECT repo, max(bytes) FROM directory_sizes GROUP BY repo ORDER BY max(measured_at_ms) DESC")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(repo, bytes)| {
+            Some(RepoSize {
+                name: repo.parse().ok()?,
+                bytes: u64::try_from(bytes).ok()?,
+            })
+        })
+        .take(MAX_LISTED_DIRECTORIES)
+        .collect())
+}
+
+/// The worktrees that are there, each with the attempt that worked in it last.
+fn directories(conn: &Connection) -> rusqlite::Result<Vec<JobDirectory>> {
+    type Tree = (PathBuf, Option<i64>, Option<i64>);
+    let trees: Vec<Tree> = conn
+        .prepare("SELECT path, bytes, measured_at_ms FROM worktrees WHERE state = 'ready'")?
+        .query_map([], |row| {
+            Ok((
+                PathBuf::from(row.get::<_, String>(0)?),
+                row.get(1)?,
+                row.get(2)?,
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    // What the hub of an earlier registration gave the node is not the hub's of now.
+    let launches: Vec<(i64, PathBuf, Option<i64>)> = conn
+        .prepare(
+            "SELECT lease_epoch, working_dir, ended_at_ms FROM launches
+              WHERE accepted_at_ms IS NOT NULL AND working_dir IS NOT NULL AND foreign_attempt = 0
+              ORDER BY lease_epoch DESC",
+        )?
+        .query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                PathBuf::from(row.get::<_, String>(1)?),
+                row.get(2)?,
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut found: Vec<(i64, JobDirectory)> = trees
+        .into_iter()
+        .filter_map(|(path, bytes, measured)| {
+            let (epoch, _, ended) = launches
+                .iter()
+                .find(|(_, dir, _)| qarig_platform::paths::is_within(dir, &path))?;
+            // Counted before it worked there says nothing of what it left.
+            let counted = ended.zip(measured).is_some_and(|(ended, at)| at >= ended);
+            let directory = JobDirectory {
+                lease_epoch: LeaseEpoch::new(u64::try_from(*epoch).ok()?),
+                bytes: bytes
+                    .filter(|_| counted)
+                    .and_then(|bytes| u64::try_from(bytes).ok()),
+            };
+            Some((*epoch, directory))
+        })
+        .collect();
+    found.sort_by_key(|(epoch, _)| std::cmp::Reverse(*epoch));
+    found.truncate(MAX_LISTED_DIRECTORIES);
+    Ok(found.into_iter().map(|(_, directory)| directory).collect())
+}
+
+/// Notes how much the worktree of `epoch` takes with what its series has beside it, for the next directory
+/// with the same repository.
+fn note_size(conn: &Connection, epoch: LeaseEpoch) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO directory_sizes (worktree, repo, bytes, measured_at_ms)
+         SELECT w.lease_epoch, w.repo,
+                w.bytes + coalesce((SELECT s.bytes FROM series s WHERE s.id = w.lease_epoch AND s.removed_at_ms IS NULL), 0),
+                w.measured_at_ms
+           FROM worktrees w WHERE w.lease_epoch = ?1 AND w.bytes IS NOT NULL AND w.measured_at_ms IS NOT NULL
+         ON CONFLICT (worktree) DO UPDATE SET bytes = excluded.bytes, measured_at_ms = excluded.measured_at_ms",
+        [epoch_i64(epoch)],
+    )?;
+    conn.execute(
+        "DELETE FROM directory_sizes WHERE worktree IN
+             (SELECT worktree FROM (SELECT worktree, row_number() OVER
+                  (PARTITION BY repo ORDER BY measured_at_ms DESC, worktree DESC) AS place FROM directory_sizes)
+               WHERE place > ?1)",
+        [SIZES_PER_REPO],
+    )?;
+    Ok(())
 }
 
 /// Removes, in the background, the directory at `path` that a person named. Only one that is
@@ -197,7 +295,9 @@ pub(super) async fn measure(ctx: &Context, executor: &Arc<Executor>) {
                     now_ms(),
                     epoch_i64(epoch)
                 ],
-            )
+            )?;
+            // A series has the epoch of the worktree it goes with.
+            note_size(conn, epoch)
         });
         if let Err(e) = noted {
             tracing::error!(error = %e, "cannot record the size of a directory");

@@ -545,7 +545,9 @@ digest. Plain text is hashed with known secret values masked. Credential files (
 - **The hub's word** ([ADR 0037](adr/0037-removing-what-jobs-left.md)). Before a worktree, a series or a job directory goes for its age, the node asks the hub whether it
   knows the jobs that used it and whether one that has not finished goes on from them. Without a clear yes it stays, and so does what holds files that were to be sent
   back and did not arrive. `status --nodes` lists what stays and why; `node remove-dir` removes one a person names, though not against a job, changes or a repository.
-- **Room on the nodes.** With less than `[node] min_free_work_disk_bytes` (5 GiB) on the disk of the worktree root a node gets no new job; those that run go on.
+- **Room on the nodes** ([ADR 0045](adr/0045-room-for-a-directory.md)). A job that makes a directory starts only where there is room for it: what directories with the repository took there before and a
+  fifth more. The hub keeps that room until the job, its setup and its repairs are over. With less than `[node] min_free_work_disk_bytes` (5 GiB) on the disk of the worktree root a node gets
+  only jobs that make no directory; those that run go on, and whoever waits for them is told.
 - **Ages.** The node looks when it starts and every hour, the hub every hour. Something is old only when two looks an hour
   apart both find it old, so a system clock that jumps ahead for a moment removes nothing. The first look after a start
   removes nothing for its age.

@@ -240,7 +240,7 @@
           "minimum": 0
         },
         "room_bytes": {
-          "description": "The room a checkout takes with its dependencies and what is built. A command that names no node goes\nonly to one with this many free bytes, and the machine jobs are dispatched from is said to run out\nof space when it has less. `0`: any is enough.",
+          "description": "The room a checkout takes with its dependencies and what is built. A job that makes one starts only on a\nnode with this many free bytes, until the node has measured one with the repository; the machine jobs are\ndispatched from is said to run out of space when it has less. `0`: any is enough.",
           "type": "integer",
           "format": "uint64",
           "default": 16106127360,
@@ -415,6 +415,15 @@
           "items": {
             "$ref": "#/$defs/ResourceName"
           }
+        },
+        "room_gib": {
+          "description": "The room in GiB the job's new directory needs, with all it installs and builds. Left out: what\ndirectories with the repository took on the node before, and a fifth more; `[hub] room_bytes` while none was measured.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
         }
       },
       "additionalProperties": false

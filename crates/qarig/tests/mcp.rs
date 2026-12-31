@@ -296,6 +296,7 @@ async fn dispatch_identifies_the_codex_turn() {
         state: JobState::Queued,
         deduplicated: false,
         chosen: None,
+        earlier: None,
     });
     let served = response.clone();
     let api = FakeApi::start(move |r| match r.path.as_str() {

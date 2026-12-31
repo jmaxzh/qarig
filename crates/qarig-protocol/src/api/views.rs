@@ -66,6 +66,9 @@ pub struct JobView {
     /// What the job and those it goes on from, or that went on from it, have left on the node;
     /// `null` when nothing is known to be left.
     pub series: Option<SeriesView>,
+    /// What the latest attempt did to the disk of its node; `null` until it ended, and when the node does not say.
+    #[serde(default)]
+    pub disk: Option<DiskView>,
     /// The scheduler state.
     pub state: JobState,
     /// Set exactly when `state` is `finished`. Decided by the hub; once the job finished
@@ -210,6 +213,19 @@ pub struct SeriesView {
     pub remove_after: Option<Timestamp>,
 }
 
+/// A job and the disk of its node (`JobView.disk`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskView {
+    /// The free bytes when the node began to prepare the attempt.
+    pub free_before: Option<u64>,
+    /// The free bytes when it had ended. Whatever else wrote there meanwhile counts too.
+    pub free_after: Option<u64>,
+    /// The bytes in its worktree, if it was the last job there and they were counted, which happens while no job
+    /// runs on the node.
+    pub directory_bytes: Option<u64>,
+}
+
 /// The setup of a job (`JobView.setup`). What its steps printed is in its own job.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
@@ -323,6 +339,21 @@ pub struct WaitingFor {
     pub held_by: Option<JobId>,
     /// When the node's quota resets, for `quota`, if known.
     pub resets_at: Option<Timestamp>,
+    /// For `disk_low` and `room`: how much room the job needs there and how much there is.
+    #[serde(default)]
+    pub room: Option<RoomNeeded>,
+}
+
+/// The room for the new directory of a job (`WaitingFor.room`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomNeeded {
+    /// The bytes it needs.
+    pub needed_bytes: u64,
+    /// The bytes that are free.
+    pub free_bytes: u64,
+    /// Those of them that are kept for jobs that were started before.
+    pub kept_bytes: u64,
 }
 
 /// Why a queued job waits.
@@ -354,9 +385,11 @@ pub enum WaitReason {
     Setup,
     /// Another job works in the directory it goes on in: `heldBy`.
     Series,
-    /// The disk jobs work on is nearly full on every eligible node. The job starts by itself once
-    /// there is room.
+    /// The disk jobs work on is nearly full, or has too little room for the directory of this job (`room`), on
+    /// every eligible node. The job starts by itself once there is room.
     DiskLow,
+    /// There would be room, but it is kept for jobs that run; `heldBy` is one of them.
+    Room,
     /// The machine is kept for one job (`Requirements.alone`), `heldBy`, which runs there or is
     /// the next one to.
     MachineReserved,
@@ -527,6 +560,9 @@ pub struct StorageView {
     pub low: bool,
     /// The bytes in the directories jobs left, as far as they were measured.
     pub used_bytes: u64,
+    /// The free bytes that are kept for jobs that run there or are about to.
+    #[serde(default)]
+    pub reserved_bytes: u64,
     /// Those that are old enough to go, but stay. `POST /api/v1/nodes/{name}/remove-dir` removes one.
     pub kept: Vec<KeptDirectory>,
     /// How many more there are.

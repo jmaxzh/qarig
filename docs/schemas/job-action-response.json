@@ -249,6 +249,39 @@
         "newSession"
       ]
     },
+    "DiskView": {
+      "description": "A job and the disk of its node (`JobView.disk`).",
+      "type": "object",
+      "properties": {
+        "directoryBytes": {
+          "description": "The bytes in its worktree, if it was the last job there and they were counted, which happens while no job\nruns on the node.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "freeAfter": {
+          "description": "The free bytes when it had ended. Whatever else wrote there meanwhile counts too.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "freeBefore": {
+          "description": "The free bytes when the node began to prepare the attempt.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      }
+    },
     "HoldView": {
       "description": "Resources that stay with a series of commands between two of them.",
       "type": "object",
@@ -482,6 +515,18 @@
               "type": "null"
             }
           ]
+        },
+        "disk": {
+          "description": "What the latest attempt did to the disk of its node; `null` until it ended, and when the node does not say.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DiskView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "dispatchedBy": {
           "description": "Who dispatched it: `<kind>:<session id>`, or `<kind>` when the session is not known. Only\nthat session stops it without being asked (`StopRequest.otherSession`).",
@@ -988,6 +1033,35 @@
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
     },
+    "RoomNeeded": {
+      "description": "The room for the new directory of a job (`WaitingFor.room`).",
+      "type": "object",
+      "properties": {
+        "freeBytes": {
+          "description": "The bytes that are free.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "keptBytes": {
+          "description": "Those of them that are kept for jobs that were started before.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "neededBytes": {
+          "description": "The bytes it needs.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "neededBytes",
+        "freeBytes",
+        "keptBytes"
+      ]
+    },
     "RuntimeId": {
       "description": "The runtime that drives an agent: `codex`, `claude-code` or `acp:<name>`; `command` runs none.",
       "type": "string",
@@ -1366,9 +1440,14 @@
           "const": "series"
         },
         {
-          "description": "The disk jobs work on is nearly full on every eligible node. The job starts by itself once\nthere is room.",
+          "description": "The disk jobs work on is nearly full, or has too little room for the directory of this job (`room`), on\nevery eligible node. The job starts by itself once there is room.",
           "type": "string",
           "const": "disk_low"
+        },
+        {
+          "description": "There would be room, but it is kept for jobs that run; `heldBy` is one of them.",
+          "type": "string",
+          "const": "room"
         },
         {
           "description": "The machine is kept for one job (`Requirements.alone`), `heldBy`, which runs there or is\nthe next one to.",
@@ -1438,6 +1517,18 @@
               "type": "null"
             }
           ]
+        },
+        "room": {
+          "description": "For `disk_low` and `room`: how much room the job needs there and how much there is.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoomNeeded"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [

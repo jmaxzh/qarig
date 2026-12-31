@@ -1168,7 +1168,8 @@ fn record_report(
     tx.execute(
         "UPDATE attempts SET node_outcome = ?3, tree_gone = ?4, verdict = ?5, verdict_summary = ?6, exit_code = ?7,
                 exit_signal = ?8, process_end = ?9, error = ?10, stop_requested = ?11, duration_ms = ?12,
-                node_ended_at_ms = ?13, quota_end_json = coalesce(?14, quota_end_json), checks_json = ?15
+                node_ended_at_ms = ?13, quota_end_json = coalesce(?14, quota_end_json), checks_json = ?15,
+                disk_free_before = ?16, disk_free_after = ?17
          WHERE job = ?1 AND attempt = ?2",
         params![
             i64_of(a.job),
@@ -1185,7 +1186,9 @@ fn record_report(
             e.duration_ms.map(i64_of),
             node_time,
             quota_end,
-            checks
+            checks,
+            e.disk.map(|disk| i64_of(disk.free_before)),
+            e.disk.map(|disk| i64_of(disk.free_after))
         ],
     )?;
     tx.execute(

@@ -199,6 +199,10 @@ export const zh: Messages = {
     screenLocked: (node) => `${node === null ? '机器' : before(node)}的屏幕锁着 · 有人解锁后就会开始`,
     loggedOut: (node) => `${node === null ? '机器' : before(node)}上的 Agent 没登录 · 有人在那里登录后就会开始`,
     diskLow: (node) => `${node === null ? '机器' : before(node)}的磁盘快满了 · 腾出空间后就会开始`,
+    noRoom: (node, needed, free) =>
+      `${node === null ? '机器' : before(node)}只剩 ${free}，这个任务的目录要 ${needed} · 腾出空间后就会开始`,
+    roomKept: (node, heldBy) =>
+      `${node === null ? '机器' : before(node)}的空间留给了${heldBy === null ? '别的任务' : ` #${heldBy}`} · 它结束后就会开始`,
     draining: (node) => `${node === null ? '机器' : before(node)}暂停派新任务 · 恢复后就会开始`,
     nodeOffline: (node) => (node === null ? '等机器上线' : `等${within(node)}上线`),
     rejected: (node) => `${node === null ? '机器' : before(node)}没有接这个任务 · 稍后会再试`,
@@ -246,6 +250,8 @@ export const zh: Messages = {
     summary: (online, total) => `在线 ${online}/${total}`,
     online: (ago) => (ago === null ? '在线 · 还没有收到过心跳' : `在线 · 上次心跳：${ago}`),
     offline: (ago) => (ago === null ? '离线 · 从没连上过' : `离线 · 上次在线：${ago}`),
+    disk: (free, reserved, used) =>
+      `剩 ${free}${reserved === null ? '' : `（${reserved} 留给在跑的任务）`} · 任务目录占 ${used}`,
     running: (running, max) => (
       <>
         在跑 {running}/{max}
@@ -334,6 +340,9 @@ export const zh: Messages = {
     code: '代码',
     notPushed: (version) => <>未推送：{version}</>,
     unpushedCommits: (n) => `${n} 个提交未推送`,
+    disk: '磁盘',
+    diskChange: (amount, less, free) => `比开始前${less ? '少' : '多'}了 ${amount} · 剩 ${free}`,
+    diskDirectory: (bytes) => `任务目录里 ${bytes}`,
     changedFiles: (n) => `任务改了 ${n} 个文件`,
     files: '文件',
     continues: '接着做',

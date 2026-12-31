@@ -19,6 +19,7 @@ use super::ProtocolVersion;
 use super::auth::AccountHmac;
 use super::blob::BlobRef;
 use super::heartbeat::ProcessIdentity;
+use super::storage::DiskUse;
 use crate::domain::{
     Baseline, ChangedFile, CheckOutcome, CheckStatus, MessageState, Outcome, VerdictReport,
 };
@@ -788,6 +789,10 @@ pub struct JobFinished {
     /// ([`crate::domain::verdict_of`]) and not from what the agent said.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<CheckOutcome>,
+    /// The room on the disk jobs work on before and after (protocol 1.15); `None` when it could not be
+    /// read, and after a restart of the node program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk: Option<DiskUse>,
 }
 
 /// The agent asked something it cannot decide (protocol 1.4). From the end of its turn on the

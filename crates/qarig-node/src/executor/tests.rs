@@ -11,7 +11,7 @@ use qarig_protocol::domain::{
     Permissions, ResolvedAgentDef, RuntimeId, SnapshotMcpServer, SnapshotRequirements, VerdictMode,
     WorkspaceSpec,
 };
-use qarig_protocol::ids::{AgentName, BootId, TaskId};
+use qarig_protocol::ids::{AgentName, BootId, RepoName, TaskId};
 use qarig_protocol::steps::StepPayload;
 use qarig_runtimes::{
     AgentRequest, Artifact, Decision, EnvValue, FingerprintInput, InputFormat, QuotaSnapshot,
@@ -1290,6 +1290,42 @@ async fn resources_of_a_tree_left_by_an_earlier_run_stay_busy() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("the resource never became free");
+}
+
+/// A full disk keeps away what would make something new, not what goes on in a directory that is there nor a small
+/// command, which may be what clears it.
+#[tokio::test]
+async fn a_full_disk_keeps_only_new_directories_away() {
+    let h = harness_with(FakeRuntime::new(Script::Hang), |config| {
+        config.node.min_free_work_disk_bytes = u64::MAX;
+        config.node.min_free_disk_bytes = u64::MAX;
+    });
+    let refused = |job: &StartJob| h.executor.admission(job).map(|why| why.reason);
+    let full = Some(RejectReason::DiskFull);
+    let mut job = h.start_job(1, 1);
+    assert_eq!(refused(&job), full);
+    job.agent.definition.runtime = RuntimeId::Command;
+    assert_eq!(refused(&job), None);
+    job.workspace = WorkspaceSpec::GitWorktree {
+        repo: RepoName::new("app"),
+        git_ref: None,
+    };
+    assert_eq!(refused(&job), full);
+
+    // The disk of the node's own records is a different matter: there it cannot write down what happens.
+    let h = harness_with(FakeRuntime::new(Script::Hang), |config| {
+        config.node.min_free_work_disk_bytes = u64::MAX;
+    });
+    job.continues = Some(ContinueFrom {
+        job: JobId::new(1),
+        attempt: AttemptNo::FIRST,
+        lease_epoch: LeaseEpoch::new(1),
+        job_key: None,
+        new_session: false,
+        git_ref: None,
+        usage: None,
+    });
+    assert_eq!(h.executor.admission(&job).map(|why| why.reason), None);
 }
 
 /// Commands of the hub are handled in the connection's loop: none of them waits for a disk

@@ -89,7 +89,7 @@ describe('times', () => {
 describe('sentences in Chinese', () => {
   const wait = (over: Partial<WaitingFor>) =>
     waitingText({
-      waitingFor: { reason: 'resource', resource: null, node: 'mac-mini', heldBy: null, resetsAt: null, ...over },
+      waitingFor: { reason: 'resource', resource: null, node: 'mac-mini', heldBy: null, resetsAt: null, room: null, ...over },
       setup: null,
     });
 
@@ -105,6 +105,11 @@ describe('sentences in Chinese', () => {
     expect(wait({ reason: 'quota', node: null })).toBe('等 Agent 额度');
     expect(wait({ reason: 'screen_locked' })).toBe('mac-mini 的屏幕锁着 · 有人解锁后就会开始');
     expect(wait({ reason: 'disk_low' })).toBe('mac-mini 的磁盘快满了 · 腾出空间后就会开始');
+    const room = { neededBytes: 9e9, freeBytes: 7.1e9, keptBytes: 0 };
+    expect(wait({ reason: 'disk_low', room })).toBe(
+      'mac-mini 只剩 7.1 GB，这个任务的目录要 9.0 GB · 腾出空间后就会开始',
+    );
+    expect(wait({ reason: 'room', heldBy: 7, room })).toBe('mac-mini 的空间留给了 #7 · 它结束后就会开始');
     expect(wait({ reason: 'logged_out' })).toBe('mac-mini 上的 Agent 没登录 · 有人在那里登录后就会开始');
     expect(wait({ reason: 'draining' })).toBe('mac-mini 暂停派新任务 · 恢复后就会开始');
     expect(wait({ reason: 'node_offline' })).toBe('等 mac-mini 上线');
@@ -118,7 +123,7 @@ describe('sentences in Chinese', () => {
     const setup: SetupView = {
       job: 7, state: 'running', outcome: null, verdict: null, step: 2, steps: 3, name: 'build', stepSince: null, repairs: [], repairing: false,
     };
-    const waitingFor: WaitingFor = { reason: 'setup', resource: null, node: 'mac-mini', heldBy: 7, resetsAt: null };
+    const waitingFor: WaitingFor = { reason: 'setup', resource: null, node: 'mac-mini', heldBy: 7, resetsAt: null, room: null };
     expect(waitingText({ waitingFor, setup })).toBe('Setting up: build (step 2 of 3)');
     expect(jobTitle({ title: 'Try it (setup)', setupFor: 8, repairFor: null })).toBe('Try it (setup)');
     setLang('zh');

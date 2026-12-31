@@ -23,9 +23,9 @@ pub use board::{
     BoardSnapshot, HubPause, StorageWarning, StorageWarningKind,
 };
 pub use dispatch::{
-    DISPATCH_HASH_DOMAIN, DispatchRequest, DispatchResponse, JobActionResponse, JobList,
-    ListJobsQuery, ListTasksQuery, RunRequest, SetupRequest, StepKindList, StepList, StepsQuery,
-    StopRequest, TaskList,
+    DISPATCH_HASH_DOMAIN, DispatchRequest, DispatchResponse, EarlierDirectory, JobActionResponse,
+    JobList, ListJobsQuery, ListTasksQuery, RunRequest, SetupRequest, StepKindList, StepList,
+    StepsQuery, StopRequest, TaskList,
 };
 pub use error::{ApiError, EXIT_WAIT_TIMED_OUT, ErrorDetail, MissingRequirement, RequirementKind};
 pub use files::{MAX_UPLOAD_CHUNK_BYTES, UNUSED_UPLOAD_HOURS, UploadQuery, UploadStatus};
@@ -40,14 +40,14 @@ pub use report::{
     ReviewCheckRequest, ReviewEvidence, TaskReport,
 };
 pub use views::{
-    AgentView, CodeChangesView, HoldView, InstalledView, JobUntrusted, JobUsage, JobUsageSource,
-    JobView, MAX_FINAL_MESSAGE_BYTES, NodeView, QuotaState, QuotaView, Rejection, ResourceView,
-    RuntimeView, SavedState, SavedView, SeriesView, SetupView, StepView, StopInfo, StorageView,
-    TaskCounts, TaskView, TunnelState, TunnelView, WaitReason, WaitingFor,
+    AgentView, CodeChangesView, DiskView, HoldView, InstalledView, JobUntrusted, JobUsage,
+    JobUsageSource, JobView, MAX_FINAL_MESSAGE_BYTES, NodeView, QuotaState, QuotaView, Rejection,
+    ResourceView, RoomNeeded, RuntimeView, SavedState, SavedView, SeriesView, SetupView, StepView,
+    StopInfo, StorageView, TaskCounts, TaskView, TunnelState, TunnelView, WaitReason, WaitingFor,
 };
 pub use wait::{
-    AttentionKind, AttentionView, MAX_WAIT_TIMEOUT_S, WaitMode, WaitRequest, WaitRequestError,
-    WaitResponse,
+    AttentionKind, AttentionView, LowDisk, MAX_WAIT_TIMEOUT_S, WaitMode, WaitRequest,
+    WaitRequestError, WaitResponse,
 };
 
 /// The default API port. The API listens on loopback only.

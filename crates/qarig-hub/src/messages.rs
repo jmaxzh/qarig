@@ -2,10 +2,11 @@
 //! job need whoever waits for it (`docs/api.md` §3.6, ADR 0028).
 
 use qarig_protocol::api::{
-    AttentionKind, AttentionView, ErrorDetail, MessageView, QuestionView, SendMessageRequest,
+    AttentionKind, AttentionView, ErrorDetail, LowDisk, MessageView, QuestionView,
+    SendMessageRequest,
 };
 use qarig_protocol::domain::{Dispatcher, JobState, MessageState};
-use qarig_protocol::ids::{AttemptNo, JobId, LeaseEpoch, MessageId};
+use qarig_protocol::ids::{AttemptNo, JobId, LeaseEpoch, MessageId, NodeName};
 use qarig_protocol::node::limits::MAX_MESSAGE_BYTES;
 use qarig_protocol::node::{
     HubFrame, JobMessage, MessageResultEvent, ProtocolVersion, QuestionAnsweredEvent, QuestionEvent,
@@ -417,11 +418,21 @@ pub(crate) fn attention(
         let Some((quiet, node)) = facts else {
             continue;
         };
-        let away_since = node.and_then(|node| {
+        let (away_since, disk) = {
             let live = core.live();
-            let node = live.get(&node).filter(|n| !n.online())?;
-            Some(node.offline_since_ms.max(core.started_ms))
-        });
+            let there = node.as_ref().and_then(|node| live.get(node));
+            let away = there.filter(|n| !n.online());
+            let disk = there
+                .filter(|n| n.online())
+                .and_then(|n| n.work_disk.filter(|disk| disk.low));
+            (
+                away.map(|n| n.offline_since_ms.max(core.started_ms)),
+                node.zip(disk).map(|(node, disk)| LowDisk {
+                    node: NodeName::new(node),
+                    free_bytes: disk.free_bytes,
+                }),
+            )
+        };
         let question = open_question(core, conn, job.get())?;
         let waiting_for = core
             .waiting
@@ -434,6 +445,7 @@ pub(crate) fn attention(
             (AttentionKind::Quiet, quiet.is_some()),
             (AttentionKind::Offline, away_since.is_some()),
             (AttentionKind::PersonNeeded, waiting_for.is_some()),
+            (AttentionKind::DiskLow, disk.is_some()),
         ] {
             if !holds {
                 continue;
@@ -461,6 +473,7 @@ pub(crate) fn attention(
                 waiting_for: waiting_for
                     .clone()
                     .filter(|_| kind == AttentionKind::PersonNeeded),
+                disk: disk.clone().filter(|_| kind == AttentionKind::DiskLow),
             });
         }
     }

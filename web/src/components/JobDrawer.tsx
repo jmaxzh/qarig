@@ -20,7 +20,7 @@ import {
 } from '../lib/jobs';
 import { versionText } from '../lib/checks';
 import { buildLog, latestMessage } from '../lib/steps';
-import { formatClock, formatClockSeconds, formatDuration, formatSpan } from '../lib/format';
+import { formatBytes, formatClock, formatClockSeconds, formatDuration, formatSpan } from '../lib/format';
 import { ChecksCard } from './ChecksCard';
 import { JobActionButton, type JobAction } from './JobActionButton';
 import { Markdown } from './Markdown';
@@ -216,6 +216,15 @@ type DrawerHeaderProps = Pick<JobDrawerProps, 'task' | 'nodes' | 'now' | 'quietA
 
 function DrawerHeader({ job, task, nodes, now, quietAfterS, receivedAt, onAction }: DrawerHeaderProps) {
   const node = job.node === null ? undefined : nodes.get(job.node);
+  const disk: string[] = [];
+  if (job.disk !== null) {
+    const { freeBefore, freeAfter, directoryBytes } = job.disk;
+    if (freeBefore !== null && freeAfter !== null)
+      disk.push(
+        t.drawer.diskChange(formatBytes(Math.abs(freeBefore - freeAfter)), freeAfter <= freeBefore, formatBytes(freeAfter)),
+      );
+    if (directoryBytes !== null) disk.push(t.drawer.diskDirectory(formatBytes(directoryBytes)));
+  }
   const held = node?.resources.filter((r) => r.heldBy === job.id).map((r) => r.name) ?? [];
   const agent = [job.runtime, job.model].filter(Boolean).join(' · ');
 
@@ -255,6 +264,7 @@ function DrawerHeader({ job, task, nodes, now, quietAfterS, receivedAt, onAction
             ),
           },
         ]),
+    ...(disk.length === 0 ? [] : [{ key: t.drawer.disk, value: <span>{disk.join(' · ')}</span> }]),
     ...(job.local === null
       ? []
       : [

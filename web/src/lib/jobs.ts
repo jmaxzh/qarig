@@ -1,5 +1,5 @@
 import type { JobUsage, JobView, Outcome, SetupView, Verdict } from '../api/types';
-import { firstLine, formatClock, formatStarted } from './format';
+import { firstLine, formatBytes, formatClock, formatStarted } from './format';
 import { t } from './i18n';
 
 /**
@@ -140,7 +140,11 @@ export function waitingText({ waitingFor: wait, setup }: Pick<JobView, 'waitingF
     case 'logged_out':
       return text.loggedOut(wait.node);
     case 'disk_low':
-      return text.diskLow(wait.node);
+      return wait.room === null
+        ? text.diskLow(wait.node)
+        : text.noRoom(wait.node, formatBytes(wait.room.neededBytes), formatBytes(wait.room.freeBytes));
+    case 'room':
+      return text.roomKept(wait.node, wait.heldBy);
     case 'draining':
       return text.draining(wait.node);
     case 'setup':

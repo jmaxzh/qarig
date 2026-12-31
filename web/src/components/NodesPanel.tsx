@@ -3,7 +3,7 @@ import { IconLock, IconUnlock } from '@douyinfe/semi-icons';
 import type { JobId, JobView, NodeView, RateLimitSnapshot } from '../api/types';
 import { nodeBadges, runtimeLabel, runtimeSummary } from '../lib/board';
 import { displayStatus } from '../lib/jobs';
-import { formatAgo, formatClock } from '../lib/format';
+import { formatAgo, formatBytes, formatClock } from '../lib/format';
 import { t } from '../lib/i18n';
 import { jobHref } from '../lib/url';
 import { NodeLabel } from './NodeLabel';
@@ -93,6 +93,15 @@ function NodeItem({
         {node.os ?? node.platform ?? t.nodes.unknownSystem}
         {` · ${node.local ? t.nodes.thisMachine : t.nodes.priority(node.priority)}`}
       </div>
+      {node.storage !== null && node.storage.freeBytes !== null && (
+        <div className={node.storage.low ? `${styles.meta} ${styles.loggedOut}` : styles.meta} title={node.storage.root}>
+          {t.nodes.disk(
+            formatBytes(node.storage.freeBytes),
+            node.storage.reservedBytes === 0 ? null : formatBytes(node.storage.reservedBytes),
+            formatBytes(node.storage.usedBytes),
+          )}
+        </div>
+      )}
       {node.runtimes.some((runtime) => runtime.installed) && (
         <div className={styles.resources}>
           {node.runtimes

@@ -329,6 +329,10 @@ pub struct DispatchArgs {
     /// of time or memory: it waits until what runs there has ended, and other jobs wait for it.
     #[arg(long)]
     pub alone: bool,
+    /// How much room its new directory needs, with all that gets installed and built. Default: what directories with the
+    /// repository took on the machine before, and a fifth more.
+    #[arg(long = "room", value_name = "GIB")]
+    pub room_gib: Option<u32>,
     /// An extra node label (repeatable).
     #[arg(long = "label", value_name = "LABEL", value_parser = parse_checked::<Label>)]
     pub labels: Vec<Label>,
@@ -432,6 +436,10 @@ pub struct RunCommandArgs {
     /// screen as well still names it.
     #[arg(long)]
     pub alone: bool,
+    /// How much room its new directory needs, with all that gets installed and built. Default: what directories with the
+    /// repository took on the machine before, and a fifth more.
+    #[arg(long = "room", value_name = "GIB")]
+    pub room_gib: Option<u32>,
     /// A file or directory of this machine to send along (repeatable). The command finds it in
     /// `{files}`, also `QARIG_FILES`.
     #[arg(long = "file", value_name = "PATH")]

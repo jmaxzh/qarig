@@ -58,8 +58,8 @@ pub use heartbeat::{
     ResourceStatus, RunningAttempt,
 };
 pub use storage::{
-    AskRemoval, KeptDirectory, RemovalAnswer, RemovalVerdict, RemoveDirectory, StorageReport,
-    UsedBy, WorkDisk,
+    AskRemoval, DiskUse, JobDirectory, KeptDirectory, RemovalAnswer, RemovalVerdict,
+    RemoveDirectory, RepoSize, StorageReport, UsedBy, WorkDisk,
 };
 
 /// The WebSocket path on the node port.
@@ -70,7 +70,7 @@ pub const NODE_WS_PATH: &str = "/v1/node";
 pub const DEFAULT_NODE_PORT: u16 = 7601;
 
 /// The protocol version this crate implements.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(1, 14);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(1, 15);
 
 /// Byte and count limits of the node protocol (`docs/protocol.md` §10).
 pub mod limits {
@@ -143,6 +143,8 @@ pub mod limits {
     pub const MAX_KEPT_CODE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
     /// The most directories in `storage.kept`.
     pub const MAX_KEPT_DIRECTORIES: usize = 100;
+    /// The most entries of `storage.directories` and of `storage.repos`.
+    pub const MAX_LISTED_DIRECTORIES: usize = 500;
     /// The longest `reason` and `refused` there.
     pub const MAX_KEPT_REASON_BYTES: usize = 1024;
     /// The most attempts in one `ask_removal`.

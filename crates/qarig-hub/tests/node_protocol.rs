@@ -71,6 +71,7 @@ fn finished(start: &StartJob, outcome: Outcome, end: ProcessEnd) -> KnownEvent {
         truncated: false,
         quota_end: None,
         checks: vec![],
+        disk: None,
     })
 }
 

@@ -57,12 +57,12 @@ use qarig_protocol::node::auth::AccountHmac;
 use qarig_protocol::node::blob::BlobRef;
 use qarig_protocol::node::limits::MAX_PATH_BYTES;
 use qarig_protocol::node::{
-    ArtifactEvent, ArtifactKind, AttemptPhase, Collect, CollectItem, ContinueFrom, ExitInfo,
-    JobAccepted, JobFinished, JobKey, JobMessage, JobRejected, JobStarted, KeepRunning, KnownEvent,
-    MessageResultEvent, NodeEvent, NoticeEvent, NoticeLevel, ProcessEnd, ProcessIdentity,
-    QuestionAnsweredEvent, RateLimitEvent, RejectReason, RunningAttempt, SessionInfoEvent,
-    StartJob, StepEvent, StopJob, StopReason, TurnEndedEvent, TurnStatus as WireTurnStatus,
-    UsageEvent, UsageSummaryEvent, UsageTotalsEvent,
+    ArtifactEvent, ArtifactKind, AttemptPhase, Collect, CollectItem, ContinueFrom, DiskUse,
+    ExitInfo, JobAccepted, JobFinished, JobKey, JobMessage, JobRejected, JobStarted, KeepRunning,
+    KnownEvent, MessageResultEvent, NodeEvent, NoticeEvent, NoticeLevel, ProcessEnd,
+    ProcessIdentity, QuestionAnsweredEvent, RateLimitEvent, RejectReason, RunningAttempt,
+    SessionInfoEvent, StartJob, StepEvent, StopJob, StopReason, TurnEndedEvent,
+    TurnStatus as WireTurnStatus, UsageEvent, UsageSummaryEvent, UsageTotalsEvent,
 };
 use qarig_protocol::steps::{StepPayload, lifecycle, truncate_text};
 use qarig_protocol::usage::{BillingMode as WireBillingMode, RateLimitSnapshot};
@@ -175,6 +175,8 @@ struct Attempt {
     working_dir: Option<PathBuf>,
     finished_seq: Option<u64>,
     pending_collect: Vec<Collect>,
+    /// The free bytes of the disk jobs work on when it came.
+    free_before: Option<u64>,
     /// Whether what it leaves running stays open for the jobs that go on from it.
     keep: Option<KeepRunning>,
     /// Messages for the agent, once it runs.
@@ -843,7 +845,7 @@ impl Executor {
             tracing::error!(error = %e, "cannot record the start_job");
         }
         let is_command = command.agent.definition.runtime == RuntimeId::Command;
-        if let Some(rejection) = self.admission(is_command) {
+        if let Some(rejection) = self.admission(&command) {
             self.reject_later(ids, rejection);
             return;
         }
@@ -861,6 +863,7 @@ impl Executor {
             working_dir: None,
             finished_seq: None,
             pending_collect: Vec::new(),
+            free_before: self.ctx.free_work_bytes(),
             keep: command.keep,
             messages,
         };
@@ -1009,7 +1012,10 @@ impl Executor {
             self.spawn(telemetry.retire_after(otlp::RETIRE_DELAY));
         }
         let this = Arc::clone(&self);
-        self.spawn(async move { this.put_away(ids, tree_gone, using).await });
+        self.spawn(async move {
+            this.put_away(ids, tree_gone, using).await;
+            this.ctx.directory_used.notify_one();
+        });
         let pending = self
             .attempts()
             .get_mut(&ids.epoch.get())
@@ -1969,6 +1975,15 @@ impl Executor {
         });
     }
 
+    /// The room on the disk jobs work on when the attempt came and now.
+    fn disk_use(&self, epoch: LeaseEpoch) -> Option<DiskUse> {
+        let free_before = self.attempts().get(&epoch.get())?.free_before?;
+        Some(DiskUse {
+            free_before,
+            free_after: self.ctx.free_work_bytes()?,
+        })
+    }
+
     async fn finish(&self, ids: AttemptIds, end: End) {
         if !end.tree_gone {
             // Kept busy before the end is committed, so the resources are never free
@@ -2036,6 +2051,7 @@ impl Executor {
             truncated,
             quota_end: end.quota_end.clone(),
             checks: end.checks.clone(),
+            disk: self.disk_use(ids.epoch),
         };
         let event = KnownEvent::JobFinished(finished);
         let mut finished_value = serde_json::to_value(&event).unwrap_or(Value::Null);
