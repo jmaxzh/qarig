@@ -678,8 +678,7 @@
       ]
     },
     "CodeChangesEvent": {
-      "description": "What a job, and those before it that worked with the same code, changed in the code that was sent\nalong (`StartJob.code`). Sent once after the `job_finished` of every attempt in such a directory;\nthe bundle follows as a `file` artifact. For a worktree of the registered repository: sent when it is
- * removed for its age, if it had changes, for every attempt that worked there. For a worktree of the registered repository: sent when it is\nremoved for its age, if it had changes, for every attempt that worked there.",
+      "description": "What a job, and those before it that worked with the same code, changed in the code that was sent\nalong (`StartJob.code`). Sent once after the `job_finished` of every attempt in such a directory;\nthe bundle follows as a `file` artifact. For a worktree of the registered repository: sent when it is\nremoved for its age, if it had changes, for every attempt that worked there.",
       "type": "object",
       "properties": {
         "attempt": {
