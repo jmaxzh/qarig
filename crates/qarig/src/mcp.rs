@@ -31,7 +31,7 @@ use rmcp::model::{
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use serde::de::DeserializeOwned;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::changes;
 use crate::client::{ApiClient, MESSAGE_TIMEOUT, REQUEST_TIMEOUT, WAIT_MARGIN, query_pairs};
@@ -367,6 +367,11 @@ impl QarigMcp {
                 let request = params.into_request(self.env.mcp_dispatcher(meta));
                 client.post(&path, &request, REQUEST_TIMEOUT).await
             }
+            tools::RELEASE_RESOURCES => {
+                let params: JobParams = parse(name, arguments)?;
+                let path = job_path(&params.job, Some("release"));
+                client.post(&path, &json!({}), REQUEST_TIMEOUT).await
+            }
             tools::SEND_MESSAGE => {
                 let params: SendMessageParams = parse(name, arguments)?;
                 let path = job_path(&params.job, Some("messages"));
@@ -580,10 +585,20 @@ pub fn tool_list() -> Vec<Tool> {
         .annotate(read_only()),
         tool(
             tools::REVIEW_CHECK,
-            "Change the result of a check after you found out that the agent was wrong, for example \
-             because its script or the environment failed. Say why. The agent's own result stays \
+            "Say what you found out about a check of a command (`run_command` with `checks`): what you saw in \
+             `reason`, what you did not try in `untested`, and the files that show it in `evidence`. \
+             Without that it counts as not tested, whatever the exit code was. Look at the files first. \
+             Or change the result an agent reported after you found out that it was wrong, for example \
+             because its script or the environment failed: say why. The agent's own result stays \
              recorded; the job's verdict follows the changed one.",
             input(schema_for_input::<ReviewCheckParams>()),
+        )
+        .annotate(ToolAnnotations::new().read_only(false).destructive(false)),
+        tool(
+            tools::RELEASE_RESOURCES,
+            "Let others use what `run_command` with `hold` keeps, such as the screen, as soon as you \
+             need it no longer. Give any of the commands that went on from each other.",
+            input(schema_for_input::<JobParams>()),
         )
         .annotate(ToolAnnotations::new().read_only(false).destructive(false)),
         tool(

@@ -14,7 +14,7 @@ use super::dispatch::{
     DispatchRequest, ListJobsQuery, RunRequest, SetupRequest, StepKindList, StepsQuery, StopRequest,
 };
 use super::message::{ContinueRequest, SendMessageRequest};
-use super::report::ReviewCheckRequest;
+use super::report::{ReviewCheckRequest, ReviewEvidence};
 use super::wait::{WaitMode, WaitRequest};
 use crate::domain::{
     CheckSpec, CheckStatus, Dispatcher, Effort, JobState, Requirements, SetupStep, WorkspaceSpec,
@@ -66,6 +66,9 @@ pub mod tools {
     pub const GET_REPORT: &str = "get_report";
     /// Change the result of a check ([`super::ReviewCheckParams`]); returns `JobReport`.
     pub const REVIEW_CHECK: &str = "review_check";
+    /// Let go of the resources that stay with a series of commands ([`super::JobParams`]); returns
+    /// `JobActionResponse`.
+    pub const RELEASE_RESOURCES: &str = "release_resources";
     /// Tell a running job's agent something or answer its question
     /// ([`super::SendMessageParams`]); returns `MessageView`.
     pub const SEND_MESSAGE: &str = "send_message";
@@ -369,6 +372,15 @@ pub struct RunCommandParams {
     /// that takes longer goes on: wait for it with `wait_jobs`.
     #[serde(default)]
     pub wait_s: Option<u32>,
+    /// What you want to find out with it, as for `dispatch_job`. The exit code decides nothing: look at
+    /// what it printed and made, then say with `review_check` what you found for each.
+    #[serde(default)]
+    pub checks: Vec<CheckSpec>,
+    /// Keep `resources` between this command and the ones that go on from it (`in`), so that nobody
+    /// else gets the screen while you look at the result. They are free 15 minutes after the last one
+    /// ended, or at once with `release_resources`.
+    #[serde(default)]
+    pub hold: bool,
     /// A short title for the board.
     #[serde(default)]
     pub title: Option<String>,
@@ -414,6 +426,8 @@ impl RunCommandParams {
             alone: self.alone,
             files: Vec::new(),
             save: self.save,
+            checks: self.checks,
+            hold: self.hold,
             title: self.title,
             task: self.task,
             resources: self.resources,
@@ -525,6 +539,13 @@ pub struct ReviewCheckParams {
     pub status: CheckStatus,
     /// What you found out.
     pub reason: String,
+    /// Only for a check of a command: what it asks for and you did not try. Needed for `passed`; empty
+    /// when you tried all of it.
+    #[serde(default)]
+    pub untested: Option<String>,
+    /// Only for a check of a command: files it sent back (`saved`) that show it.
+    #[serde(default)]
+    pub evidence: Vec<ReviewEvidence>,
 }
 
 impl ReviewCheckParams {
@@ -533,6 +554,8 @@ impl ReviewCheckParams {
         ReviewCheckRequest {
             status: self.status,
             reason: self.reason,
+            untested: self.untested,
+            evidence: self.evidence,
             by: Some(by),
         }
     }

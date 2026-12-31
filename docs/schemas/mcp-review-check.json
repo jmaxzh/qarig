@@ -8,6 +8,14 @@
       "description": "The check.",
       "$ref": "#/$defs/CheckId"
     },
+    "evidence": {
+      "description": "Only for a check of a command: files it sent back (`saved`) that show it.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ReviewEvidence"
+      }
+    },
     "job": {
       "description": "The job.",
       "$ref": "#/$defs/JobId"
@@ -19,6 +27,14 @@
     "status": {
       "description": "The result it should have.",
       "$ref": "#/$defs/CheckStatus"
+    },
+    "untested": {
+      "description": "Only for a check of a command: what it asks for and you did not try. Needed for `passed`; empty\nwhen you tried all of it.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
     }
   },
   "additionalProperties": false,
@@ -64,6 +80,40 @@
       "type": "integer",
       "format": "uint64",
       "minimum": 0
+    },
+    "ReviewEvidence": {
+      "description": "A file a command sent back that shows a result.",
+      "type": "object",
+      "properties": {
+        "description": {
+          "description": "What it shows.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "job": {
+          "description": "The command that sent it back, when it is another one of the same series.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "path": {
+          "description": "Its name as `JobView.saved` lists it (`path`), for example `shots/login.png`.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ]
     }
   }
 }

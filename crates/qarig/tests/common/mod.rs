@@ -244,6 +244,7 @@ pub fn finished_job(id: u64) -> JobView {
         question: None,
         continues: None,
         code_changes: None,
+        hold: None,
         saved: vec![],
         series: None,
         setup: None,

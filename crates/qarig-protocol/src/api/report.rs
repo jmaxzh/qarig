@@ -159,11 +159,32 @@ pub struct CheckReview {
 pub struct ReviewCheckRequest {
     /// The result it should have.
     pub status: CheckStatus,
-    /// Why (at most 4 KiB).
+    /// Why (at most 4 KiB). For a check of a command: what you saw.
     pub reason: String,
+    /// Only for a check of a command, whose result nobody else reports: what it asks for and you did
+    /// not try. Needed for `passed`; empty when you tried all of it.
+    #[serde(default)]
+    pub untested: Option<String>,
+    /// Only for a check of a command: files that show it, at most 20.
+    #[serde(default)]
+    pub evidence: Vec<ReviewEvidence>,
     /// Who asks, filled in by the CLI and the MCP server.
     #[serde(default)]
     pub by: Option<Dispatcher>,
+}
+
+/// A file a command sent back that shows a result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReviewEvidence {
+    /// Its name as `JobView.saved` lists it (`path`), for example `shots/login.png`.
+    pub path: String,
+    /// The command that sent it back, when it is another one of the same series.
+    #[serde(default)]
+    pub job: Option<JobId>,
+    /// What it shows.
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 /// `GET /api/v1/tasks/{task}/report`: the reports of a task's jobs that have checks, in the

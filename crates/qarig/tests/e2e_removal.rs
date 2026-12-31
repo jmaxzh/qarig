@@ -108,6 +108,15 @@ impl Fixture {
             .ok_or_else(|| format!("no directory of job {job}").into())
     }
 
+    /// Waits until the node has removed `dir`; else says why it stays.
+    async fn goes(&self, dir: &Path) -> TestResult {
+        let gone = eventually(PATIENCE, || async { (!dir.exists()).then_some(()) }).await;
+        gone.map_err(|e| {
+            let kept = qarig_node::kept_directories(&self.cluster.node_data_dir());
+            format!("{} is still there ({e}); kept: {kept:?}", dir.display()).into()
+        })
+    }
+
     /// Why the node keeps `dir`, once it says so.
     async fn kept(&self, dir: &Path, expected: &str) -> TestResult<()> {
         eventually(PATIENCE, || async {
@@ -123,10 +132,6 @@ impl Fixture {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).replace("\r\n", "\n")
-}
-
-async fn goes(dir: &Path) -> TestResult {
-    eventually(PATIENCE, || async { (!dir.exists()).then_some(()) }).await
 }
 
 #[tokio::test]
@@ -148,7 +153,7 @@ async fn what_a_job_waits_for_stays_and_the_rest_goes_after_a_week() -> TestResu
     let waiting = f.cli(&waiting).await?;
     assert!(waiting.status.success(), "{}", text(&waiting.stderr));
     let mut node = f.a_week_later(&mut node)?;
-    goes(&unused).await?;
+    f.goes(&unused).await?;
     f.kept(&needed, "job 3 has not finished").await?;
     assert!(needed.join("out").join("1").join("r.ini").is_file());
     let path = needed.to_string_lossy().into_owned();
@@ -193,7 +198,7 @@ async fn what_a_job_waits_for_stays_and_the_rest_goes_after_a_week() -> TestResu
     f.kept(&needed, "could not be asked").await?;
     assert!(needed.join("out").join("1").join("r.ini").is_file());
     f.cluster.start_hub_again().await?;
-    goes(&needed).await?;
+    f.goes(&needed).await?;
     node.stop(STOP)?;
     f.cluster.shutdown().await
 }

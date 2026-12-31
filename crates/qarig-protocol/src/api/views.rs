@@ -60,6 +60,9 @@ pub struct JobView {
     /// `null` until its node has looked, and for a job without such code.
     #[serde(default)]
     pub code_changes: Option<CodeChangesView>,
+    /// The resources that stay with it for the next command that goes on from it (`RunRequest.hold`).
+    #[serde(default)]
+    pub hold: Option<HoldView>,
     /// What the job and those it goes on from, or that went on from it, have left on the node;
     /// `null` when nothing is known to be left.
     pub series: Option<SeriesView>,
@@ -293,6 +296,17 @@ pub struct Rejection {
     pub detail: Option<String>,
     /// When the hub received it (hub clock).
     pub at: Timestamp,
+}
+
+/// Resources that stay with a series of commands between two of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HoldView {
+    /// The resources.
+    pub resources: Vec<ResourceName>,
+    /// When they are free for others unless another command goes on (hub clock); `null` while the job
+    /// runs.
+    pub until: Option<Timestamp>,
 }
 
 /// Why a queued job waits.
@@ -583,6 +597,10 @@ pub struct ResourceView {
     pub state: ResourceState,
     /// The job holding it.
     pub held_by: Option<JobId>,
+    /// When it is free again although that job has ended: it stays with the commands that go on from
+    /// it ([`JobView::hold`]).
+    #[serde(default)]
+    pub held_until: Option<Timestamp>,
     /// Whether it is busy because the screen is locked.
     pub locked: bool,
 }

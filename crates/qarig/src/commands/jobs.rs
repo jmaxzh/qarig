@@ -23,8 +23,8 @@ use tokio::time::Instant;
 use crate::apply::Applied;
 use crate::changes;
 use crate::cli::{
-    AnswerArgs, ApplyArgs, ContinueArgs, DispatchArgs, LogsArgs, MessageArgs, ReportArgs,
-    ReviewArgs, RunCommandArgs, SetupArgs, StatusArgs, StopArgs, WaitArgs,
+    AnswerArgs, ApplyArgs, ContinueArgs, DispatchArgs, LogsArgs, MessageArgs, ReleaseArgs,
+    ReportArgs, ReviewArgs, RunCommandArgs, SetupArgs, StatusArgs, StopArgs, WaitArgs,
 };
 use crate::client::{
     ApiClient, MESSAGE_TIMEOUT, REQUEST_TIMEOUT, WAIT_MARGIN, decode, query_pairs,
@@ -453,6 +453,8 @@ pub async fn review(
     let request = ReviewCheckRequest {
         status: args.status,
         reason: args.reason,
+        untested: args.untested,
+        evidence: args.evidence,
         by: Some(env.cli_dispatcher()),
     };
     let mut path = job_path(args.job);
@@ -463,6 +465,20 @@ pub async fn review(
     ]);
     let value = client.post(&path, &request, REQUEST_TIMEOUT).await?;
     print(out, value, |report: JobReport| reports::text(&report))
+}
+
+/// `qarig release`.
+pub async fn release(client: &ApiClient, args: ReleaseArgs, out: Output) -> Result<u8, Failure> {
+    let mut path = job_path(args.job);
+    path.push("release".to_owned());
+    let value = client.post(&path, &json!({}), REQUEST_TIMEOUT).await?;
+    print(out, value, |response: JobActionResponse| {
+        if response.changed {
+            "others can use it now\n".to_owned()
+        } else {
+            format!("{} held nothing\n", response.job.id)
+        }
+    })
 }
 
 /// `qarig answer`: to the question given, or the one the agent waits with now.
@@ -633,6 +649,8 @@ pub async fn run(
         files: upload::files(client, &args.files).await?,
         local,
         save: args.save,
+        checks: args.checks,
+        hold: args.hold,
         title: args.title,
         task: args.task,
         resources: args.resources,
@@ -698,6 +716,7 @@ pub async fn run(
     } else if !finished.saved.is_empty() {
         println!("files: qarig report {} --out DIR", job.get());
     }
+    print!("{}", output::after_command(&finished));
     Ok(command_exit_code(&finished))
 }
 
@@ -858,10 +877,11 @@ pub(crate) async fn ended(
 
 /// The exit code of a command's job: the command's own, 1 when it has none that fits.
 fn command_exit_code(job: &JobView) -> u8 {
-    if job.verdict == Some(Verdict::Passed) {
+    let summary = job.untrusted.verdict_summary.as_deref().unwrap_or_default();
+    // The verdict of one with checks is what its caller says, not how it ended.
+    if summary == "exit code 0" || (job.checks.is_none() && job.verdict == Some(Verdict::Passed)) {
         return 0;
     }
-    let summary = job.untrusted.verdict_summary.as_deref().unwrap_or_default();
     summary
         .strip_prefix("exit code ")
         .and_then(|code| code.parse::<u8>().ok())

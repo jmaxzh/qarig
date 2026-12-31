@@ -3,6 +3,7 @@ import type { AgentName } from "./AgentName";
 import type { CheckCounts } from "./CheckCounts";
 import type { CodeChangesView } from "./CodeChangesView";
 import type { ContinuesView } from "./ContinuesView";
+import type { HoldView } from "./HoldView";
 import type { JobFile } from "./JobFile";
 import type { JobId } from "./JobId";
 import type { JobState } from "./JobState";
@@ -90,6 +91,10 @@ saved: Array<SavedView>,
  * `null` until its node has looked, and for a job without such code.
  */
 codeChanges: CodeChangesView | null, 
+/**
+ * The resources that stay with it for the next command that goes on from it (`RunRequest.hold`).
+ */
+hold: HoldView | null, 
 /**
  * What the job and those it goes on from, or that went on from it, have left on the node;
  * `null` when nothing is known to be left.

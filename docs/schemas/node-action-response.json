@@ -598,6 +598,18 @@
             }
           ]
         },
+        "heldUntil": {
+          "description": "When it is free again although that job has ended: it stays with the commands that go on from\nit ([`JobView::hold`]).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "locked": {
           "description": "Whether it is busy because the screen is locked.",
           "type": "boolean"

@@ -37,13 +37,13 @@ pub use nodes::{
 pub use proof::{HEALTH_CHALLENGE_PARAM, HUB_PROOF_DOMAIN, HubChallenge, HubProof, hub_proof};
 pub use report::{
     CheckCounts, CheckReview, CheckView, EvidenceState, EvidenceView, JobReport,
-    ReviewCheckRequest, TaskReport,
+    ReviewCheckRequest, ReviewEvidence, TaskReport,
 };
 pub use views::{
-    AgentView, CodeChangesView, InstalledView, JobUntrusted, JobUsage, JobUsageSource, JobView,
-    MAX_FINAL_MESSAGE_BYTES, NodeView, QuotaState, QuotaView, Rejection, ResourceView, RuntimeView,
-    SavedState, SavedView, SeriesView, SetupView, StepView, StopInfo, StorageView, TaskCounts,
-    TaskView, TunnelState, TunnelView, WaitReason, WaitingFor,
+    AgentView, CodeChangesView, HoldView, InstalledView, JobUntrusted, JobUsage, JobUsageSource,
+    JobView, MAX_FINAL_MESSAGE_BYTES, NodeView, QuotaState, QuotaView, Rejection, ResourceView,
+    RuntimeView, SavedState, SavedView, SeriesView, SetupView, StepView, StopInfo, StorageView,
+    TaskCounts, TaskView, TunnelState, TunnelView, WaitReason, WaitingFor,
 };
 pub use wait::{
     AttentionKind, AttentionView, MAX_WAIT_TIMEOUT_S, WaitMode, WaitRequest, WaitRequestError,
@@ -102,6 +102,9 @@ pub mod routes {
     pub const UPLOAD: &str = "/api/v1/uploads/{sha256}";
     /// `POST`: stop a job ([`super::StopRequest`]).
     pub const JOB_STOP: &str = "/api/v1/jobs/{job}/stop";
+    /// `POST` (API token only): let go of the resources that stay with a series of commands
+    /// ([`super::JobView::hold`]); returns [`super::JobActionResponse`].
+    pub const JOB_RELEASE: &str = "/api/v1/jobs/{job}/release";
     /// `POST`: cancel a queued job ([`super::StopRequest`]).
     pub const JOB_CANCEL: &str = "/api/v1/jobs/{job}/cancel";
     /// `GET`: [`super::TaskList`] ([`super::ListTasksQuery`]).

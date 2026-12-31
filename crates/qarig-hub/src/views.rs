@@ -24,6 +24,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::agents;
 use crate::core::{Core, Fail};
 use crate::files;
+use crate::holds;
 use crate::quota;
 use crate::removal;
 use crate::reports;
@@ -193,6 +194,8 @@ fn job_view(core: &Core, conn: &Connection, r: JobRow) -> Result<JobView, Fail> 
     } else {
         None
     };
+    // That the command ended with 0 says nothing about its checks.
+    let told = r.runtime == RuntimeId::Command.to_string() && reports::asked(conn, r.id)?;
     Ok(JobView {
         id: JobId::new(r.id),
         task: TaskId::new(r.task),
@@ -212,18 +215,19 @@ fn job_view(core: &Core, conn: &Connection, r: JobRow) -> Result<JobView, Fail> 
         files: files::of_job(conn, r.id)?,
         saved: crate::saved::views(conn, r.id)?,
         code_changes: crate::changes::view(conn, r.id)?,
+        hold: holds::view(conn, r.id)?,
         series: crate::saved::left(conn, r.id)?,
         state: r.state,
         outcome: r.outcome,
         node_outcome: r.node_outcome.filter(|o| Some(*o) != r.outcome),
-        verdict: r.verdict,
+        verdict: if told { r.reviewed_verdict } else { r.verdict },
         checks: reports::counts(
             conn,
             r.id,
             r.attempts,
             reports::Ended {
                 finished,
-                verdict: r.reviewed_verdict.or(r.verdict),
+                verdict: r.reviewed_verdict.or(r.verdict.filter(|_| !told)),
             },
         )?,
         question: if finished {
@@ -625,6 +629,7 @@ fn node_view(
         let (resource, job) = row?;
         leased.insert(resource, u64_of(job));
     }
+    let held = holds::of_node(conn, name)?;
     let caps = sched::node_caps(core, name.to_owned(), local, info.clone());
     let (online_since, live_resources, rate_limits, quota, storage) = {
         let live = core.live();
@@ -648,10 +653,20 @@ fn node_view(
                 .map(|r| {
                     let live = live_resources.iter().find(|s| s.name == r.name);
                     let leased_by = leased.get(r.name.as_str()).copied();
+                    let used_by = live.and_then(|s| s.held_by).or(leased_by.map(JobId::new));
+                    // Between two commands the node knows nothing of it.
+                    let stays = held
+                        .get(r.name.as_str())
+                        .filter(|_| used_by.is_none())
+                        .copied();
                     ResourceView {
                         name: ResourceName::new(r.name.as_str()),
-                        state: live.map_or(ResourceState::Unknown, |s| s.state),
-                        held_by: live.and_then(|s| s.held_by).or(leased_by.map(JobId::new)),
+                        state: match live.map_or(ResourceState::Unknown, |s| s.state) {
+                            ResourceState::Free if stays.is_some() => ResourceState::Held,
+                            state => state,
+                        },
+                        held_by: used_by.or(stays.map(|(job, _)| job)),
+                        held_until: stays.and_then(|(_, until)| until).map(ts),
                         locked: live.is_some_and(|s| s.locked),
                     }
                 })

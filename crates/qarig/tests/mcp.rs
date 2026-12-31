@@ -111,6 +111,7 @@ async fn the_tools_and_their_parameter_schemas() {
             tools::CANCEL_JOB,
             tools::GET_REPORT,
             tools::REVIEW_CHECK,
+            tools::RELEASE_RESOURCES,
             tools::SEND_MESSAGE,
             tools::CONTINUE_JOB,
         ]
@@ -128,6 +129,7 @@ async fn the_tools_and_their_parameter_schemas() {
         (tools::CANCEL_JOB, "mcp-stop-job"),
         (tools::GET_REPORT, "mcp-get-report"),
         (tools::REVIEW_CHECK, "mcp-review-check"),
+        (tools::RELEASE_RESOURCES, "mcp-get-job"),
         (tools::SEND_MESSAGE, "mcp-send-message"),
         (tools::CONTINUE_JOB, "mcp-continue-job"),
     ];

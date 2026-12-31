@@ -56,6 +56,8 @@ pub(crate) struct JobCore {
     pub setup_repair: bool,
     /// The job whose setup its agent repairs.
     pub repair_of: Option<u64>,
+    /// Whether its resources stay with its series ([`crate::holds`]).
+    pub hold: bool,
 }
 
 /// The ended attempt a job goes on from.
@@ -72,7 +74,7 @@ impl JobCore {
     const COLUMNS: &'static str = "id, task, agent, agent_def, inline_definition, runtime, prompt, \
         workspace_json, requires_json, timeout_s, state, attempts, target_node, job_key, \
         continues_job, continues_attempt, continues_new_session, continues_ref, setup_job, \
-        coalesce(series, id), save_json, setup_repair, repair_of";
+        coalesce(series, id), save_json, setup_repair, repair_of, hold";
 
     fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         let state: String = row.get(10)?;
@@ -113,7 +115,13 @@ impl JobCore {
                 .unwrap_or_default(),
             setup_repair: row.get::<_, Option<bool>>(21)?.unwrap_or(false),
             repair_of: row.get::<_, Option<i64>>(22)?.map(u64_of),
+            hold: row.get(23)?,
         })
+    }
+
+    /// Whether it is a command, not an agent.
+    pub(crate) fn is_command(&self) -> bool {
+        self.runtime == RuntimeId::Command.to_string()
     }
 
     /// The merged requirements.
@@ -348,6 +356,7 @@ pub(crate) fn finish_job(
         params![i64_of(job), now, effect],
     )?;
     crate::messages::job_ended(conn, job, now)?;
+    crate::holds::job_ended(conn, fx, job, now)?;
     log_event(
         conn,
         "job",
@@ -641,7 +650,12 @@ pub(crate) fn start_job_frame(
             }
             None => job.prompt.clone(),
         },
-        checks: crate::reports::specs(conn, job.id)?,
+        checks: if job.is_command() {
+            // Whoever gave the command says what it found.
+            Vec::new()
+        } else {
+            crate::reports::specs(conn, job.id)?
+        },
         bundles,
         resources: job.requires().resources,
         timeout_s: job.timeout_s,

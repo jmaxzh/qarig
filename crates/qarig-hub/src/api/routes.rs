@@ -515,6 +515,17 @@ pub(crate) async fn cancel(
     Ok(Json(jobs::cancel(&core, id, &request, board)?).into_response())
 }
 
+/// `POST /api/v1/jobs/{job}/release`.
+pub(crate) async fn release(
+    State(core): State<Arc<Core>>,
+    caller: Option<Extension<Caller>>,
+    Path(id): Path<String>,
+) -> ApiResult<Response> {
+    token_only(caller, "let go of what a series of commands holds")?;
+    let id = job_id(&id)?;
+    Ok(Json(jobs::release(&core, id)?).into_response())
+}
+
 /// `GET /api/v1/tasks`.
 pub(crate) async fn list_tasks(State(core): State<Arc<Core>>, uri: Uri) -> ApiResult<Response> {
     let query: ListTasksQuery = parse_query(&uri)?;

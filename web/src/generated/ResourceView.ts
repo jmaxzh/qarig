@@ -20,6 +20,11 @@ state: ResourceState,
  */
 heldBy: JobId | null, 
 /**
+ * When it is free again although that job has ended: it stays with the commands that go on from
+ * it ([`JobView::hold`]).
+ */
+heldUntil: string | null, 
+/**
  * Whether it is busy because the screen is locked.
  */
 locked: boolean, };
