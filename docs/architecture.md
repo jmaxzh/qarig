@@ -518,13 +518,13 @@ digest. Plain text is hashed with known secret values masked. Credential files (
   directories on the nodes after `[node] keep_job_dirs_days` (7) once the hub has their files, or after two weeks
   without, with a notice on the job; one with evidence or files to send back that never arrived stays. Files that went along with jobs or that
   commands sent back go earlier when they are more than `[hub] max_job_files_bytes` (20 GiB). Database rows stay until `qarig purge` (planned) deletes them by age or job.
-- **Worktrees** are removed `[node] keep_worktrees_days` (7) after the last job in them ended, and only when nothing in
-  them would be lost:
-  - no file is untracked, apart from those the `.gitignore` files in it ignore, such as build output, which go with it;
-    what only the user's ignore file or `.git/info/exclude` hides keeps the worktree;
-  - `git status` shows no change, and neither does a comparison of every file's content with the commit, which also finds
-    an edit that restored size and time;
-  - every commit in the reflog of its `HEAD` can be reached from a branch, tag or remote-tracking branch, or was sent along with a job;
+- **Worktrees** are removed `[node] keep_worktrees_days` (7) after the last job in them ended. What only the worktree has is packed into `kept/` in the node's data directory
+  first, read back and reported to the hub for every job that worked there ([ADR 0047](adr/0047-what-keeps-a-disk-full.md)); `qarig changes JOB` fetches it. That is:
+  - files that are untracked or changed, by `git status` and by comparing every file's content with the commit, which also finds an edit that restored size and time. What the `.gitignore` files in it
+    ignore, such as build output, goes with it; what only the user's ignore file or `.git/info/exclude` hides is kept;
+  - commits in the reflog of its `HEAD` that no branch, tag or remote-tracking branch leads to, unless they were sent along with a job.
+
+  It goes only when that worked, and when
   - there are no submodules, no repository, worktree or mounted disk inside, no lock and no unfinished git operation;
   - it still belongs to the repository registered under its name. That is checked before any command that reads files,
     because an agent can rewrite the worktree's `.git` file and so choose the filters git runs;
@@ -544,7 +544,7 @@ digest. Plain text is hashed with known secret values masked. Credential files (
   be kept, stays.
 - **The hub's word** ([ADR 0037](adr/0037-removing-what-jobs-left.md)). Before a worktree, a series or a job directory goes for its age, the node asks the hub whether it
   knows the jobs that used it and whether one that has not finished goes on from them. Without a clear yes it stays, and so does what holds files that were to be sent
-  back and did not arrive. `status --nodes` lists what stays and why; `node remove-dir` removes one a person names, though not against a job, changes or a repository.
+  back and did not arrive. `status --nodes` lists what stays and why; `node remove-dir` removes one a person names, though not against a job, a repository, or changes of jobs the hub does not know.
 - **Room on the nodes** ([ADR 0045](adr/0045-room-for-a-directory.md)). A job that makes a directory starts only where there is room for it: what directories with the repository took there before and a
   fifth more. The hub keeps that room until the job, its setup and its repairs are over. With less than `[node] min_free_work_disk_bytes` (5 GiB) on the disk of the worktree root a node gets
   only jobs that make no directory; those that run go on, and whoever waits for them is told.
@@ -553,7 +553,7 @@ digest. Plain text is hashed with known secret values masked. Credential files (
 - **Ages.** The node looks when it starts and every hour, the hub every hour. Something is old only when two looks an hour
   apart both find it old, so a system clock that jumps ahead for a moment removes nothing. The first look after a start
   removes nothing for its age.
-- **Room on the hub.** The hub refuses files that would leave its disk less than 1 GiB or exceed 64 GiB per node or 16 GiB
+- **Room on the hub.** The hub refuses files that would leave its disk less than 1 GiB (256 MiB for one of at most 64 MiB, such as code on its way to a machine with room) or exceed 64 GiB per node or 16 GiB
   per job, counting only what it still stores. It asks nodes for missing files again every hour for two weeks, for evidence and files to send back without end, while it
   has room, and says on the board and in `doctor` when it has not.
 - Reported costs are client-side estimates; for subscription users the real cost is quota.

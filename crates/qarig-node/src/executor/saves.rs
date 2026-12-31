@@ -153,6 +153,79 @@ impl Executor {
         }
     }
 
+    /// Tells the hub what was kept of a git worktree that is about to go (ADR 0047), for each of the attempts that
+    /// worked there: whoever goes on from one has to hear that something was changed. Says why the worktree
+    /// has to stay when that cannot be done. The copies are sent later ([`Self::put_away_rest`]): the hub may be
+    /// away for long. The caller holds its lock.
+    pub(crate) async fn say_kept(
+        &self,
+        attempts: &[AttemptIds],
+        from: &str,
+        changes: &Changes,
+    ) -> Result<(), String> {
+        let Some((_, blob)) = &changes.bundle else {
+            return Ok(());
+        };
+        let failed =
+            |e: crate::db::DbError| format!("what was changed there cannot be recorded: {e}");
+        let mut told = attempts.is_empty();
+        for ids in attempts {
+            let epoch = epoch_i64(ids.epoch);
+            // Said when the directory could not be removed then: `same` as it is now, or not.
+            let (said, same): (bool, bool) = self
+                .ctx
+                .store
+                .with_conn(|conn| {
+                    conn.query_row(
+                        "SELECT changes_said, EXISTS (SELECT 1 FROM evidence
+                                                       WHERE lease_epoch = ?1 AND name = ?2 AND sha256 = ?3)
+                           FROM launches WHERE lease_epoch = ?1",
+                        params![epoch, CHANGES_NAME, blob.sha256.to_hex()],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                })
+                .map_err(failed)?;
+            told |= same || !said;
+            if said {
+                continue;
+            }
+            self.copy_for_hub(*ids, changes)?;
+            let event = KnownEvent::CodeChanges(CodeChangesEvent {
+                job: ids.job,
+                attempt: ids.attempt,
+                lease_epoch: ids.epoch,
+                sent: from.to_owned(),
+                files: changes.files.clone(),
+                count: changes.count,
+                commits: changes.commits,
+                settled: true,
+                blob: Some(blob.clone()),
+                problem: None,
+            });
+            self.ctx.events.flush().await;
+            self.ctx
+                .store
+                .commit(vec![event.into()], |tx, _| {
+                    record_file(tx, *ids, blob, CHANGES_NAME)?;
+                    // The job directory may be gone already: its copy goes the same way.
+                    tx.execute(
+                        "UPDATE job_dirs SET removed_at_ms = NULL WHERE lease_epoch = ?1",
+                        [epoch],
+                    )?;
+                    tx.execute(
+                        "UPDATE launches SET changes_said = 1 WHERE lease_epoch = ?1",
+                        [epoch],
+                    )
+                })
+                .map_err(failed)?;
+        }
+        if told {
+            Ok(())
+        } else {
+            Err("it was changed again after the hub was told what was changed there".to_owned())
+        }
+    }
+
     /// Copies the bundle to where files are uploaded from; the original stays with the node. As it
     /// is: with secrets masked, as in other files, it would be broken.
     fn copy_for_hub(&self, ids: AttemptIds, changes: &Changes) -> Result<(), String> {
@@ -175,6 +248,7 @@ impl Executor {
     pub(super) async fn put_away(&self, ids: AttemptIds, tree_gone: bool, using: Held) {
         let mut saved = self.send_back(ids).await;
         saved |= self.keep_code(ids, tree_gone).await;
+        saved |= self.has_changes_to_send(ids.epoch);
         if tree_gone {
             series::tidy(&self.ctx, self, ids.epoch);
         }
@@ -187,8 +261,21 @@ impl Executor {
         }
     }
 
-    /// Goes on with what an earlier run of the node, or an earlier try, did not get to: files to send back, and what
-    /// the attempts it lost have left.
+    /// Whether the hub was told of changes and has not got them.
+    fn has_changes_to_send(&self, epoch: LeaseEpoch) -> bool {
+        let waits = self.ctx.store.with_conn(|conn| {
+            conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM evidence
+                                 WHERE lease_epoch = ?1 AND name = ?2 AND saved = 1 AND uploaded = 0)",
+                params![epoch_i64(epoch), CHANGES_NAME],
+                |row| row.get(0),
+            )
+        });
+        matches!(waits, Ok(true))
+    }
+
+    /// Goes on with what an earlier run of the node, or an earlier try, did not get to: files to send back, what
+    /// the attempts it lost have left, and what was kept of worktrees that went.
     pub async fn put_away_rest(self: &Arc<Self>, mut rest: Vec<AttemptIds>) {
         let rows: Result<Vec<(i64, i64, u32)>, _> = self.ctx.store.with_conn(|conn| {
             conn.prepare(
@@ -196,12 +283,16 @@ impl Executor {
                    LEFT JOIN saves s ON l.lease_epoch = s.lease_epoch
                   WHERE (s.done = 0
                          OR (l.changes_said = 0 AND EXISTS (SELECT 1 FROM worktrees w WHERE w.given_json IS NOT NULL
-                                AND substr(l.working_dir, 1, length(w.path)) = w.path)))
+                                AND substr(l.working_dir, 1, length(w.path)) = w.path))
+                         OR EXISTS (SELECT 1 FROM evidence e WHERE e.lease_epoch = l.lease_epoch
+                                AND e.name = ?1 AND e.saved = 1 AND e.uploaded = 0))
                     AND l.ended_at_ms IS NOT NULL
                     AND l.foreign_attempt = 0
                     AND coalesce(l.process_end, '') <> 'not_started'",
             )?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .query_map([CHANGES_NAME], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?
             .collect()
         });
         let rows = match rows {

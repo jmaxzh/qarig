@@ -218,7 +218,7 @@
           "default": "ws://127.0.0.1:7601/v1/node"
         },
         "keep_code_days": {
-          "description": "How long the node keeps a copy of what jobs changed in code that was sent along, in days,\nalso when their directory is gone. `0`: for good.",
+          "description": "How long the node keeps a copy of what jobs changed in code that was sent along, or in a\nworktree that was removed, in days, also when their directory is gone. `0`: for good.",
           "type": "integer",
           "format": "uint32",
           "default": 30,
@@ -239,7 +239,7 @@
           "minimum": 0
         },
         "keep_worktrees_days": {
-          "description": "How many days a worktree qarig created is kept after the last job that used it\nended. One with uncommitted or untracked files, or with a commit no branch or remote\nhas, is kept however old it is. `0` keeps them all.",
+          "description": "How many days a worktree qarig created is kept after the last job that used it\nended. Uncommitted and untracked files, and commits no branch or remote has, are kept\nelsewhere first (`keep_code_days`). `0` keeps them all.",
           "type": "integer",
           "format": "uint32",
           "default": 7,

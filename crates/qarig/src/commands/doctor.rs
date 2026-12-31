@@ -74,6 +74,8 @@ pub async fn doctor(home: &Home, out: Output) -> Result<u8, Failure> {
     checks.extend(login_check(home, installed));
     if role == Role::Node {
         checks.extend(sshd::checks(&sshd::config_file()));
+    } else {
+        checks.push(skill_check(super::skill::advice(&super::skill::missing())));
     }
     let failed = checks.iter().any(|c| c.status == Status::Fail);
     if out.json {
@@ -171,6 +173,18 @@ fn login_check(
             }
         }
     })
+}
+
+/// Whether the agents that work on this machine are told of qarig.
+fn skill_check(advice: Option<String>) -> Check {
+    match advice {
+        Some(advice) => check("skill", Status::Warn, advice),
+        None => check(
+            "skill",
+            Status::Ok,
+            "the agents on this machine are told of qarig",
+        ),
+    }
 }
 
 /// Whether a program runs, from its lock, and what its status file adds.
@@ -725,7 +739,7 @@ fn storage_text(warning: &StorageWarning) -> String {
         ),
     };
     format!(
-        "{what}: it refuses files (raw output, transcripts, telemetry); jobs go on and the nodes \
+        "{what}: it refuses files (raw output, transcripts, telemetry; on a full disk only large ones at first); jobs go on and the nodes \
          keep the files for two weeks, evidence until it arrives. Free space, or lower \
          `[hub] keep_files_days`"
     )

@@ -33,6 +33,7 @@ use crate::code::{self, Given};
 use crate::context::Context;
 use crate::db::DbError;
 use crate::executor::{AttemptIds, Executor};
+use crate::readahead::read_ahead;
 use crate::repos::{Git, GitCommand, GitError, local_refs, object_id};
 use crate::series;
 use crate::store::{NewEvent, epoch_i64, now_ms};
@@ -292,11 +293,7 @@ fn note(ctx: &Context, row: &Worktree, reason: Option<&str>) {
 ///   done;
 /// - it has no submodules, no repository or worktree lies in it, and no other disk is mounted
 ///   in it;
-/// - no file is untracked, apart from those the `.gitignore` files ignore, and `git status`
-///   shows no change;
-/// - every commit that was ever checked out in it can be reached from a branch, a tag or a
-///   remote-tracking branch, or came along with a job (the dispatching machine has it);
-/// - at last, the content of every file is that of the commit, whatever its size and time say.
+/// - what only it has was kept, and the hub was told ([`own_work`], [`code::keep_worktree`]).
 ///
 /// Returns its repository's git directory, which removing it needs. The stages run in this
 /// order: an agent can rewrite the `.git` file, so no command that reads files, and could run a
@@ -326,17 +323,46 @@ async fn examine(
     let owner = check_owner(ctx, &look, row, &place).await?;
     check_registration(&look, &place, &owner).await?;
     check_files(&look, &place, &owner).await?;
-    check_commits(&look, &local_refs(&row.path, row.epoch)).await?;
-    check_contents(
-        &look,
-        &ctx.data_dir.join(format!("index-{}", row.epoch.get())),
-    )
-    .await?;
+    let own = own_work(ctx, &look, row).await?;
+    let kept = match (own, ctx.config.repos.get(&row.repo)) {
+        (Some(own), Some(registered)) => Some(
+            code::keep_worktree(ctx, &row.place(&registered.path), own)
+                .await
+                .map_err(|why| keep(format!("what only it has cannot be kept: {why}")))?,
+        ),
+        _ => None,
+    };
     // Checking may have taken minutes.
     if executor.uses(&row.path) {
         return Err(Stays::InTime);
     }
-    asking::check_hub(ctx, &[&row.path], &uses, age, doubt).await?;
+    if kept.is_none() {
+        asking::check_hub(ctx, &[&row.path], &uses, age, doubt).await?;
+    }
+    if let Some((from, changes)) = kept {
+        // Whoever looks for them asks the hub, so it has to know the jobs, also when a person named the directory.
+        asking::check_hub(ctx, &[&row.path], &uses, age, Doubt::KeepsIfAsked)
+            .await
+            .map_err(|stays| match stays {
+                Stays::Because(why) => keep(format!(
+                    "it has changes, and nobody would find them again: {why}"
+                )),
+                other => other,
+            })?;
+        let told: Vec<AttemptIds> = uses
+            .iter()
+            .filter(|used| !used.is_foreign())
+            .map(|used| AttemptIds {
+                job: used.by.job,
+                attempt: used.by.attempt,
+                epoch: used.by.lease_epoch,
+            })
+            .collect();
+        executor
+            .say_kept(&told, &from, &changes)
+            .await
+            .map_err(keep)?;
+    }
     Ok(paths::plain(&owner.common_dir))
 }
 
@@ -466,7 +492,14 @@ pub(crate) async fn check_own(ctx: &Context, row: &Worktree) -> Result<(), Strin
 pub(crate) async fn check_all_commits(ctx: &Context, row: &Worktree) -> Result<(), String> {
     let checked: Result<(), Stays> = async {
         let look = owned_look(ctx, row).await?;
-        check_commits(&look, &local_refs(&row.path, row.epoch)).await
+        let (_, lost) = lost_commits(&look, &local_refs(&row.path, row.epoch)).await?;
+        match lost.first() {
+            None => Ok(()),
+            Some(commit) => Err(keep(format!(
+                "commit {} is on no branch, tag or remote",
+                commit.get(..12).unwrap_or(commit)
+            ))),
+        }
     }
     .await;
     said(checked)
@@ -691,7 +724,7 @@ async fn check_registration(look: &Look<'_>, place: &Place, owner: &Owner) -> Re
     Ok(())
 }
 
-/// Its files: no submodule, nothing foreign, nothing untracked or changed.
+/// Its files: no submodule, nothing foreign, and none whose changes git does not show.
 async fn check_files(look: &Look<'_>, place: &Place, owner: &Owner) -> Result<(), Stays> {
     // Submodules, and files `git status` is told not to look at.
     if place.full.join(".gitmodules").symlink_metadata().is_ok()
@@ -715,7 +748,35 @@ async fn check_files(look: &Look<'_>, place: &Place, owner: &Owner) -> Result<()
         let found = found.strip_prefix(&place.full).unwrap_or(&found);
         return Err(keep(format!("{what} lies in it: `{}`", found.display())));
     }
+    Ok(())
+}
 
+/// What would be lost with a worktree, if anything:
+///
+/// - files that are untracked, apart from those the `.gitignore` files ignore, or that `git status` shows as
+///   changed, or whose content is not that of the commit, whatever their size and time say;
+/// - commits that were checked out in it and that no branch, tag or remote-tracking branch leads to, unless they
+///   came along with a job (the dispatching machine has them).
+async fn own_work(
+    ctx: &Context,
+    look: &Look<'_>,
+    row: &Worktree,
+) -> Result<Option<code::Own>, Stays> {
+    let (head, commits) = lost_commits(look, &local_refs(&row.path, row.epoch)).await?;
+    let index = ctx.data_dir.join(format!("index-{}", row.epoch.get()));
+    let differs = files_differ(look).await? || contents_differ(look, &index).await?;
+    if !differs && commits.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(code::Own {
+        known: known_below(look, &head).await?,
+        head,
+        commits,
+    }))
+}
+
+/// Whether a file is untracked or shown as changed.
+async fn files_differ(look: &Look<'_>) -> Result<bool, Stays> {
     // By the `.gitignore` files alone: what the user's or the repository's private lists hide
     // (`core.excludesFile`, `.git/info/exclude`) is there to lose.
     let untracked = look.command(&[
@@ -730,18 +791,15 @@ async fn check_files(look: &Look<'_>, place: &Place, owner: &Owner) -> Result<()
             // A warning can mean that git left a directory out.
             return Err(keep(format!("`git ls-files` says: {}", list.stderr)));
         }
-        Ok(_) | Err(GitError::TooLong(_)) => return Err(keep("it has untracked files")),
+        Ok(_) | Err(GitError::TooLong(_)) => return Ok(true),
         Err(e) => return Err(e.into()),
     }
-    if look.changed(None).await? {
-        return Err(keep("it has uncommitted changes"));
-    }
-    Ok(())
+    look.changed(None).await
 }
 
-/// Every commit that was ever checked out in it is on a branch, a tag or a remote, or below
-/// `local`, where the code that came along with its jobs is.
-async fn check_commits(look: &Look<'_>, local: &str) -> Result<(), Stays> {
+/// The commit that is checked out, and those that were ever checked out and are on no branch, tag or
+/// remote, nor below `local`, where the code that came along with its jobs is.
+async fn lost_commits(look: &Look<'_>, local: &str) -> Result<(String, Vec<String>), Stays> {
     let mut commits = BTreeSet::new();
     let reflog = look.run(&["rev-list", "--walk-reflogs", "HEAD"]).await?;
     for line in reflog.lines() {
@@ -756,10 +814,14 @@ async fn check_commits(look: &Look<'_>, local: &str) -> Result<(), Stays> {
     let head = look
         .run(&["rev-parse", "--verify", "HEAD^{commit}"])
         .await?;
-    commits.extend(object_id(&head));
+    let Some(head) = object_id(&head) else {
+        return Err(keep("which commit is checked out in it is not known"));
+    };
+    commits.insert(head.clone());
     let commits: Vec<String> = commits.into_iter().collect();
+    let mut lost = Vec::new();
     for chunk in commits.chunks(COMMITS_PER_COMMAND) {
-        let mut command = look.command(&["rev-list", "--max-count=1"]);
+        let mut command = look.command(&["rev-list"]).limit(LIST_LIMIT);
         for commit in chunk {
             command = command.arg(commit);
         }
@@ -769,19 +831,39 @@ async fn check_commits(look: &Look<'_>, local: &str) -> Result<(), Stays> {
         }
         command = command.arg(format!("--glob={local}/*")).arg("--");
         let unreachable = look.git.run(command).await?;
-        if let Some(commit) = unreachable.lines().next() {
-            return Err(keep(format!(
-                "commit {} is on no branch, tag or remote",
-                commit.get(..12).unwrap_or(commit)
-            )));
-        }
+        let unreachable: BTreeSet<&str> = unreachable.lines().collect();
+        lost.extend(
+            chunk
+                .iter()
+                .filter(|commit| unreachable.contains(commit.as_str()))
+                .cloned(),
+        );
     }
-    Ok(())
+    Ok((head, lost))
 }
 
-/// The content of every file is the commit's. With `index`, a file of its own that knows no
+/// The latest commits below `head`, or itself, that a remote-tracking branch or a tag leads to: whoever
+/// dispatched the job can have them. A branch in the owner's checkout is not enough for that.
+async fn known_below(look: &Look<'_>, head: &str) -> Result<Vec<String>, Stays> {
+    let args = [
+        "rev-list",
+        "--boundary",
+        head,
+        "--not",
+        "--remotes",
+        "--tags",
+    ];
+    let list = look.git.run(look.command(&args).limit(LIST_LIMIT)).await?;
+    if list.trim().is_empty() {
+        return Ok(vec![head.to_owned()]);
+    }
+    let below = list.lines().filter_map(|line| line.strip_prefix('-'));
+    Ok(below.filter_map(object_id).collect())
+}
+
+/// Whether the content of a file is not the commit's. With `index`, a file of its own that knows no
 /// sizes and times, git compares contents. Last, because it reads every file.
-async fn check_contents(look: &Look<'_>, index: &Path) -> Result<(), Stays> {
+async fn contents_differ(look: &Look<'_>, index: &Path) -> Result<bool, Stays> {
     let clear = || {
         for path in [index.to_path_buf(), index.with_extension("lock")] {
             let _ = std::fs::remove_file(path);
@@ -795,17 +877,19 @@ async fn check_contents(look: &Look<'_>, index: &Path) -> Result<(), Stays> {
                 .env("GIT_INDEX_FILE", index),
         )
         .await;
+    let list = look.command(&["ls-files", "-z"]).limit(LIST_LIMIT);
     let changed = match read {
-        Ok(_) => look.changed(Some(index)).await,
+        Ok(_) => {
+            // Only to be quicker.
+            if let Ok(files) = look.git.run(list.env("GIT_INDEX_FILE", index)).await {
+                read_ahead(look.path, &files).await;
+            }
+            look.changed(Some(index)).await
+        }
         Err(e) => Err(e.into()),
     };
     clear();
-    if changed? {
-        return Err(keep(
-            "contents differ from the commit, although sizes and times do not show it",
-        ));
-    }
-    Ok(())
+    changed
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {

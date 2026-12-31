@@ -518,7 +518,7 @@
       ]
     },
     "CodeChangesView": {
-      "description": "What jobs changed in the code that was sent along (`JobView.codeChanges`).",
+      "description": "What jobs changed in the code that was sent along, or in a worktree that was removed (`JobView.codeChanges`).",
       "type": "object",
       "properties": {
         "commits": {

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use qarig_protocol::api::{CodeChangesView, JobView, SavedState, SavedView};
-use qarig_protocol::domain::{CHANGES_NOW_REF, CHANGES_SENT_REF, JobState, NO_PUSH_WORDS, Outcome};
+use qarig_protocol::domain::{CHANGES_NOW_REF, JobState, NO_PUSH_WORDS, Outcome};
 use qarig_protocol::ids::JobId;
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -76,7 +76,7 @@ pub async fn apply(
     }
     let Some(sent) = view.local.clone() else {
         return Err(refuse(format!(
-            "job {} did not run with code of this machine (`--local`)",
+            "job {0} did not run with code of this machine (`--local`): `qarig changes {0}` has what it changed",
             view.id
         )));
     };
@@ -119,7 +119,35 @@ async fn fetch(
 ) -> Result<PathBuf, Failure> {
     let downloads = home.dir.join(DOWNLOADS_DIR_NAME);
     crate::reports::forget_old(&downloads);
-    let dir = downloads.join(format!("job-{}", job.get()));
+    fetch_into(
+        client,
+        &downloads.join(format!("job-{}", job.get())),
+        job,
+        changes,
+    )
+    .await
+}
+
+/// Fetches the bundle into `dir`; `None` when nothing was changed.
+pub async fn save(
+    client: &ApiClient,
+    view: &JobView,
+    dir: &Path,
+) -> Result<Option<PathBuf>, Failure> {
+    match &view.code_changes {
+        Some(changes) if changes.sha256.is_some() => {
+            fetch_into(client, dir, view.id, changes).await.map(Some)
+        }
+        _ => Ok(None),
+    }
+}
+
+async fn fetch_into(
+    client: &ApiClient,
+    dir: &Path,
+    job: JobId,
+    changes: &CodeChangesView,
+) -> Result<PathBuf, Failure> {
     let file = SavedView {
         asked: BUNDLE.to_owned(),
         path: Some(BUNDLE.to_owned()),
@@ -129,7 +157,7 @@ async fn fetch(
         state: changes.state.unwrap_or(SavedState::Failed),
         problem: None,
     };
-    let place = saved::fetch(client, &[file], &dir, u64::MAX).await;
+    let place = saved::fetch(client, &[file], dir, u64::MAX).await;
     match place.into_iter().next() {
         Some(Ok(path)) => Ok(path),
         Some(Err(why)) => Err(Failure::internal(format!(
@@ -168,11 +196,50 @@ pub fn line(changes: &CodeChangesView) -> Option<String> {
     if changes.commits > 0 {
         line.push_str(&format!(
             "; it made {} commit(s), which stay on the machine and in the bundle `qarig apply` fetches \
-             ({CHANGES_NOW_REF}^, compared with {CHANGES_SENT_REF})",
-            changes.commits
+             or `qarig changes --out DIR` ({CHANGES_NOW_REF}^, compared with {})",
+            changes.commits, changes.sent
         ));
     }
     Some(line)
+}
+
+/// What a job changed, for people, with the way to it. `bundle` is where it was written to.
+pub fn text(view: &JobView, bundle: Option<&Path>) -> String {
+    let job = view.id.get();
+    let Some(changes) = &view.code_changes else {
+        return format!(
+            "nothing is known of changes by job {job}. When it worked in the repository's own checkout or in a worktree \
+             (`--ref`), they are in its directory; those of a worktree are here once it was removed for its age\n"
+        );
+    };
+    let mut text = match line(changes) {
+        Some(line) => format!("{line}\n"),
+        // Such as commits that were undone.
+        None if changes.sha256.is_some() => {
+            "it changed no file, but left commits or stashes\n".to_owned()
+        }
+        None => return format!("job {job} changed nothing\n"),
+    };
+    if changes.sha256.is_none() {
+        return text;
+    }
+    let Some(bundle) = bundle else {
+        text.push_str(&format!("fetch them with: qarig changes {job} --out DIR\n"));
+        if view.local.is_some() {
+            text.push_str(&format!(
+                "or write them into your checkout: qarig apply {job}\n"
+            ));
+        }
+        return text;
+    };
+    let below = CHANGES_NOW_REF.trim_end_matches("now");
+    text.push_str(&format!(
+        "written: {0}\nin a clone of the repository:\n  git fetch \"{0}\" \"{below}*:{below}{job}/*\"\n  \
+         git diff {1} {below}{job}/now\n",
+        bundle.display(),
+        changes.sent
+    ));
+    text
 }
 
 /// What was written, for people.

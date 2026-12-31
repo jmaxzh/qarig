@@ -669,6 +669,9 @@ pub async fn install(
     if program == BackgroundProgram::Hub {
         super::skill::refresh();
     }
+    let advice = (program == BackgroundProgram::Hub)
+        .then(|| super::skill::advice(&super::skill::missing()))
+        .flatten();
     let name = program.name();
     if out.json {
         out.print_json(&json!({
@@ -679,6 +682,7 @@ pub async fn install(
             "pid": done.status.pid,
             "dataDir": home.dir,
             "logDir": spec.log_dir(),
+            "advice": advice,
         }));
         return Ok(0);
     }
@@ -706,6 +710,9 @@ pub async fn install(
             home.node_config_path().display()
         ),
         BackgroundProgram::Node | BackgroundProgram::Tray => {}
+    }
+    if let Some(advice) = advice {
+        println!("{advice}");
     }
     Ok(0)
 }

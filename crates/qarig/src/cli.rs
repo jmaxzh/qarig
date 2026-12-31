@@ -81,6 +81,8 @@ pub enum Command {
     /// Write what a job changed in the code you sent along (`--local`) into your checkout: every file or,
     /// when you changed one of them meanwhile, none. A copy of your files is kept first.
     Apply(ApplyArgs),
+    /// Show what a job changed in the code it worked on, and fetch it, also when its directory was removed.
+    Changes(ChangesArgs),
     /// Go on where an ended job stopped: a new job on its machine, in its directory, whose
     /// agent remembers it.
     Continue(Box<ContinueArgs>),
@@ -392,6 +394,17 @@ pub struct SetupArgs {
     /// repair what kept the step from passing, and the steps go on.
     #[arg(long)]
     pub no_setup_repair: bool,
+}
+
+/// `changes`.
+#[derive(Debug, Args)]
+pub struct ChangesArgs {
+    /// The job (`12` or `#12`).
+    #[arg(value_name = "JOB")]
+    pub job: JobId,
+    /// Write them into this directory, as a git bundle.
+    #[arg(long, value_name = "DIR")]
+    pub out: Option<PathBuf>,
 }
 
 /// `apply`.

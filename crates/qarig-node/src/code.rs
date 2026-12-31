@@ -14,7 +14,8 @@
 //! ignore, the branches and commits made there and the stashes go into a git bundle in the node's
 //! data directory (`kept/`), which stays for `[node] keep_code_days` whatever becomes of the
 //! directory. What was there before a job counts as well, whoever made it. Ignored files are not in
-//! it, so whatever would overwrite one is refused.
+//! it, so whatever would overwrite one is refused. A git worktree of the registered repository is kept
+//! the same way before it goes for its age ([`keep_worktree`], ADR 0047).
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -32,6 +33,7 @@ use crate::blob::digest_file;
 use crate::context::Context;
 use crate::db::DbError;
 use crate::files::{check_room, clear};
+use crate::readahead::read_ahead;
 use crate::repos::{Git, GitCommand, GitOwner, Hooks, REMOTE};
 use crate::store::{Store, epoch_i64, now_ms};
 use crate::worktree::{full_form, remove_tree, root_is_there};
@@ -330,18 +332,7 @@ pub(crate) async fn adopt(
     commit: &str,
     owner: &GitOwner<'_>,
 ) -> Result<Given, Problem> {
-    let home = home(&ctx.data_dir, place.epoch);
-    remove_tree(&home, Duration::ZERO)
-        .await
-        .map_err(at(&home))?;
-    std::fs::create_dir_all(&home).map_err(at(&home))?;
-    init(&ctx.worktrees.git, place, &home).await?;
-    let look = Look::new(ctx, place);
-    // Knows no sizes and times: what is there is compared by its content.
-    let read = look.command(&["read-tree", commit]).for_attempt(owner);
-    look.git.run(read).await.map_err(said)?;
-    look.run(&["update-ref", "--no-deref", "HEAD", commit])
-        .await?;
+    compare_with(ctx, place, commit, Some(owner)).await?;
     Ok(Given {
         commit: commit.to_owned(),
         base: commit.to_owned(),
@@ -350,6 +341,123 @@ pub(crate) async fn adopt(
         // Its `.git` still leads to the registered repository.
         unfinished: true,
     })
+}
+
+/// Makes the node's own git directory for a git worktree of the registered repository, in which the files
+/// there are compared with those of `commit`.
+async fn compare_with<'a>(
+    ctx: &'a Context,
+    place: &'a Place,
+    commit: &str,
+    owner: Option<&GitOwner<'_>>,
+) -> Result<Look<'a>, Problem> {
+    let home = home(&ctx.data_dir, place.epoch);
+    remove_tree(&home, Duration::ZERO)
+        .await
+        .map_err(at(&home))?;
+    std::fs::create_dir_all(&home).map_err(at(&home))?;
+    init(&ctx.worktrees.git, place, &home).await?;
+    let look = Look::new(ctx, place);
+    // Knows no sizes and times: what is there is compared by its content.
+    let mut read = look.command(&["read-tree", commit]);
+    if let Some(owner) = owner {
+        read = read.for_attempt(owner);
+    }
+    look.git.run(read).await.map_err(said)?;
+    look.run(&["update-ref", "--no-deref", "HEAD", commit])
+        .await?;
+    let files = look.run(&["ls-files", "-z"]).await?;
+    read_ahead(&place.path, &files).await;
+    Ok(look)
+}
+
+/// What only a git worktree of the registered repository has ([`keep_worktree`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Own {
+    /// What is checked out.
+    pub head: String,
+    /// The latest commits below it that the repository's remote or a tag has: what need not be kept.
+    /// The first is what changes are measured from.
+    pub known: Vec<String>,
+    /// Commits that were checked out in it and that nothing else leads to.
+    pub commits: Vec<String>,
+}
+
+/// Keeps what only a git worktree has, before it is removed: every file git does not ignore that differs,
+/// and the commits made there. Afterwards all of it is in a bundle, which was read back. Returns the commit
+/// the changes are measured from as well. The caller holds the directory's lock, nothing runs there,
+/// and it is still a worktree of the registered repository.
+pub(crate) async fn keep_worktree(
+    ctx: &Context,
+    place: &Place,
+    own: Own,
+) -> Result<(String, Changes), Problem> {
+    let Some(from) = own.known.first().cloned() else {
+        return Err("none of its commits is on the remote or a tag".to_owned());
+    };
+    let look = compare_with(ctx, place, &from, None).await?;
+    let given = Given {
+        commit: from.clone(),
+        base: from.clone(),
+        branch: None,
+        known: own.known,
+        unfinished: false,
+    };
+    let differs = check_files(&look).await?;
+    let tree = tree(&look, differs).await?;
+    let made = Made {
+        head: Some(own.head),
+        refs: (0..)
+            .zip(own.commits)
+            .map(|(n, commit): (u32, _)| (format!("log/{n}"), commit))
+            .collect(),
+    };
+    let changes = changes_of(ctx, &look, &given, &tree, made, None).await?;
+    if let Some((path, _)) = &changes.bundle {
+        read_back(ctx, place, path, &tree).await?;
+    }
+    Ok((from, changes))
+}
+
+/// Unpacks a bundle into a repository that has only what the registered one has, which checks every
+/// object, and looks whether its files are `tree`: after this the originals go.
+async fn read_back(ctx: &Context, place: &Place, bundle: &Path, tree: &str) -> Result<(), Problem> {
+    let git = &ctx.worktrees.git;
+    let dir = home(&ctx.data_dir, place.epoch).join("check");
+    std::fs::create_dir_all(&dir).map_err(at(&dir))?;
+    let own = init(git, place, &dir).await?;
+    let command = |args: &[&str]| {
+        GitCommand::new(&dir, args)
+            .timeout(TIMEOUT)
+            .limit(LIST_LIMIT)
+            .env("GIT_DIR", &own)
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
+    };
+    let unpacked = async {
+        let heads = git
+            .run(command(&["bundle", "unbundle"]).arg(bundle))
+            .await
+            .map_err(said)?;
+        let now = heads
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .find(|(_, name)| *name == CHANGES_NOW_REF)
+            .map(|(commit, _)| format!("{commit}^{{tree}}"))
+            .ok_or("its files are not in it")?;
+        let read = git
+            .run(command(&["rev-parse", "--verify", &now]))
+            .await
+            .map_err(said)?;
+        id(&read)
+    };
+    let read = unpacked.await;
+    let _ = remove_tree(&dir, Duration::ZERO).await;
+    match read {
+        Ok(read) if read == tree => Ok(()),
+        Ok(_) => Err("the copy has other files than the directory".to_owned()),
+        Err(why) => Err(format!("the copy cannot be read back: {why}")),
+    }
 }
 
 /// Why other code could not be put into a directory.

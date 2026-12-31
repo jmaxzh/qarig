@@ -538,7 +538,7 @@ async fn the_worktree_of_a_job_lost_in_a_restore_stays_until_it_may_go() -> Test
     })
     .await?;
     let refused = left["refused"].as_str().unwrap_or_default();
-    assert!(refused.contains("untracked"), "{left}");
+    assert!(refused.contains("it has changes"), "{left}");
     assert!(dir.join("notes.txt").is_file());
 
     // With nothing to lose in it, it still does not go by itself.

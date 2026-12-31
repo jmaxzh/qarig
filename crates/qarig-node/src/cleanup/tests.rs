@@ -231,6 +231,50 @@ impl Fixture {
         assert!(!other.exists(), "{expected}: {:?}", self.reason(&other));
         path
     }
+
+    /// Runs `change` in a worktree that is old enough and cleans up. It goes, and what it had can be had from the
+    /// bundle in a clone that knows only the remote: below `refs/kept/` in the clone that comes back.
+    async fn goes_kept(&self, change: impl FnOnce(&Path)) -> PathBuf {
+        let epoch: i64 = check(self.ctx.store.with_conn(|conn| {
+            conn.query_row(
+                "SELECT coalesce(max(lease_epoch), 0) + 1 FROM launches",
+                [],
+                |r| r.get(0),
+            )
+        }));
+        let path = self.worktree(epoch, 8);
+        change(&path);
+        self.pass().await;
+        assert!(!path.exists(), "{:?}", self.reason(&path));
+        assert!(!self.recorded(&path) && !self.known_to_git(&path));
+        // The hub is told, and gets a copy.
+        let (bundle, said, files): (String, bool, i64) = check(self.ctx.store.with_conn(|conn| {
+            conn.query_row(
+                "SELECT (SELECT path FROM kept_code WHERE worktree = ?1 AND removed_at_ms IS NULL),
+                        changes_said,
+                        (SELECT count(*) FROM evidence WHERE lease_epoch = ?1 AND saved = 1)
+                   FROM launches WHERE lease_epoch = ?1",
+                [epoch],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+        }));
+        assert!(said && files == 1);
+        let clone = self.root.with_file_name(format!("clone-{epoch}"));
+        let app = &self.repo.app;
+        let remote = self.git.run(app, &["remote", "get-url", "origin"]);
+        let to = clone.to_string_lossy().into_owned();
+        self.git.run(app, &["clone", "--quiet", &remote, &to]);
+        let refs = "refs/qarig/changes/*:refs/kept/*";
+        self.git.run(&clone, &["fetch", "--quiet", &bundle, refs]);
+        clone
+    }
+
+    /// The differences of what was kept: a letter and the name of each file.
+    fn kept_changes(&self, clone: &Path) -> String {
+        let args = ["diff", "--name-status", "--no-renames"];
+        let args = [&args[..], &[self.repo.main.as_str(), "refs/kept/now"]].concat();
+        self.git.run(clone, &args).replace('\t', " ")
+    }
 }
 
 /// The names and contents of what lies in a directory.
@@ -373,28 +417,54 @@ async fn zero_days_keep_worktrees_for_good() {
 }
 
 #[tokio::test]
-async fn changed_and_untracked_files_keep_it() {
+async fn changed_and_untracked_files_are_kept_elsewhere() {
     let f = fixture();
-    let expected = "uncommitted";
-    f.keeps(expected, |w| write(w.join("a.txt"), "changed\n"))
+    let clone = f
+        .goes_kept(|w| {
+            write(w.join("a.txt"), "changed\n");
+            write(w.join("dir").join("new.txt"), "n");
+            write(w.join("out").join("app.bin"), "built");
+        })
         .await;
-    f.keeps("untracked", |w| write(w.join("dir").join("new.txt"), "n"))
+    assert_eq!(f.kept_changes(&clone), "M a.txt\nA dir/new.txt");
+    let shown = f.git.run(&clone, &["show", "refs/kept/now:a.txt"]);
+    assert_eq!(shown, "changed");
+    let clone = f
+        .goes_kept(|w| check(std::fs::remove_file(w.join("a.txt"))))
         .await;
-    f.keeps(expected, |w| check(std::fs::remove_file(w.join("a.txt"))))
-        .await;
+    assert_eq!(f.kept_changes(&clone), "D a.txt");
     // What the user's configuration hides is still there to lose.
     f.git
         .configure("[status]\n\tshowUntrackedFiles = no\n\trelativePaths = true\n");
-    f.keeps("untracked", |w| write(w.join("new.txt"), "n"))
-        .await;
+    let clone = f.goes_kept(|w| write(w.join("new.txt"), "n")).await;
+    assert_eq!(f.kept_changes(&clone), "A new.txt");
     let ignore = f.root.with_file_name("ignore");
     write(ignore.clone(), "*.log\n");
     f.git.configure(&format!(
         "[core]\n\texcludesFile = \"{}\"\n",
         ignore.to_string_lossy().replace('\\', "/")
     ));
-    f.keeps("untracked", |w| write(w.join("run.log"), "n"))
+    let clone = f.goes_kept(|w| write(w.join("run.log"), "n")).await;
+    assert_eq!(f.kept_changes(&clone), "A run.log");
+}
+
+/// What cannot be kept, or not be said, keeps the worktree as it is.
+#[tokio::test]
+async fn a_worktree_whose_changes_cannot_be_kept_stays() {
+    let f = fixture();
+    // There is no place for the copy.
+    let kept = f.ctx.data_dir.join("kept");
+    write(kept.clone(), "in the way");
+    f.keeps("cannot be kept", |w| write(w.join("new.txt"), "n"))
         .await;
+    f.sql("DELETE FROM worktrees");
+    check(std::fs::remove_file(&kept));
+    // The hub was told of other changes when it could not be removed.
+    f.keeps("changed again", |w| {
+        write(w.join("new.txt"), "2");
+        f.sql("UPDATE launches SET changes_said = 1");
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -410,19 +480,36 @@ async fn files_git_is_told_not_to_look_at_keep_it() {
 }
 
 #[tokio::test]
-async fn commits_no_branch_or_remote_has_keep_it() {
+async fn commits_no_branch_or_remote_has_are_kept_elsewhere() {
     let f = fixture();
-    let expected = "is on no branch, tag or remote";
-    f.keeps(expected, |w| {
-        f.git.commit(w, "work.txt", "w\n");
-    })
-    .await;
+    let clone = f
+        .goes_kept(|w| {
+            f.git.commit(w, "work.txt", "w\n");
+            f.git.commit(w, "more.txt", "m\n");
+        })
+        .await;
+    assert_eq!(f.kept_changes(&clone), "A more.txt\nA work.txt");
+    let made = format!("{}..refs/kept/now^", f.repo.main);
+    assert_eq!(f.git.run(&clone, &["rev-list", "--count", &made]), "2");
     // Not checked out any more: only the reflog knows it.
-    f.keeps(expected, |w| {
-        f.git.commit(w, "work.txt", "2\n");
-        f.git.run(w, &["reset", "--quiet", "--hard", "main"]);
-    })
-    .await;
+    let clone = f
+        .goes_kept(|w| {
+            f.git.commit(w, "work.txt", "2\n");
+            f.git.run(w, &["reset", "--quiet", "--hard", "main"]);
+        })
+        .await;
+    assert_eq!(f.kept_changes(&clone), "");
+    let shown = f.git.run(&clone, &["show", "refs/kept/log/0:work.txt"]);
+    assert_eq!(shown, "2");
+    // A branch of the owner's checkout has the commit, but no other clone does.
+    let clone = f
+        .goes_kept(|w| {
+            let commit = f.git.commit(w, "work.txt", "4\n");
+            f.git.run(&f.repo.app, &["branch", "theirs", &commit]);
+            write(w.join("new.txt"), "n");
+        })
+        .await;
+    assert_eq!(f.kept_changes(&clone), "A new.txt\nA work.txt");
     f.keeps("not known", |w| {
         f.git.run(w, &["reflog", "expire", "--expire=now", "HEAD"]);
     })
@@ -438,17 +525,20 @@ async fn commits_no_branch_or_remote_has_keep_it() {
 /// Code that came along with a job is the dispatching machine's; what an agent committed on top
 /// of it is only here.
 #[tokio::test]
-async fn commits_on_top_of_local_code_keep_it() {
+async fn commits_on_top_of_local_code_are_kept_elsewhere() {
     let f = fixture();
-    f.keeps("is on no branch, tag or remote", |w| {
-        let name = w.file_name().unwrap_or_default().to_string_lossy();
-        let epoch = check(name.rsplit('-').next().unwrap_or_default().parse());
-        let sent = f.git.commit(w, "sent.txt", "s\n");
-        let kept = format!("{}/9/code", local_refs(w, LeaseEpoch::new(epoch)));
-        f.git.run(&f.repo.app, &["update-ref", &kept, &sent]);
-        f.git.commit(w, "work.txt", "w\n");
-    })
-    .await;
+    let clone = f
+        .goes_kept(|w| {
+            let name = w.file_name().unwrap_or_default().to_string_lossy();
+            let epoch = check(name.rsplit('-').next().unwrap_or_default().parse());
+            let sent = f.git.commit(w, "sent.txt", "s\n");
+            let kept = format!("{}/9/code", local_refs(w, LeaseEpoch::new(epoch)));
+            f.git.run(&f.repo.app, &["update-ref", &kept, &sent]);
+            f.git.commit(w, "work.txt", "w\n");
+        })
+        .await;
+    // With the code that came along: the hub may not have it any more.
+    assert_eq!(f.kept_changes(&clone), "A sent.txt\nA work.txt");
 }
 
 #[tokio::test]
@@ -603,16 +693,16 @@ async fn a_used_worktree_is_never_discarded() {
 /// What only the owner's own list for the repository ignores is not build output the
 /// repository knows of.
 #[tokio::test]
-async fn files_only_the_owners_exclude_list_hides_keep_it() {
+async fn files_only_the_owners_exclude_list_hides_are_kept_elsewhere() {
     let f = fixture();
     write(
         f.repo.app.join(".git").join("info").join("exclude"),
         "notes/\n",
     );
-    f.keeps("untracked", |w| {
-        write(w.join("notes").join("plan.txt"), "n")
-    })
-    .await;
+    let clone = f
+        .goes_kept(|w| write(w.join("notes").join("plan.txt"), "n"))
+        .await;
+    assert_eq!(f.kept_changes(&clone), "A notes/plan.txt");
 }
 
 /// An agent that may write in its worktree only can still rewrite the `.git` file there. The
@@ -679,25 +769,27 @@ fn shell(path: &Path) -> String {
 
 /// `git status` believes size and time. An edit that restores both is found by content.
 #[tokio::test]
-async fn an_edit_that_hides_from_git_status_keeps_it() {
+async fn an_edit_that_hides_from_git_status_is_kept_elsewhere() {
     let f = fixture();
-    f.keeps("contents differ", |w| {
-        let file = w.join("a.txt");
-        let long_ago = std::time::SystemTime::now() - Duration::from_secs(1000);
-        let set_time = || {
-            let open = check(std::fs::File::options().write(true).open(&file));
-            check(open.set_modified(long_ago));
-        };
-        // On Unix git also compares the time of the last change of any kind, unless the
-        // owner's configuration says otherwise.
-        f.git.run(w, &["config", "core.trustctime", "false"]);
-        set_time();
-        f.git.run(w, &["update-index", "--refresh"]);
-        write(file.clone(), "b\n");
-        set_time();
-        assert_eq!(f.git.run(w, &["status", "--porcelain"]), "");
-    })
-    .await;
+    let clone = f
+        .goes_kept(|w| {
+            let file = w.join("a.txt");
+            let long_ago = std::time::SystemTime::now() - Duration::from_secs(1000);
+            let set_time = || {
+                let open = check(std::fs::File::options().write(true).open(&file));
+                check(open.set_modified(long_ago));
+            };
+            // On Unix git also compares the time of the last change of any kind, unless the
+            // owner's configuration says otherwise.
+            f.git.run(w, &["config", "core.trustctime", "false"]);
+            set_time();
+            f.git.run(w, &["update-index", "--refresh"]);
+            write(file.clone(), "b\n");
+            set_time();
+            assert_eq!(f.git.run(w, &["status", "--porcelain"]), "");
+        })
+        .await;
+    assert_eq!(f.kept_changes(&clone), "M a.txt");
 }
 
 /// Processes of an ended attempt that could not be ended may still use its directory. Which of
@@ -888,9 +980,15 @@ async fn an_interrupted_removal_goes_on() {
     assert!(!f.recorded(&deleted) && !f.known_to_git(&deleted));
     assert!(marked.join("new.txt").is_file());
     f.pass().await;
-    let reason = f.reason(&marked).unwrap_or_default();
-    assert!(reason.contains("untracked"), "{reason}");
-    assert!(marked.join("new.txt").is_file());
+    assert!(!marked.exists(), "{:?}", f.reason(&marked));
+    let kept: i64 = check(f.ctx.store.with_conn(|conn| {
+        conn.query_row(
+            "SELECT count(*) FROM kept_code WHERE worktree = 2 AND path IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+    }));
+    assert_eq!(kept, 1);
 }
 
 /// One the owner removed is forgotten, unless its whole root is away with its disk.

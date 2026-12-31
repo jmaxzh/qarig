@@ -52,6 +52,28 @@ impl Fixture {
             .spawn_node_with(&program, &[("TEST_NODE_CLEANUP_MS", Path::new("300"))])
     }
 
+    /// Registers a clone of a repository with one file, `t.ini`, as `app`.
+    fn with_repository(&self) -> TestResult<PathBuf> {
+        let base = self.root.with_file_name("git");
+        let (seed, app) = (base.join("seed"), base.join("app"));
+        std::fs::create_dir_all(&seed)?;
+        git(&seed, &["init", "--quiet", "-b", "main"])?;
+        std::fs::write(seed.join("t.ini"), "[a]\n\tb = 1\n")?;
+        git(&seed, &["add", "."])?;
+        git(&seed, &["commit", "--quiet", "-m", "one"])?;
+        let (from, to) = (seed.to_string_lossy(), app.to_string_lossy());
+        git(&base, &["clone", "--quiet", &from, &to])?;
+        let file = self.cluster.node_data_dir().join("node.toml");
+        let mut node: qarig_protocol::config::NodeConfig =
+            toml::from_str(&std::fs::read_to_string(&file)?)?;
+        node.repos.insert(
+            qarig_protocol::ids::RepoName::new("app"),
+            qarig_protocol::config::RepoDef { path: app },
+        );
+        std::fs::write(&file, toml::to_string(&node)?)?;
+        Ok(seed)
+    }
+
     /// Stops the node, makes every end it and the hub know eight days older and starts it again.
     fn a_week_later(&self, node: &mut NodeProcess) -> TestResult<NodeProcess> {
         node.stop(STOP)?;
@@ -128,6 +150,80 @@ impl Fixture {
         })
         .await
     }
+}
+
+fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
+    let done = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@localhost"])
+        .args(["-c", "commit.gpgSign=false", "-c", "core.autocrlf=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()?;
+    if !done.status.success() {
+        return Err(format!("git {args:?}: {}", text(&done.stderr)).into());
+    }
+    Ok(text(&done.stdout))
+}
+
+/// What a job changed in a worktree of a branch does not keep it for good: whoever dispatched the job
+/// gets it from the hub.
+#[tokio::test]
+async fn what_was_changed_in_a_worktree_outlives_it() -> TestResult {
+    let f = Fixture::start().await?;
+    let seed = f.with_repository()?;
+    let mut node = f.node()?;
+    f.cluster.node_online().await?;
+    let run = ["run", "--node", "local", "--repo", "app", "--ref", "main"];
+    let change = ["--", "git", "config", "--file", "t.ini", "a.b", "2"];
+    let done = f.cli(&[&run[..], &change].concat()).await?;
+    assert!(done.status.success(), "{}", text(&done.stderr));
+    let done = f
+        .cli(&[
+            "run", "--in", "1", "--", "git", "config", "--file", "new.ini", "c.d", "3",
+        ])
+        .await?;
+    assert!(done.status.success(), "{}", text(&done.stderr));
+    let shown = text(&f.cli(&["changes", "1"]).await?.stdout);
+    assert!(shown.contains("nothing is known"), "{shown}");
+    let dir = std::fs::read_dir(&f.root)?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.join("t.ini").is_file())
+        .ok_or("no worktree")?;
+
+    let mut node = f.a_week_later(&mut node)?;
+    f.goes(&dir).await?;
+    // Of each job that worked there.
+    for job in ["1", "2"] {
+        let out = f.root.with_file_name(format!("out-{job}"));
+        let to = out.to_string_lossy().into_owned();
+        let shown = eventually(PATIENCE, || async {
+            let done = f.cli(&["changes", job, "--out", &to]).await.ok()?;
+            done.status.success().then(|| text(&done.stdout))
+        })
+        .await?;
+        assert!(
+            shown.contains("it changed 2 files: new.ini, t.ini"),
+            "{shown}"
+        );
+        let bundle = out.join("changes.bundle");
+        assert!(shown.contains(&*bundle.to_string_lossy()), "{shown}");
+        let refs = format!("refs/qarig/changes/*:refs/qarig/changes/{job}/*");
+        git(
+            &seed,
+            &["fetch", "--quiet", &bundle.to_string_lossy(), &refs],
+        )?;
+        let now = |file: &str| {
+            git(
+                &seed,
+                &["show", &format!("refs/qarig/changes/{job}/now:{file}")],
+            )
+        };
+        assert_eq!(now("t.ini")?, "[a]\n\tb = 2\n");
+        assert_eq!(now("new.ini")?, "[c]\n\td = 3\n");
+    }
+    node.stop(STOP)?;
+    f.cluster.shutdown().await
 }
 
 fn text(bytes: &[u8]) -> String {

@@ -571,6 +571,7 @@ parsed too: `invalid_request`, exit 2; `--help` and `--version` still print text
 | `qarig dispatch` (`--repo R` with `--ref R`, or `--local[=DIR]`; `--file PATH`; `--model M`, `--effort E`; `--setup FILE` or `--setup-of JOB`, `--no-setup-repair`) | `dispatch_job` | `POST /api/v1/jobs`, before it `PUT /api/v1/uploads/{sha256}` |
 | `qarig run ([--node N] (--repo R [--ref R] \| --workspace DIR \| [--repo R] --local[=DIR] [--apply]) \| --in JOB [--local[=DIR] [--apply]]) [--installs] [--alone] [--room GIB] [--file PATH] [--save PATH [--out DIR]] [--check ID=TITLE] [--resource R [--hold]] (-- <command> \| --shell -- <script>)` | `run_command` | `POST /api/v1/commands`; ends with the command's exit code |
 | `qarig apply JOB [--dir DIR]` | `run_command` with `apply` | reads the job and fetches the bundle; writes into the checkout only, exit code 4 on a conflict |
+| `qarig changes JOB [--out DIR]` | – | reads the job; with `--out` fetches the bundle |
 | `qarig wait [--any \| --all] [--attention[=CURSOR]] <jobs \| --task T>` | `wait_jobs` | `POST /api/v1/wait` |
 | `qarig stop <job> [--other-session]` | `stop_job` | `POST /api/v1/jobs/{job}/stop` |
 | `qarig report <job>` or `--task <task>` (`--out <dir>` writes Markdown and the evidence, of a command the files it sent back) | `get_report` | `GET /api/v1/jobs/{job}/report`, `GET /api/v1/tasks/{task}/report` |

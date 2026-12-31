@@ -91,6 +91,13 @@ const PARTIAL_UPLOAD_TTL_MS: i64 = 24 * 3600 * 1000;
 /// database can always be written.
 pub(crate) const MIN_FREE_DISK_BYTES: u64 = 1024 * 1024 * 1024;
 
+/// The same for a file of at most [`SMALL_FILE_BYTES`]. Code on its way to a machine with room is one, and a
+/// full disk here is why it goes there.
+const MIN_FREE_FOR_SMALL_BYTES: u64 = 256 * 1024 * 1024;
+
+/// What counts as a small file: what changed in a repository packs to far less.
+const SMALL_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Whether an upload of `size` bytes would break `limit`. Files that were removed do not
 /// count. A disk whose free space cannot be read is not held against the upload.
 fn exceeds(core: &Core, conn: &Connection, limit: &Limit, size: u64) -> Result<bool, Fail> {
@@ -175,7 +182,10 @@ pub(crate) fn storage_warnings(
     conn: &Connection,
 ) -> Result<Vec<StorageWarning>, Fail> {
     let mut warnings = Vec::new();
-    if !has_room(core, conn, &Limit::Disk)? {
+    // Said while small files are still taken: large ones are not.
+    let low = qarig_platform::free_disk_bytes(&core.data_dir)
+        .is_ok_and(|free| free < MIN_FREE_DISK_BYTES);
+    if !has_room(core, conn, &Limit::Disk)? || low {
         warnings.push(StorageWarning {
             kind: StorageWarningKind::DiskLow,
             node: None,
@@ -515,7 +525,16 @@ fn note_fetched(core: &Core, sha: &Sha256Digest) {
 }
 
 fn leaves_too_little(free: u64, pending: u64, incoming: u64) -> bool {
-    free.saturating_sub(pending.saturating_add(incoming)) < MIN_FREE_DISK_BYTES
+    free.saturating_sub(pending.saturating_add(incoming)) < kept_free(incoming)
+}
+
+/// What an upload of `incoming` bytes has to leave free.
+fn kept_free(incoming: u64) -> u64 {
+    if incoming <= SMALL_FILE_BYTES {
+        MIN_FREE_FOR_SMALL_BYTES
+    } else {
+        MIN_FREE_DISK_BYTES
+    }
 }
 
 /// How long one chunk (at most 8 MiB) may take to arrive: 64 KiB/s at least.
@@ -645,6 +664,21 @@ impl Refusal {
     }
 }
 
+const DISK_FULL: &str = "the hub's disk is almost full";
+
+/// How much is free, and how much a file of `size` bytes needs, for whoever has to make room.
+fn what_still_fits(free: u64, size: u64) -> String {
+    let mib = |bytes: u64| bytes.div_ceil(1 << 20);
+    let left = kept_free(size);
+    format!(
+        "{} MiB are free on the disk with its data directory, and this file of {} MiB needs {}, since {} stay free",
+        free >> 20,
+        mib(size),
+        mib(size.saturating_add(left)),
+        mib(left)
+    )
+}
+
 /// Who sends a file, which says where its progress is kept and what it counts against.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Sender<'a> {
@@ -664,7 +698,7 @@ impl Sender<'_> {
     }
 
     fn limits(&self) -> Vec<(Limit, &'static str)> {
-        let mut limits = Vec::new();
+        let mut limits: Vec<(Limit, &'static str)> = Vec::new();
         if let Self::Node(name, query) = self {
             limits.push((
                 Limit::Job(query.job.get()),
@@ -675,7 +709,7 @@ impl Sender<'_> {
                 "the node's blob budget is used up",
             ));
         }
-        limits.push((Limit::Disk, "the hub's disk is almost full"));
+        limits.push((Limit::Disk, DISK_FULL));
         limits
     }
 
@@ -980,6 +1014,15 @@ pub(crate) async fn receive(
                             if matches!(sender, Sender::Node(..)) {
                                 refuse(core, limit, size, now_ms());
                             }
+                            let why = if why == DISK_FULL {
+                                let free = qarig_platform::free_disk_bytes(&core.data_dir);
+                                format!(
+                                    "{why}: {}",
+                                    what_still_fits(free.unwrap_or_default(), size)
+                                )
+                            } else {
+                                why.to_owned()
+                            };
                             return Ok(Err(Refusal::new(
                                 StatusCode::PAYLOAD_TOO_LARGE,
                                 BlobErrorCode::TooLarge,
@@ -1271,6 +1314,17 @@ pub(crate) mod tests {
         assert!(leaves_too_little(2 * GIB, 0, GIB + 1));
         assert!(leaves_too_little(10 * GIB, 8 * GIB, GIB + 1));
         assert!(leaves_too_little(GIB, u64::MAX, u64::MAX));
+        // Code still leaves a disk that is almost full, down to what the database needs.
+        const MIB: u64 = 1024 * 1024;
+        assert!(!leaves_too_little(300 * MIB, 0, 40 * MIB));
+        assert!(leaves_too_little(300 * MIB, 0, 45 * MIB));
+        assert!(leaves_too_little(300 * MIB, 10 * MIB, 40 * MIB));
+        assert!(leaves_too_little(GIB + 64 * MIB, 0, 65 * MIB));
+        let said = what_still_fits(200 * MIB, 3);
+        assert!(
+            said.starts_with("200 MiB are free") && said.contains("1 MiB needs 257"),
+            "{said}"
+        );
     }
 
     const DAY: i64 = 24 * 3600 * 1000;

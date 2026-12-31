@@ -35,6 +35,7 @@ qarig status --nodes                                          machines, and what
 qarig run --local -- pnpm test                                your code as it is here, on a machine with room
 qarig run --in JOB --local -- pnpm test                       the next round after an edit; what is installed stays
 qarig apply JOB                                               what the command changed in the code, into your checkout
+qarig changes JOB --out DIR                                   the same as a git bundle, also of a job with --ref whose directory is gone
 qarig run --node NAME --repo REPO -- git log -1               one program, no shell
 qarig run --node NAME --repo REPO --shell -- 'git log | sort' the machine's shell: Windows PowerShell 5.1 (no &&) or sh
 qarig run --in JOB ... -- PROGRAM                             the next round, in the same directory with the same files

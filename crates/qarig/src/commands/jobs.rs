@@ -23,8 +23,8 @@ use tokio::time::Instant;
 use crate::apply::Applied;
 use crate::changes;
 use crate::cli::{
-    AnswerArgs, ApplyArgs, ContinueArgs, DispatchArgs, LogsArgs, MessageArgs, ReleaseArgs,
-    ReportArgs, ReviewArgs, RunCommandArgs, SetupArgs, StatusArgs, StopArgs, WaitArgs,
+    AnswerArgs, ApplyArgs, ChangesArgs, ContinueArgs, DispatchArgs, LogsArgs, MessageArgs,
+    ReleaseArgs, ReportArgs, ReviewArgs, RunCommandArgs, SetupArgs, StatusArgs, StopArgs, WaitArgs,
 };
 use crate::client::{
     ApiClient, MESSAGE_TIMEOUT, REQUEST_TIMEOUT, WAIT_MARGIN, decode, query_pairs,
@@ -860,6 +860,21 @@ pub async fn apply(
         out.print_json(&value["applied"]);
     } else {
         print!("{}", changes::applied_text(&applied));
+    }
+    Ok(0)
+}
+
+/// `qarig changes`.
+pub async fn changes(client: &ApiClient, args: ChangesArgs, out: Output) -> Result<u8, Failure> {
+    let view = changes::arrived(client, args.job, Some(Duration::from_secs(60))).await?;
+    let bundle = match &args.out {
+        Some(dir) => changes::save(client, &view, dir).await?,
+        None => None,
+    };
+    if out.json {
+        out.print_json(&json!({ "codeChanges": view.code_changes, "bundle": bundle }));
+    } else {
+        print!("{}", changes::text(&view, bundle.as_deref()));
     }
     Ok(0)
 }

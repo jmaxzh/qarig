@@ -3,7 +3,7 @@ import type { ChangedFile } from "./ChangedFile";
 import type { SavedState } from "./SavedState";
 
 /**
- * What jobs changed in the code that was sent along (`JobView.codeChanges`).
+ * What jobs changed in the code that was sent along, or in a worktree that was removed (`JobView.codeChanges`).
  */
 export type CodeChangesView = { 
 /**

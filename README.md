@@ -198,8 +198,8 @@ qarig dispatch --agent coder --repo my-repo --ref feature/login --prompt "Fix th
 
 The node fetches the branch (or tag, or commit; without `--ref` the remote's default branch) from `origin` and runs the
 job in a new git worktree, on no branch, so your own checkout stays as it is. A week after the last job in it ended the
-node removes the worktree, unless it holds changed or untracked files or commits that no branch or remote has;
-`qarig doctor` lists those it keeps. `--no-worktree` runs the job in your checkout itself.
+node removes the worktree. Files that were changed there and commits that no branch or remote has are kept for 30 days: `qarig changes JOB --out DIR`
+fetches them. `qarig doctor` lists worktrees it cannot remove. `--no-worktree` runs the job in your checkout itself.
 
 **6. Let an orchestrator agent dispatch.** `qarig mcp` serves the MCP tools (`dispatch_job`, `wait_jobs`,
 `get_job`, `get_job_steps`, `stop_job`, ...; [docs/api.md §7](docs/api.md#7-mcp-tools)) to the hub of this machine.

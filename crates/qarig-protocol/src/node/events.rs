@@ -908,7 +908,8 @@ pub struct SeriesDirectoryEvent {
 
 /// What a job, and those before it that worked with the same code, changed in the code that was sent
 /// along (`StartJob.code`). Sent once after the `job_finished` of every attempt in such a directory;
-/// the bundle follows as a `file` artifact.
+/// the bundle follows as a `file` artifact. For a worktree of the registered repository: sent when it is
+/// removed for its age, if it had changes, for every attempt that worked there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CodeChangesEvent {
@@ -930,8 +931,8 @@ pub struct CodeChangesEvent {
     /// Whether nothing of the attempt could still write there. Otherwise a file may be half
     /// written.
     pub settled: bool,
-    /// A git bundle with [`crate::domain::CHANGES_SENT_REF`], [`crate::domain::CHANGES_NOW_REF`] and
-    /// what is below them. `None` when nothing changed, or with `problem`.
+    /// A git bundle with [`crate::domain::CHANGES_SENT_REF`], unless the remote has that commit,
+    /// [`crate::domain::CHANGES_NOW_REF`] and what is below them. `None` when nothing changed, or with `problem`.
     #[serde(default)]
     pub blob: Option<BlobRef>,
     /// Why the changes could not be kept. They are only in the job's directory then.
