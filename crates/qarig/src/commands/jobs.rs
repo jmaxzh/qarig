@@ -200,7 +200,7 @@ pub async fn dispatch(
         .await?;
     let sent = output::sent_along(request.local.as_ref(), &request.files);
     print(out, value, |response: DispatchResponse| {
-        output::dispatch_line(&response) + "\n" + &sent
+        output::dispatch_line(&response, false) + "\n" + &sent
     })
 }
 
@@ -588,7 +588,7 @@ pub async fn continue_job(
     let value = client.post(&path, &request, REQUEST_TIMEOUT).await?;
     let sent = output::sent_along(request.local.as_ref(), &request.files);
     print(out, value, |response: DispatchResponse| {
-        output::dispatch_line(&response) + "\n" + &sent
+        output::dispatch_line(&response, false) + "\n" + &sent
     })
 }
 
@@ -671,7 +671,7 @@ pub async fn run(
     if args.detach {
         return print(out, value, |response: DispatchResponse| {
             let chosen = response.chosen.as_ref().map(|on| format!("  on {on}\n"));
-            output::dispatch_line(&response) + "\n" + &chosen.unwrap_or_default()
+            output::dispatch_line(&response, true) + "\n" + &chosen.unwrap_or_default()
         });
     }
     if let Some(chosen) = &response.chosen {

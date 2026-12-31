@@ -536,8 +536,8 @@ fn run_waits_for_a_hub_that_restarts() {
     let asked = std::sync::atomic::AtomicU32::new(0);
     let api = FakeApi::start(move |request| {
         if request.path == "/api/v1/commands" {
-            let response =
-                json!({ "job": 7, "task": "cli:job-7", "state": "queued", "deduplicated": false });
+            let response = json!({ "job": 7, "task": "cli:job-7", "state": "queued", "deduplicated": false,
+                "earlier": { "job": 5, "node": "n", "bytes": null } });
             return (201, response);
         }
         match asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
@@ -563,6 +563,14 @@ fn run_waits_for_a_hub_that_restarts() {
     let dispatched = paths.iter().filter(|p| *p == "/api/v1/commands").count();
     assert_eq!(dispatched, 1, "{paths:?}");
     assert_eq!(paths.iter().filter(|p| *p == "/api/v1/wait").count(), 3);
+    // A command goes on with `--in`, whether its end is waited for or not.
+    let mut detached = args.to_vec();
+    detached.insert(1, "--detach");
+    let later = run(home.path(), &detached);
+    for said in [&output.stderr, &later.stdout] {
+        let said = String::from_utf8_lossy(said);
+        assert!(said.contains("`qarig run --in 5`"), "{said}");
+    }
 }
 
 /// A `NodeView` as the hub sends it.
