@@ -931,8 +931,8 @@ pub struct CodeChangesEvent {
     /// Whether nothing of the attempt could still write there. Otherwise a file may be half
     /// written.
     pub settled: bool,
-    /// A git bundle with [`crate::domain::CHANGES_SENT_REF`], [`crate::domain::CHANGES_NOW_REF`] and
-    /// what is below them. `None` when nothing changed, or with `problem`.
+    /// A git bundle with [`crate::domain::CHANGES_SENT_REF`], unless the remote has that commit,
+    /// [`crate::domain::CHANGES_NOW_REF`] and what is below them. `None` when nothing changed, or with `problem`.
     #[serde(default)]
     pub blob: Option<BlobRef>,
     /// Why the changes could not be kept. They are only in the job's directory then.

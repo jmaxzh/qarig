@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use qarig_protocol::api::{CodeChangesView, JobView, SavedState, SavedView};
-use qarig_protocol::domain::{CHANGES_NOW_REF, CHANGES_SENT_REF, JobState, NO_PUSH_WORDS, Outcome};
+use qarig_protocol::domain::{CHANGES_NOW_REF, JobState, NO_PUSH_WORDS, Outcome};
 use qarig_protocol::ids::JobId;
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -196,8 +196,8 @@ pub fn line(changes: &CodeChangesView) -> Option<String> {
     if changes.commits > 0 {
         line.push_str(&format!(
             "; it made {} commit(s), which stay on the machine and in the bundle `qarig apply` fetches \
-             or `qarig changes --out DIR` ({CHANGES_NOW_REF}^, compared with {CHANGES_SENT_REF})",
-            changes.commits
+             or `qarig changes --out DIR` ({CHANGES_NOW_REF}^, compared with {})",
+            changes.commits, changes.sent
         ));
     }
     Some(line)
@@ -235,8 +235,9 @@ pub fn text(view: &JobView, bundle: Option<&Path>) -> String {
     let below = CHANGES_NOW_REF.trim_end_matches("now");
     text.push_str(&format!(
         "written: {0}\nin a clone of the repository:\n  git fetch \"{0}\" \"{below}*:{below}{job}/*\"\n  \
-         git diff {below}{job}/sent {below}{job}/now\n",
-        bundle.display()
+         git diff {1} {below}{job}/now\n",
+        bundle.display(),
+        changes.sent
     ));
     text
 }

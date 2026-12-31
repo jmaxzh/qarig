@@ -687,7 +687,7 @@
           "$ref": "#/$defs/AttemptNo"
         },
         "blob": {
-          "description": "A git bundle with [`crate::domain::CHANGES_SENT_REF`], [`crate::domain::CHANGES_NOW_REF`] and\nwhat is below them. `None` when nothing changed, or with `problem`.",
+          "description": "A git bundle with [`crate::domain::CHANGES_SENT_REF`], unless the remote has that commit,\n[`crate::domain::CHANGES_NOW_REF`] and what is below them. `None` when nothing changed, or with `problem`.",
           "anyOf": [
             {
               "$ref": "#/$defs/BlobRef"

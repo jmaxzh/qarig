@@ -272,7 +272,7 @@ impl Fixture {
     /// The differences of what was kept: a letter and the name of each file.
     fn kept_changes(&self, clone: &Path) -> String {
         let args = ["diff", "--name-status", "--no-renames"];
-        let args = [&args[..], &["refs/kept/sent", "refs/kept/now"]].concat();
+        let args = [&args[..], &[self.repo.main.as_str(), "refs/kept/now"]].concat();
         self.git.run(clone, &args).replace('\t', " ")
     }
 }
@@ -489,8 +489,8 @@ async fn commits_no_branch_or_remote_has_are_kept_elsewhere() {
         })
         .await;
     assert_eq!(f.kept_changes(&clone), "A more.txt\nA work.txt");
-    let made = ["rev-list", "--count", "refs/kept/sent..refs/kept/now^"];
-    assert_eq!(f.git.run(&clone, &made), "2");
+    let made = format!("{}..refs/kept/now^", f.repo.main);
+    assert_eq!(f.git.run(&clone, &["rev-list", "--count", &made]), "2");
     // Not checked out any more: only the reflog knows it.
     let clone = f
         .goes_kept(|w| {
