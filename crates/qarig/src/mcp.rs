@@ -40,6 +40,7 @@ use crate::home::Home;
 use crate::identity::Environment;
 use crate::output;
 use crate::reports;
+use crate::restart::Patience;
 use crate::room;
 use crate::saved;
 use crate::snapshot;
@@ -305,7 +306,8 @@ impl QarigMcp {
                 let until = tokio::time::Instant::now() + Duration::from_secs(wait_s.into());
                 if wait_s > 0
                     && let Some(mut view) =
-                        crate::commands::jobs::ended(&client, job, wait_s).await?
+                        crate::commands::jobs::ended(&client, job, wait_s, Patience::until(until))
+                            .await?
                 {
                     if !request.save.is_empty() {
                         reports::forget_old(&self.downloads);

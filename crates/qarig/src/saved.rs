@@ -15,6 +15,7 @@ use tokio::time::Instant;
 
 use crate::client::{ApiClient, decode};
 use crate::failure::Failure;
+use crate::restart::{self, Patience};
 
 /// How long nothing may change before the files count as not coming.
 const PATIENCE: Duration = Duration::from_secs(300);
@@ -37,7 +38,8 @@ pub async fn arrived(
     let mut before: Vec<SavedView> = Vec::new();
     loop {
         let path = ["api", "v1", "jobs", &job.get().to_string()];
-        let view: JobView = decode(client.get(&path, &[]).await?)?;
+        let patience = limit.map_or_else(Patience::long, |limit| Patience::until(started + limit));
+        let view: JobView = decode(restart::get(client, &path, patience).await?)?;
         let patience = match view.outcome {
             Some(Outcome::Lost) => PATIENCE_WHEN_LOST,
             _ => PATIENCE,

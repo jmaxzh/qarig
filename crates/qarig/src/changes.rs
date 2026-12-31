@@ -15,6 +15,7 @@ use crate::client::{ApiClient, decode};
 use crate::failure::Failure;
 use crate::home::Home;
 use crate::reports::DOWNLOADS_DIR_NAME;
+use crate::restart::{self, Patience};
 use crate::saved;
 use crate::upload::{Temp, blocking};
 
@@ -41,7 +42,8 @@ pub async fn arrived(
     let mut pause = Duration::from_millis(50);
     loop {
         let path = ["api", "v1", "jobs", &job.get().to_string()];
-        let view: JobView = decode(client.get(&path, &[]).await?)?;
+        let patience = limit.map_or_else(Patience::long, |limit| Patience::until(started + limit));
+        let view: JobView = decode(restart::get(client, &path, patience).await?)?;
         let there = view
             .code_changes
             .as_ref()

@@ -525,7 +525,7 @@ pub fn sent_along(local: Option<&LocalCode>, files: &[JobFile]) -> String {
 }
 
 /// The text of a dispatch result.
-pub fn dispatch_line(response: &DispatchResponse) -> String {
+pub fn dispatch_line(response: &DispatchResponse, command: bool) -> String {
     let dedup = if response.deduplicated {
         " (deduplicated: an earlier dispatch with this key)"
     } else {
@@ -534,7 +534,7 @@ pub fn dispatch_line(response: &DispatchResponse) -> String {
     let earlier = response
         .earlier
         .as_ref()
-        .map(|earlier| format!("\n  {}", earlier_line(earlier, false)));
+        .map(|earlier| format!("\n  {}", earlier_line(earlier, command)));
     format!(
         "{} {} in task {}{dedup}{}",
         response.job,

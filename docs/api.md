@@ -588,6 +588,8 @@ parsed too: `invalid_request`, exit 2; `--help` and `--version` still print text
   first answer, or when the connection is lost after the hub took the request, it keeps retrying through `unavailable`
   and `hub_unreachable` (a restarting hub) until the timeout, but not through `hub_unverified`; a hub that cannot be
   reached at all on the first call fails at once (`qarig up` is not running).
+- `run` waits the same way once the hub has taken the command, until the hub was away for 280 s; then it fails with `hub_unreachable` and names the job, which goes on.
+  The command is not dispatched again.
 - `dispatch` takes the prompt from `--prompt` or `--prompt-file` (`-` for stdin); the workspace defaults to the
   current directory and goes out resolved when it exists on this machine (see `workspace` in §3.1). `--repo <name>`
   names a registered repository instead (`git_worktree`, at `--ref` if given); with `--no-worktree` the job runs in the
