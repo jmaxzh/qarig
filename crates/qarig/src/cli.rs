@@ -485,12 +485,7 @@ pub struct RunCommandArgs {
     #[arg(long)]
     pub shell: bool,
     /// The program and its arguments, after `--`.
-    #[arg(
-        value_name = "COMMAND",
-        required = true,
-        trailing_var_arg = true,
-        allow_hyphen_values = true
-    )]
+    #[arg(value_name = "COMMAND", required = true, trailing_var_arg = true)]
     pub command: Vec<String>,
 }
 
@@ -809,6 +804,31 @@ mod tests {
     #[test]
     fn the_command_line_is_consistent() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn an_unknown_option_of_run_is_no_program() {
+        // It would be sent to the machine, which looks for a program of that name.
+        let wrong = [
+            "run",
+            "--local",
+            "--timeout",
+            "40m",
+            "--",
+            "git",
+            "--version",
+        ];
+        let error = parse(&wrong).err().map(|e| e.to_string());
+        assert!(error.is_some_and(|e| e.contains("--timeout-s")));
+        for args in [
+            &["run", "--repo", "app", "--", "git", "--timeout", "-x"][..],
+            &["run", "--repo", "app", "git", "--timeout", "-x"],
+        ] {
+            let Command::Run(run) = ok(args).command else {
+                panic!("not run");
+            };
+            assert_eq!(run.command, ["git", "--timeout", "-x"]);
+        }
     }
 
     #[test]

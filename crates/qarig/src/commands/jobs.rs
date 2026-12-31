@@ -599,7 +599,10 @@ pub async fn run(
     args: RunCommandArgs,
     out: Output,
 ) -> Result<u8, Failure> {
-    if let Some(note) = crate::room::note(client, home, args.local.as_deref()).await {
+    // With `--local` the work is on its way to another machine already.
+    if args.local.is_none()
+        && let Some(note) = crate::room::note(client, home).await
+    {
         eprintln!("{note}");
     }
     let given = match &args.local {
@@ -699,6 +702,12 @@ pub async fn run(
     }
     if let Some(message) = &finished.untrusted.final_message {
         println!("{message}");
+        if finished.untrusted.final_message_truncated {
+            eprintln!(
+                "only the end of the output; all of it: qarig logs {}",
+                job.get()
+            );
+        }
     } else {
         println!("{}", output::job_line(&finished));
         if let Some(error) = &finished.untrusted.error {
@@ -709,7 +718,12 @@ pub async fn run(
         eprintln!("{advice}");
     }
     if let Some((changes, applied)) = &changed {
-        say_changes(job, changes.as_ref(), applied.as_ref());
+        // Without a start there is no directory: nothing changed there, and nothing can go on in it.
+        if finished.started_at.is_some() {
+            say_changes(job, changes.as_ref(), applied.as_ref());
+        } else if args.apply {
+            eprintln!("it never started, so there is nothing to write into your checkout");
+        }
     }
     if let Some(dir) = &args.out {
         fetch_saved(client, job, dir).await;

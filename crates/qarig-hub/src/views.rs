@@ -31,7 +31,7 @@ use crate::reports;
 use crate::sched::{self, Needs, NodeCaps};
 use crate::store;
 use crate::tunnel;
-use crate::util::{cut, i64_of, now_ms, parse_enum, ts, u32_of, u64_of};
+use crate::util::{cut, cut_output, i64_of, now_ms, parse_enum, ts, u32_of, u64_of};
 
 const NOW_DOING_BYTES: usize = 200;
 
@@ -181,8 +181,11 @@ fn job_view(core: &Core, conn: &Connection, r: JobRow) -> Result<JobView, Fail> 
             };
             match (found, output) {
                 (Some(found), Some(output)) => {
-                    let (text, cut) = cut(&format!("{found}\n\n{output}"), MAX_FINAL_MESSAGE_BYTES);
-                    (None, Some(text), truncated || cut)
+                    let (found, less) = cut(&found, MAX_FINAL_MESSAGE_BYTES / 2);
+                    let room = MAX_FINAL_MESSAGE_BYTES - found.len() - 2;
+                    let (output, cut) = cut_output(&output, room);
+                    let text = format!("{found}\n\n{output}");
+                    (None, Some(text), truncated || less || cut)
                 }
                 (found, output) => (None, found.or(output), truncated),
             }
@@ -305,7 +308,18 @@ pub(crate) fn latest_text(
     let (final_message, truncated) =
         match message.and_then(|j| serde_json::from_str::<StepPayload>(&j).ok()) {
             Some(StepPayload::Message { markdown }) => {
-                let (text, truncated) = cut(&markdown, MAX_FINAL_MESSAGE_BYTES);
+                let runtime: String = conn.query_row(
+                    "SELECT runtime FROM jobs WHERE id = ?1",
+                    [i64_of(job)],
+                    |r| r.get(0),
+                )?;
+                // An agent's report starts with what matters, a command's output ends with it.
+                let shorten = if runtime == RuntimeId::Command.to_string() {
+                    cut_output
+                } else {
+                    cut
+                };
+                let (text, truncated) = shorten(&markdown, MAX_FINAL_MESSAGE_BYTES);
                 (Some(text), truncated)
             }
             _ => (None, false),

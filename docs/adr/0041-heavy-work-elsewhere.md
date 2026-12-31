@@ -53,15 +53,16 @@ place for this. It shares branches, stashes and settings with the repository of 
 - **A missing tool is installed, not avoided.** It does not count when a machine is chosen; the message says to install it there. `--installs` marks such a command:
   one at a time on a node, and `status --nodes` lists them. Each program starts with the `PATH` as it is configured then.
 - **The rule is told where the work begins.** The skill is to be read before heavy work here, not only before work on another machine.
-- **A machine that runs out of space says so**, though no job waits for it: the tray once, and every `qarig run` in a line, with the machine that has room.
+- **A machine that runs out of space says so**, though no job waits for it: the tray once, and every `qarig run` without `--local` in a line, with the machine that has room.
 
 ## Consequences
 
 - Protocol 1.13 (`start_job.subdirectory`, `code.branch`, `node_info.codeChanges`, the event `code_changes`), hub schema 14, node schema 8. A command with code needs
   such a node; agents with code still run on older ones, in a worktree as before.
-- The first round is slow: a new directory with everything installed. A later one took 6 seconds more than the command itself with 5,000 files and 7 with 20,000,
-  hub and node on one busy Windows machine: about 70 times git is started to look, keep and replace. That is little for tests that run for minutes, and
-  much for a command that takes a second.
+- The first round is slow: a new directory with everything installed. A later one took 15 seconds more than the command itself with 73,000 files, hub and node on one
+  busy Windows machine: about 70 times git is started to look, keep and replace. That is little for tests that run for minutes, and much for a command that
+  takes a second. It was 35 before `git status` looked for changed files instead of `git ls-files --modified`, which looks at one after the other (7 seconds
+  each time, twice a round): measure with a repository of real size.
 - A checkout stays here for editing. What is saved is what gets installed and built.
 - A directory with changes goes after its week like the others; until now it stayed for good.
 - Jobs with a `ref` still share the owner's repository.

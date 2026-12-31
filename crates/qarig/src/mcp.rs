@@ -255,7 +255,11 @@ impl QarigMcp {
                 let (dir, apply) = (params.local.clone(), params.apply);
                 let dir = dir.map(|dir| absolute("local", &dir)).transpose()?;
                 let home = Home::locate()?;
-                let note = room::note(&client, &home, dir.as_deref()).await;
+                // With `local` the work is on its way to another machine already.
+                let note = match &dir {
+                    Some(_) => None,
+                    None => room::note(&client, &home).await,
+                };
                 let paths: Vec<std::path::PathBuf> =
                     params.files.iter().map(std::path::PathBuf::from).collect();
                 let mut request = params

@@ -32,7 +32,7 @@ use crate::blob::digest_file;
 use crate::context::Context;
 use crate::db::DbError;
 use crate::files::{check_room, clear};
-use crate::repos::{Git, GitCommand, GitOwner, REMOTE};
+use crate::repos::{Git, GitCommand, GitOwner, Hooks, REMOTE};
 use crate::store::{Store, epoch_i64, now_ms};
 use crate::worktree::{full_form, remove_tree, root_is_there};
 
@@ -136,6 +136,7 @@ struct Look<'a> {
     place: &'a Place,
     /// The node's own git directory for it.
     git_dir: PathBuf,
+    hooks: Hooks,
 }
 
 impl<'a> Look<'a> {
@@ -144,6 +145,7 @@ impl<'a> Look<'a> {
             git: &ctx.worktrees.git,
             place,
             git_dir: home(&ctx.data_dir, place.epoch).join(".git"),
+            hooks: Hooks::new(),
         }
     }
 
@@ -152,6 +154,7 @@ impl<'a> Look<'a> {
         let mut command = GitCommand::new(&self.place.path, args)
             .timeout(TIMEOUT)
             .limit(LIST_LIMIT)
+            .hooks(&self.hooks)
             .env("GIT_DIR", &self.git_dir)
             .env("GIT_WORK_TREE", &self.place.path)
             .env("GIT_NO_LAZY_FETCH", "1")
@@ -161,6 +164,8 @@ impl<'a> Look<'a> {
             "core.splitIndex=false",
             "core.sparseCheckout=false",
             "core.checkStat=default",
+            // Otherwise a checkout marks every file as one not to look at again.
+            "core.ignoreStat=false",
             "core.longpaths=true",
             "core.safecrlf=false",
             // Only the repository's own `.gitignore` files say what is not worth keeping.
@@ -202,13 +207,15 @@ fn home(data_dir: &Path, epoch: LeaseEpoch) -> PathBuf {
     data_dir.join(CODE).join(epoch.get().to_string())
 }
 
-/// The objects of the registered repository, and its `info` directory.
-async fn borrowed(git: &Git, checkout: &Path) -> Result<PathBuf, Problem> {
-    let common = GitCommand::new(checkout, ["rev-parse", "--git-common-dir"]).timeout(TIMEOUT);
-    let common = git.run(common).await.map_err(said)?;
+/// The git directory of the registered repository, whose objects are borrowed, and its object format.
+async fn borrowed(git: &Git, checkout: &Path) -> Result<(PathBuf, String), Problem> {
+    let what = ["rev-parse", "--show-object-format", "--git-common-dir"];
+    let what = git.run(GitCommand::new(checkout, what).timeout(TIMEOUT));
+    let what = what.await.map_err(said)?;
+    let (format, common) = what.split_once('\n').unwrap_or_default();
     let common = checkout.join(common.trim_end());
     let common = std::fs::canonicalize(&common).map_err(at(&common))?;
-    Ok(paths::plain(&common))
+    Ok((paths::plain(&common), format.trim().to_owned()))
 }
 
 /// The settings a directory takes over: name and value.
@@ -232,17 +239,18 @@ async fn taken_settings(git: &Git, checkout: &Path) -> Result<Vec<(String, Strin
 
 /// Makes an empty repository in `dir` that borrows the objects of the registered one.
 async fn init(git: &Git, place: &Place, dir: &Path) -> Result<PathBuf, Problem> {
-    let common = borrowed(git, &place.checkout).await?;
-    let format = GitCommand::new(&place.checkout, ["rev-parse", "--show-object-format"]);
-    let format = git.run(format.timeout(TIMEOUT)).await.map_err(said)?;
+    let ((common, format), settings) = tokio::try_join!(
+        borrowed(git, &place.checkout),
+        taken_settings(git, &place.checkout)
+    )?;
     let init = GitCommand::new(dir, ["init", "--quiet", "--template="])
-        .arg(format!("--object-format={}", format.trim()))
+        .arg(format!("--object-format={format}"))
         // Its refs are written as files.
         .env("GIT_DEFAULT_REF_FORMAT", "files")
         .timeout(TIMEOUT);
     git.run(init).await.map_err(said)?;
     let own = dir.join(".git");
-    add_settings(&own, &taken_settings(git, &place.checkout).await?)?;
+    add_settings(&own, &settings)?;
     write(
         &own.join("objects").join("info").join("alternates"),
         format!("{}\n", slashes(&common.join("objects"))),
@@ -332,6 +340,8 @@ pub(crate) async fn adopt(
     // Knows no sizes and times: what is there is compared by its content.
     let read = look.command(&["read-tree", commit]).for_attempt(owner);
     look.git.run(read).await.map_err(said)?;
+    look.run(&["update-ref", "--no-deref", "HEAD", commit])
+        .await?;
     Ok(Given {
         commit: commit.to_owned(),
         base: commit.to_owned(),
@@ -362,7 +372,7 @@ pub(crate) async fn replace(
         let look = Look::new(ctx, place);
         let same = async {
             unlock(&look);
-            let now = tree(&look).await?;
+            let now = tree(&look, true).await?;
             let before = id(&look.run(&["rev-parse", "--verify", "HEAD^{tree}"]).await?)?;
             Ok::<_, Problem>(now == before)
         };
@@ -413,7 +423,35 @@ async fn face(ctx: &Context, place: &Place, given: &Given, pins: &str) -> Result
     let look = Look::new(ctx, place);
     let own = place.path.join(".git");
     clear(&own).await.map_err(at(&own))?;
-    init(git, place, &place.path).await?;
+    // The node's index knows the sizes and times of the files just written, so that git need not
+    // read them all again.
+    let index = home(&ctx.data_dir, place.epoch).join("index");
+    let make_index = async {
+        // Left by a git that was ended.
+        let _ = std::fs::remove_file(index.with_extension("lock"));
+        let from = look.git_dir.join("index");
+        std::fs::copy(&from, &index).map_err(at(&from))?;
+        if given.commit != given.base {
+            let command = look
+                .command(&["read-tree", "-m", &given.base])
+                .env("GIT_INDEX_FILE", &index);
+            look.git.run(command).await.map_err(said)?;
+        }
+        Ok::<_, Problem>(())
+    };
+    let make_refs = async {
+        let branch = match &given.branch {
+            Some(branch) if is_branch(git, &place.checkout, branch).await => Some(branch),
+            _ => None,
+        };
+        let refs = taken_refs(git, place, branch, pins).await?;
+        Ok::<_, Problem>((branch, refs))
+    };
+    // None of them needs another. Each ends by itself: a git that is ended leaves its locks.
+    let (made, indexed, refs) = tokio::join!(init(git, place, &place.path), make_index, make_refs);
+    made?;
+    indexed?;
+    let (branch, mut refs) = refs?;
     let mut settings = vec![
         (
             format!("remote.{REMOTE}.fetch"),
@@ -433,11 +471,6 @@ async fn face(ctx: &Context, place: &Place, given: &Given, pins: &str) -> Result
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))
             .map_err(at(&hook))?;
     }
-    let branch = match &given.branch {
-        Some(branch) if is_branch(git, &place.checkout, branch).await => Some(branch),
-        _ => None,
-    };
-    let mut refs = taken_refs(git, place, branch, pins).await?;
     if let Some(branch) = branch {
         if refs.contains(&format!(" refs/remotes/{REMOTE}/{branch}\n")) {
             settings.extend([
@@ -457,17 +490,6 @@ async fn face(ctx: &Context, place: &Place, given: &Given, pins: &str) -> Result
         None => format!("{}\n", given.base),
     };
     write(&own.join("HEAD"), head)?;
-    // The node's index knows the sizes and times of the files just written, so that git need not
-    // read them all again.
-    let index = home(&ctx.data_dir, place.epoch).join("index");
-    let from = look.git_dir.join("index");
-    std::fs::copy(&from, &index).map_err(at(&from))?;
-    if given.commit != given.base {
-        let command = look
-            .command(&["read-tree", "-m", &given.base])
-            .env("GIT_INDEX_FILE", &index);
-        look.git.run(command).await.map_err(|e| e.to_string())?;
-    }
     let to = own.join("index");
     std::fs::copy(&index, &to).map_err(at(&to))?;
     let _ = std::fs::remove_file(&index);
@@ -597,14 +619,6 @@ async fn made(look: &Look<'_>, given: &Given) -> Result<Made, Problem> {
         return Err("its `.git` leads to another repository".to_owned());
     }
     leads_nowhere(look, &own)?;
-    let mut made = Made {
-        head: look
-            .theirs(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
-            .await
-            .ok()
-            .and_then(|text| id(&text).ok()),
-        refs: Vec::new(),
-    };
     let registered = GitCommand::new(
         &look.place.checkout,
         [
@@ -613,24 +627,35 @@ async fn made(look: &Look<'_>, given: &Given) -> Result<Made, Problem> {
             "refs/tags",
         ],
     );
-    let registered = look
-        .git
-        .run(registered.timeout(TIMEOUT).limit(LIST_LIMIT))
-        .await
-        .map_err(said)?;
+    let refs = [
+        "for-each-ref",
+        "--format=%(objectname) %(refname)",
+        "refs/heads",
+        "refs/tags",
+        "refs/stash",
+    ];
+    let head = ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"];
+    let (head, registered, list) = tokio::join!(
+        look.theirs(&head),
+        look.git.run(registered.timeout(TIMEOUT).limit(LIST_LIMIT)),
+        look.theirs(&refs),
+    );
+    let mut made = Made {
+        head: head.ok().and_then(|text| id(&text).ok()),
+        refs: Vec::new(),
+    };
+    let registered = registered.map_err(said)?;
     let registered: std::collections::HashSet<&str> = registered.lines().collect();
-    let list = look
-        .theirs(&[
-            "for-each-ref",
-            "--format=%(objectname) %(refname)",
-            "refs/heads",
-            "refs/tags",
-        ])
-        .await?;
+    let list = list?;
+    let mut stashed = false;
     for line in list.lines().filter(|line| !registered.contains(line)) {
         let Some((commit, name)) = line.split_once(' ') else {
             continue;
         };
+        if name == "refs/stash" {
+            stashed = true;
+            continue;
+        }
         let short = name.strip_prefix("refs/").unwrap_or(name);
         let untouched = given.branch.as_deref() == short.strip_prefix("heads/")
             && commit.eq_ignore_ascii_case(&given.base);
@@ -638,12 +663,7 @@ async fn made(look: &Look<'_>, given: &Given) -> Result<Made, Problem> {
             made.refs.push((short.to_owned(), id(commit)?));
         }
     }
-    if look
-        .theirs(&["for-each-ref", "refs/stash"])
-        .await?
-        .trim()
-        .is_empty()
-    {
+    if !stashed {
         return Ok(made);
     }
     // The earlier ones are only in the log of the ref.
@@ -716,14 +736,19 @@ async fn logged(look: &Look<'_>, given: &Given, made: &Made) -> Result<Vec<Strin
         .collect())
 }
 
-/// Refuses what git would not keep as it is, and too much of it.
-async fn check_files(look: &Look<'_>) -> Result<(), Problem> {
+/// Refuses what git would not keep as it is, and too much of it. Returns whether any file differs from
+/// what the node's index says.
+async fn check_files(look: &Look<'_>) -> Result<bool, Problem> {
+    // Not `ls-files --modified`, which looks at one file after the other: with 70 000 of them on
+    // Windows that takes 7 s, and this less than 0.5 s.
     let list = [
-        "ls-files",
-        "--others",
-        "--modified",
-        "--exclude-per-directory=.gitignore",
+        "status",
+        "--porcelain=v1",
         "-z",
+        "--untracked-files=all",
+        "--no-renames",
+        // Runs no git in repositories the job made.
+        "--ignore-submodules=dirty",
     ];
     let list = look.git.output(look.command(&list)).await.map_err(said)?;
     // git goes on without a directory it cannot read, and says so.
@@ -731,7 +756,8 @@ async fn check_files(look: &Look<'_>) -> Result<(), Problem> {
         return Err(list.stderr);
     }
     let mut bytes = 0u64;
-    for name in list.stdout.split('\0').filter(|name| !name.is_empty()) {
+    // `XY name`.
+    for name in list.stdout.split('\0').filter_map(|entry| entry.get(3..)) {
         if name.ends_with('/') {
             return Err(format!(
                 "`{name}` is a repository of its own, whose content git does not take"
@@ -749,7 +775,7 @@ async fn check_files(look: &Look<'_>) -> Result<(), Problem> {
             MAX_KEPT_CODE_BYTES >> 20
         ));
     }
-    Ok(())
+    Ok(!list.stdout.is_empty())
 }
 
 /// Lets the node's git directory read the job's commits as long as it packs them, or no more. What the
@@ -770,12 +796,15 @@ fn lend(look: &Look<'_>, lent: bool) -> Result<(), Problem> {
     Ok(())
 }
 
-/// Takes every file git does not ignore into the node's git directory; returns the tree of them.
-async fn tree(look: &Look<'_>) -> Result<String, Problem> {
-    let added = look.command(&["add", "--all", "--", "."]);
-    let added = look.git.output(added).await.map_err(said)?;
-    if !added.success || added.stderr.contains("could not open directory") {
-        return Err(added.stderr);
+/// Takes every file git does not ignore into the node's git directory, unless none `differs` from what
+/// is there; returns the tree of them.
+async fn tree(look: &Look<'_>, differs: bool) -> Result<String, Problem> {
+    if differs {
+        let added = look.command(&["add", "--all", "--", "."]);
+        let added = look.git.output(added).await.map_err(said)?;
+        if !added.success || added.stderr.contains("could not open directory") {
+            return Err(added.stderr);
+        }
     }
     let staged = look.run(&["ls-files", "--stage", "-z"]).await?;
     if let Some(entry) = staged.split('\0').find(|e| e.starts_with("160000 ")) {
@@ -802,14 +831,21 @@ pub(crate) async fn keep(
     let look = Look::new(ctx, place);
     unlock(&look);
     lend(&look, false)?;
-    check_files(&look).await?;
-    let tree = tree(&look).await?;
-    // From here on git takes every file it knows there for one that may be replaced. By itself: the
-    // job's commits may be gone at the next look.
-    let held = commit(&look, &tree, None).await?;
-    look.run(&["update-ref", "--no-deref", "HEAD", &held])
-        .await?;
-    let made = made(&look, given).await?;
+    let files = async {
+        let differs = check_files(&look).await?;
+        let tree = tree(&look, differs).await?;
+        // From here on git takes every file it knows there for one that may be replaced. By itself:
+        // the job's commits may be gone at the next look.
+        if differs {
+            let held = commit(&look, &tree, None).await?;
+            look.run(&["update-ref", "--no-deref", "HEAD", &held])
+                .await?;
+        }
+        Ok::<_, Problem>(tree)
+    };
+    // One reads the files, the other only the job's repository.
+    let (tree, made) = tokio::join!(files, made(&look, given));
+    let (tree, made) = (tree?, made?);
     lend(&look, true)?;
     let changes = changes_of(ctx, &look, given, &tree, made, attempt).await;
     // Not a word about the job's commits is left either: they would be missing.
@@ -853,15 +889,17 @@ async fn changes_of(
             .chain(logged)
             .map(|(name, commit)| (format!("{below}{name}"), commit)),
     );
-    let mut count = look
-        .command(&["rev-list", "--count", &head])
-        .arg("--not")
-        .arg(&given.base);
-    for known in &given.known {
-        count = count.arg(known);
+    if head != given.base {
+        let mut count = look
+            .command(&["rev-list", "--count", &head])
+            .arg("--not")
+            .arg(&given.base);
+        for known in &given.known {
+            count = count.arg(known);
+        }
+        let count = look.git.run(count).await.map_err(said)?;
+        changes.commits = count.trim().parse().unwrap_or(0);
     }
-    let count = look.git.run(count).await.map_err(said)?;
-    changes.commits = count.trim().parse().unwrap_or(0);
     let signature = Sha256Digest::of(format!("{refs:?}").as_bytes()).to_hex();
     let kept = match kept_already(&ctx.store, place.epoch, &signature).map_err(said)? {
         Some(kept) => kept,

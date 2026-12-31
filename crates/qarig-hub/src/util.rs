@@ -64,6 +64,31 @@ pub(crate) fn cut(text: &str, max: usize) -> (String, bool) {
     (text[..end].to_owned(), true)
 }
 
+/// What the first line of a command's result ends with when only the end of the output follows it.
+const END_ONLY: &str = " (the end of the output)";
+
+/// Cuts what a command's result says, how it ended and below that its output, to at most `max` bytes:
+/// the first line and the end stay, where tests and builds say how it went.
+pub(crate) fn cut_output(text: &str, max: usize) -> (String, bool) {
+    if text.len() <= max {
+        return (text.to_owned(), false);
+    }
+    let first = text.lines().next().unwrap_or_default();
+    let (first, _) = cut(first.trim_end_matches(END_ONLY), max / 4);
+    let mut out = format!("{first}{END_ONLY}\n\n");
+    let room = max.saturating_sub(out.len());
+    let mut start = text.len() - room;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    // From the start of a line, unless that one line is most of it.
+    if let Some(at) = text[start..].find('\n').filter(|at| *at < room / 2) {
+        start += at + 1;
+    }
+    out.push_str(&text[start..]);
+    (out, true)
+}
+
 /// Converts an unsigned value to `i64` for SQLite, saturating.
 pub(crate) fn i64_of(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
@@ -99,6 +124,29 @@ mod tests {
     fn cut_respects_character_boundaries() {
         assert_eq!(cut("héllo", 2), ("h".to_owned(), true));
         assert_eq!(cut("abc", 5), ("abc".to_owned(), false));
+    }
+
+    #[test]
+    fn of_a_commands_output_the_end_stays() {
+        let lines: String = (0..500).map(|n| format!("line {n} é\n")).collect();
+        for first in ["exit code 1", "exit code 1 (the end of the output)"] {
+            let text = format!("{first}\n\n{lines}458 passed");
+            let (short, was_cut) = cut_output(&text, 1000);
+            assert!(
+                was_cut && short.len() <= 1000 && short.len() > 900,
+                "{}",
+                short.len()
+            );
+            assert!(short.starts_with("exit code 1 (the end of the output)\n\nline 4"));
+            assert!(short.ends_with("line 499 é\n458 passed"), "{short}");
+        }
+        assert_eq!(
+            cut_output("exit code 0\n\nok", 1000),
+            ("exit code 0\n\nok".to_owned(), false)
+        );
+        // One long line.
+        let (short, _) = cut_output(&format!("exit code 0\n\n{}é!", "é".repeat(2000)), 1001);
+        assert!(short.len() <= 1001 && short.ends_with("éé!"));
     }
 
     #[test]
