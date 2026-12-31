@@ -164,6 +164,8 @@ impl<'a> Look<'a> {
             "core.splitIndex=false",
             "core.sparseCheckout=false",
             "core.checkStat=default",
+            // Otherwise a checkout marks every file as one not to look at again.
+            "core.ignoreStat=false",
             "core.longpaths=true",
             "core.safecrlf=false",
             // Only the repository's own `.gitignore` files say what is not worth keeping.
@@ -425,6 +427,8 @@ async fn face(ctx: &Context, place: &Place, given: &Given, pins: &str) -> Result
     // read them all again.
     let index = home(&ctx.data_dir, place.epoch).join("index");
     let make_index = async {
+        // Left by a git that was ended.
+        let _ = std::fs::remove_file(index.with_extension("lock"));
         let from = look.git_dir.join("index");
         std::fs::copy(&from, &index).map_err(at(&from))?;
         if given.commit != given.base {
@@ -443,9 +447,11 @@ async fn face(ctx: &Context, place: &Place, given: &Given, pins: &str) -> Result
         let refs = taken_refs(git, place, branch, pins).await?;
         Ok::<_, Problem>((branch, refs))
     };
-    // None of them needs another.
-    let (_, (), (branch, mut refs)) =
-        tokio::try_join!(init(git, place, &place.path), make_index, make_refs)?;
+    // None of them needs another. Each ends by itself: a git that is ended leaves its locks.
+    let (made, indexed, refs) = tokio::join!(init(git, place, &place.path), make_index, make_refs);
+    made?;
+    indexed?;
+    let (branch, mut refs) = refs?;
     let mut settings = vec![
         (
             format!("remote.{REMOTE}.fetch"),

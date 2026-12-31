@@ -248,8 +248,15 @@ pub fn apply(
     }
     applied.before = keep(&now, job, home)?;
     let new = stage.join("new");
-    let written = contents(&top, &own, &own_temp, &changes, &new)
-        .and_then(|()| replace(&top, &stage, &changes, &stamps, job));
+    let written = contents(
+        &top,
+        &own,
+        &own_temp,
+        &now_temp.join("index"),
+        &changes,
+        &new,
+    )
+    .and_then(|()| replace(&top, &stage, &changes, &stamps, job));
     // What could not be put back is there and nowhere else.
     if written.is_ok() || !holds_files(&stage.join("old")) {
         let _ = std::fs::remove_dir_all(&stage);
@@ -312,11 +319,13 @@ fn received(real: &Git<'_>, bundle: &Path, head: &str, temp: &Path) -> Result<Pa
     Ok(own)
 }
 
-/// Writes the new contents below `to`, as git would check them out here.
+/// Writes the new contents below `to`, as git would check them out here. `here` is an index of the
+/// checkout as it is.
 fn contents(
     top: &Path,
     own: &Path,
     temp: &Path,
+    here: &Path,
     changes: &[Change],
     to: &Path,
 ) -> Result<(), Failure> {
@@ -326,12 +335,36 @@ fn contents(
         dir: top,
         instead: Some((&index, &objects)),
     };
-    // Only these files are in the index.
-    let entries: Vec<u8> = changes
+    // Only these files are in the index, and those that say how files are written: git looks for them
+    // there when a sparse checkout left them out.
+    let attributes = Git {
+        dir: top,
+        instead: Some((here, &objects)),
+    };
+    let which = [
+        "ls-files",
+        "--stage",
+        "-z",
+        "--",
+        ":(glob)**/.gitattributes",
+    ];
+    let attributes = attributes
+        .output(&which, &[], None)
+        .map_err(Failure::internal)?;
+    let attributes = parts(&attributes).filter(|entry| {
+        let path = entry.splitn(2, |b| *b == b'\t').nth(1);
+        !changes
+            .iter()
+            .any(|change| Some(change.path.as_bytes()) == path)
+    });
+    let mut entries: Vec<u8> = attributes
+        .flat_map(|entry| [entry, &[0]].concat())
+        .collect();
+    let new = changes
         .iter()
         .filter_map(|change| change.to.as_ref().map(|to| (to, &change.path)))
-        .flat_map(|((mode, id), path)| format!("{mode} {id}\t{path}\0").into_bytes())
-        .collect();
+        .flat_map(|((mode, id), path)| format!("{mode} {id}\t{path}\0").into_bytes());
+    entries.extend(new);
     git.output(&["update-index", "-z", "--index-info"], &[], Some(&entries))
         .map_err(|e| Failure::internal(format!("the new files cannot be made: {e}")))?;
     std::fs::create_dir_all(to).map_err(internal(to))?;
