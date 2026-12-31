@@ -197,7 +197,7 @@ mod tests {
         )
         .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(migrate(&mut conn).ok(), Some(SCHEMA_VERSION));
-        assert_eq!(SCHEMA_VERSION, 8);
+        assert_eq!(SCHEMA_VERSION, 9);
         let states: Vec<[String; 3]> = conn
             .prepare(
                 "SELECT raw_output_state, transcript_state, otel_state FROM job_dirs ORDER BY job",
