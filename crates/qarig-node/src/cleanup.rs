@@ -33,6 +33,7 @@ use crate::code::{self, Given};
 use crate::context::Context;
 use crate::db::DbError;
 use crate::executor::{AttemptIds, Executor};
+use crate::readahead::read_ahead;
 use crate::repos::{Git, GitCommand, GitError, local_refs, object_id};
 use crate::series;
 use crate::store::{NewEvent, epoch_i64, now_ms};
@@ -876,8 +877,15 @@ async fn contents_differ(look: &Look<'_>, index: &Path) -> Result<bool, Stays> {
                 .env("GIT_INDEX_FILE", index),
         )
         .await;
+    let list = look.command(&["ls-files", "-z"]).limit(LIST_LIMIT);
     let changed = match read {
-        Ok(_) => look.changed(Some(index)).await,
+        Ok(_) => {
+            // Only to be quicker.
+            if let Ok(files) = look.git.run(list.env("GIT_INDEX_FILE", index)).await {
+                read_ahead(look.path, &files).await;
+            }
+            look.changed(Some(index)).await
+        }
         Err(e) => Err(e.into()),
     };
     clear();

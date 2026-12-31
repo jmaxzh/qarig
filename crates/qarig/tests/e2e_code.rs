@@ -338,7 +338,11 @@ async fn an_agent_goes_on_with_code_nobody_pushed_after_its_directory_was_remove
         let gone = jobs.iter().all(|(_, dir)| !dir.exists());
         (gone && nodes.to_string().contains("\"usedBytes\":0")).then_some(())
     })
-    .await?;
+    .await
+    .map_err(|e| {
+        let kept = qarig_node::kept_directories(&f.cluster.node_data_dir());
+        format!("{e}: {jobs:?}; kept: {kept:?}")
+    })?;
 
     let (looked, dir) = &jobs[0];
     write_fake_codex_script(&codex, json!([[{ "final": "looked again" }]]))?;

@@ -25,6 +25,8 @@ The machine the work is dispatched from ran full again, a day after heavy work c
 - **The hub is told for every job that worked there** (`code_changes`) and gets a copy. So going on from any of them is refused with the way to the changes, instead of making the directory again
   without them.
 - **What cannot be kept, or not be said, keeps the worktree** with the reason, as before: a repository or a submodule in it, more than 2 GiB, a file git was told not to look at, an operation that is half done.
+- **Files are read ahead, eight at a time, before git compares their contents** on Windows. git opens one after the other, and a virus scanner looks at each for about 10 ms: a directory with
+  78,000 files took more than the quarter of an hour git gets, and would have stayed, changed or not. With readers it is about two minutes.
 - **`qarig changes JOB` shows what a job changed; `--out DIR` fetches it** as a git bundle and says how to read it.
 - **Files of up to 64 MiB are taken until 256 MiB are left** on the hub's disk, larger ones until 1 GiB. The board and `doctor` warn from 1 GiB on. A refusal says how much is free and how much is needed.
 - **A program that an upgrade started removes what earlier upgrades left**, and keeps the latest backup until the next start.
@@ -36,7 +38,6 @@ The machine the work is dispatched from ran full again, a day after heavy work c
 - After 30 days changes nobody fetched are gone. Before, they stayed until somebody looked at the machine, which nobody did.
 - A person who names a directory (`node remove-dir`) hears that changes keep it only when the hub does not know the jobs that worked there: nobody would find the copy.
 - What only `.git/info/exclude` or the user's own ignore file hides is kept as well.
-- A first copy compares every file with the commit, about as long as the check before a removal took already.
 
 ## Alternatives considered
 

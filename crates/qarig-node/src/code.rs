@@ -33,6 +33,7 @@ use crate::blob::digest_file;
 use crate::context::Context;
 use crate::db::DbError;
 use crate::files::{check_room, clear};
+use crate::readahead::read_ahead;
 use crate::repos::{Git, GitCommand, GitOwner, Hooks, REMOTE};
 use crate::store::{Store, epoch_i64, now_ms};
 use crate::worktree::{full_form, remove_tree, root_is_there};
@@ -365,6 +366,8 @@ async fn compare_with<'a>(
     look.git.run(read).await.map_err(said)?;
     look.run(&["update-ref", "--no-deref", "HEAD", commit])
         .await?;
+    let files = look.run(&["ls-files", "-z"]).await?;
+    read_ahead(&place.path, &files).await;
     Ok(look)
 }
 
