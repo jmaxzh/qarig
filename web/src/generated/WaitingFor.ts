@@ -21,7 +21,7 @@ resource: ResourceName | null,
  */
 node: NodeName | null, 
 /**
- * The job holding the resource, if known.
+ * The job holding the resource, or the other job a reason names, if known.
  */
 heldBy: JobId | null, 
 /**

@@ -39,6 +39,7 @@ export function makeJob(overrides: Partial<JobView> & { id: number }): JobView {
     waitingFor: null,
     lastRejection: null,
     stop: null,
+    dispatchedBy: null,
     untrusted: { nowDoing: null, verdictSummary: null, error: null, finalMessage: null, finalMessageTruncated: false },
     ...overrides,
   };

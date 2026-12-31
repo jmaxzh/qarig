@@ -190,6 +190,9 @@ pub struct RunRequest {
     /// `NodeView.installed` lists them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub installs: bool,
+    /// Whether it has the machine to itself (`Requirements.alone`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alone: bool,
     /// Files and directories of the dispatching machine that go along, as for a dispatch.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<JobFile>,
@@ -268,6 +271,10 @@ pub struct StopRequest {
     /// (recorded as `<kind>:<session id>`). The board's requests are recorded as `board`.
     #[serde(default)]
     pub by: Option<Dispatcher>,
+    /// Whether to end the job although another session dispatched it. Without it such a request
+    /// is refused with `conflict`, when both sessions are known.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub other_session: bool,
 }
 
 /// The answer to stop and cancel.

@@ -13,4 +13,9 @@ reason: string | null,
  * Who asks, filled in by the CLI and the MCP server like the dispatcher of a dispatch
  * (recorded as `<kind>:<session id>`). The board's requests are recorded as `board`.
  */
-by: Dispatcher | null, };
+by: Dispatcher | null, 
+/**
+ * Whether to end the job although another session dispatched it. Without it such a request
+ * is refused with `conflict`, when both sessions are known.
+ */
+otherSession?: boolean, };

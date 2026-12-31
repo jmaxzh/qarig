@@ -200,7 +200,8 @@ pub struct DispatchJobParams {
     /// busy, draining or out of quota. Leave it out to let the hub choose.
     #[serde(default)]
     pub node: Option<NodeName>,
-    /// Extra requirements, for example `{"resources": ["phone"]}`.
+    /// Extra requirements, for example `{"resources": ["phone"]}`, or `{"alone": true}` for what
+    /// measures time or memory.
     #[serde(default)]
     pub requires: Requirements,
     /// Timeout in seconds.
@@ -336,6 +337,10 @@ pub struct RunCommandParams {
     /// Whether it installs something on the machine, such as a missing tool.
     #[serde(default)]
     pub installs: bool,
+    /// Whether nothing else of qarig may run on the machine meanwhile, for example because it
+    /// measures time or memory. It waits for what runs there, and other jobs wait for it.
+    #[serde(default)]
+    pub alone: bool,
     /// Paths of files and directories on this machine to send along, at most 32.
     #[serde(default)]
     pub files: Vec<String>,
@@ -406,6 +411,7 @@ impl RunCommandParams {
             local: None,
             subdirectory: None,
             installs: self.installs,
+            alone: self.alone,
             files: Vec::new(),
             save: self.save,
             title: self.title,
@@ -465,6 +471,10 @@ pub struct StopJobParams {
     /// Why, for the record.
     #[serde(default)]
     pub reason: Option<String>,
+    /// End it although another session dispatched it. Only when the user wants that: somebody
+    /// else waits for its result.
+    #[serde(default)]
+    pub other_session: bool,
 }
 
 impl StopJobParams {
@@ -473,6 +483,7 @@ impl StopJobParams {
         StopRequest {
             reason: self.reason,
             by: Some(by),
+            other_session: self.other_session,
         }
     }
 }

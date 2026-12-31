@@ -253,6 +253,7 @@ fn job_view(core: &Core, conn: &Connection, r: JobRow) -> Result<JobView, Fail> 
         waiting_for,
         last_rejection: last_rejection(conn, r.id)?,
         stop: stop_info(conn, r.id)?,
+        dispatched_by: crate::jobs::dispatched_by(conn, r.id)?.map(|by| by.name),
         untrusted: JobUntrusted {
             now_doing,
             verdict_summary: r.verdict_summary,

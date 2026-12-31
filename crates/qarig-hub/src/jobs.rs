@@ -392,6 +392,7 @@ pub(crate) fn run(core: &Core, request: &RunRequest) -> Result<Dispatched, Fail>
 fn run_requires(request: &RunRequest) -> Requirements {
     Requirements {
         resources: request.resources.clone(),
+        alone: request.alone,
         ..Requirements::default()
     }
 }
@@ -1364,14 +1365,64 @@ fn requested_by(request: &StopRequest, board: bool) -> String {
         return "board".to_owned();
     }
     match &request.by {
-        Some(Dispatcher {
-            kind,
-            session_id: Some(session),
-            ..
-        }) => format!("{kind}:{session}"),
-        Some(Dispatcher { kind, .. }) => kind.to_string(),
+        Some(by) => by.requester().unwrap_or_else(|| by.kind.to_string()),
         None => "api".to_owned(),
     }
+}
+
+/// Who dispatched a job.
+pub(crate) struct DispatchedBy {
+    /// As it is recorded for stop requests: `<kind>:<session id>`, or `<kind>`.
+    pub name: String,
+    /// Whether the session is known.
+    session: bool,
+}
+
+/// Who dispatched `job`, if that is recorded.
+pub(crate) fn dispatched_by(conn: &Connection, job: u64) -> Result<Option<DispatchedBy>, Fail> {
+    let (kind, session): (Option<String>, Option<String>) = conn.query_row(
+        "SELECT dispatcher_kind, dispatcher_session FROM jobs WHERE id = ?1",
+        [i64_of(job)],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(kind.map(|kind| DispatchedBy {
+        session: session.is_some(),
+        name: session.map_or_else(|| kind.clone(), |session| format!("{kind}:{session}")),
+    }))
+}
+
+/// Refuses to end a job that another session dispatched, unless the request says that it means to:
+/// sessions share the hub, and one that took the wrong number would end what another waits for. Who
+/// has no session, a person at a terminal or at the board, is not asked.
+fn refuse_foreign(
+    conn: &Connection,
+    job: u64,
+    request: &StopRequest,
+    board: bool,
+) -> Result<(), Fail> {
+    if board || request.other_session {
+        return Ok(());
+    }
+    let Some(asks) = request.by.as_ref().and_then(Dispatcher::requester) else {
+        return Ok(());
+    };
+    let Some(by) = dispatched_by(conn, job)?.filter(|by| by.session && by.name != asks) else {
+        return Ok(());
+    };
+    let title: String =
+        conn.query_row("SELECT title FROM jobs WHERE id = ?1", [i64_of(job)], |r| {
+            r.get(0)
+        })?;
+    Err(Fail::api(
+        ErrorDetail::Conflict {
+            job: Some(JobId::new(job)),
+        },
+        format!(
+            "nothing was stopped: another session ({}) dispatched #{job} \"{title}\" and waits for it. `qarig status` marks \
+             your jobs with (yours). If the user wants this one ended all the same: `--other-session` (`other_session` in a tool call)",
+            by.name
+        ),
+    ))
 }
 
 /// `POST /api/v1/jobs/{job}/stop`.
@@ -1389,7 +1440,13 @@ pub(crate) fn stop(
         grace: core.config.hub.stop_grace_s,
         now,
     };
-    let changed = core.write(|tx, fx| stop_now(tx, fx, job, stop))?;
+    let changed = core.write(|tx, fx| {
+        let state = store::job(tx, job)?.map(|found| found.state);
+        if !matches!(state, None | Some(JobState::Finished | JobState::Stopping)) {
+            refuse_foreign(tx, job, request, board)?;
+        }
+        stop_now(tx, fx, job, stop)
+    })?;
     action_response(core, job, changed)
 }
 
@@ -1494,6 +1551,7 @@ pub(crate) fn cancel(
         match found.state {
             JobState::Finished => Ok(false),
             JobState::Queued => {
+                refuse_foreign(tx, job, request, board)?;
                 store::finish_job(tx, fx, job, Outcome::Stopped, &Ending::default(), now)?;
                 tx.execute(
                     "INSERT INTO stop_requests (job, action, reason_code, requested_by, reason, requested_at_ms,

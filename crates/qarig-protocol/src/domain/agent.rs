@@ -130,6 +130,10 @@ pub struct Requirements {
     pub platform: Option<Platform>,
     /// Labels the node must carry (all of them).
     pub labels: Vec<Label>,
+    /// Whether the job has the machine to itself: it starts when no other job runs there, and none
+    /// starts there while it runs. For what measures time or memory. Its setup shares the machine.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alone: bool,
 }
 
 /// The requirements of a definition as carried in a snapshot (`start_job`). Like
@@ -172,11 +176,14 @@ pub enum RequirementConflict {
 impl Requirements {
     /// Whether nothing is required.
     pub fn is_empty(&self) -> bool {
-        self.resources.is_empty() && self.platform.is_none() && self.labels.is_empty()
+        self.resources.is_empty()
+            && self.platform.is_none()
+            && self.labels.is_empty()
+            && !self.alone
     }
 
     /// Combines these requirements with additive overrides: resources and labels are
-    /// united (sorted, without duplicates); platforms must agree.
+    /// united (sorted, without duplicates); platforms must agree; `alone` holds if either says so.
     pub fn merged(&self, extra: &Requirements) -> Result<Requirements, RequirementConflict> {
         let platform = match (self.platform, extra.platform) {
             (Some(base), Some(other)) if base != other => {
@@ -199,6 +206,7 @@ impl Requirements {
             resources,
             platform,
             labels,
+            alone: self.alone || extra.alone,
         })
     }
 }
@@ -571,11 +579,13 @@ mod tests {
             resources: vec![ResourceName::new("phone")],
             platform: Some(Platform::Windows),
             labels: vec![Label::new("android")],
+            alone: false,
         };
         let extra = Requirements {
             resources: vec![ResourceName::new("screen"), ResourceName::new("phone")],
             platform: None,
             labels: vec![],
+            alone: true,
         };
         let merged = base.merged(&extra).unwrap_or_default();
         assert_eq!(
@@ -583,6 +593,10 @@ mod tests {
             vec![ResourceName::new("phone"), ResourceName::new("screen")]
         );
         assert_eq!(merged.platform, Some(Platform::Windows));
+        assert!(merged.alone && !extra.is_empty());
+        // Left out when it does not hold: an older hub refuses keys it does not know.
+        let plain = serde_json::to_value(&base).unwrap_or_default();
+        assert_eq!(plain.get("alone"), None);
         let conflicting = Requirements {
             platform: Some(Platform::Macos),
             ..Requirements::default()

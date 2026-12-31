@@ -561,6 +561,14 @@
             }
           ]
         },
+        "dispatchedBy": {
+          "description": "Who dispatched it: `<kind>:<session id>`, or `<kind>` when the session is not known. Only\nthat session stops it without being asked (`StopRequest.otherSession`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "durationMs": {
           "description": "How long the latest attempt's process ran, or has run so far, in milliseconds\n(node clock).",
           "type": [
@@ -1429,6 +1437,16 @@
           "const": "disk_low"
         },
         {
+          "description": "The machine is kept for one job (`Requirements.alone`), `heldBy`, which runs there or is\nthe next one to.",
+          "type": "string",
+          "const": "machine_reserved"
+        },
+        {
+          "description": "It wants the machine to itself, and other jobs still run there; `heldBy` is one of them.\nNo new ones start there meanwhile.",
+          "type": "string",
+          "const": "machine_busy"
+        },
+        {
           "description": "A reason this version does not know. Read only; the hub never produces it.",
           "type": "string",
           "const": "other"
@@ -1440,7 +1458,7 @@
       "type": "object",
       "properties": {
         "heldBy": {
-          "description": "The job holding the resource, if known.",
+          "description": "The job holding the resource, or the other job a reason names, if known.",
           "anyOf": [
             {
               "$ref": "#/$defs/JobId"

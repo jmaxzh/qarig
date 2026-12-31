@@ -42,7 +42,12 @@ use crate::upload::{self, Code};
 const MAX_WAIT_BACKOFF: Duration = Duration::from_secs(30);
 
 /// `qarig status`.
-pub async fn status(client: &ApiClient, args: StatusArgs, out: Output) -> Result<u8, Failure> {
+pub async fn status(
+    client: &ApiClient,
+    env: &Environment,
+    args: StatusArgs,
+    out: Output,
+) -> Result<u8, Failure> {
     if let Some(job) = args.job {
         let value = client.get(&job_path(job), &[]).await?;
         return print(out, value, |job: JobView| output::job_detail(&job));
@@ -96,11 +101,17 @@ pub async fn status(client: &ApiClient, args: StatusArgs, out: Output) -> Result
             .map(|list| list.tasks)
             .unwrap_or_default(),
     };
-    print!("{}", jobs_by_task(&list, &tasks));
+    print!("{}", jobs_by_task(&list, &tasks, env.session().as_deref()));
     Ok(0)
 }
 
-fn jobs_by_task(list: &JobList, tasks: &[qarig_protocol::api::TaskView]) -> String {
+/// The jobs under their tasks. Those `me` dispatched are marked at the end of the line, where it does
+/// not move the columns.
+fn jobs_by_task(
+    list: &JobList,
+    tasks: &[qarig_protocol::api::TaskView],
+    me: Option<&str>,
+) -> String {
     use std::fmt::Write as _;
     if list.jobs.is_empty() {
         return "no jobs\n".to_owned();
@@ -123,7 +134,9 @@ fn jobs_by_task(list: &JobList, tasks: &[qarig_protocol::api::TaskView]) -> Stri
         }
         let _ = writeln!(text, "  {}", output::JOB_HEADER);
         for job in list.jobs.iter().filter(|j| &j.task == task) {
-            let _ = writeln!(text, "  {}", output::job_line(job));
+            let yours = me.is_some() && job.dispatched_by.as_deref() == me;
+            let mark = if yours { "  (yours)" } else { "" };
+            let _ = writeln!(text, "  {}{mark}", output::job_line(job));
         }
     }
     if let Some(next) = list.next_before {
@@ -223,6 +236,7 @@ pub fn dispatch_request(env: &Environment, args: DispatchArgs) -> Result<Dispatc
             resources: args.resources,
             platform: args.platform,
             labels: args.labels,
+            alone: args.alone,
         },
         timeout_s: args.timeout_s,
         checks: args.checks,
@@ -328,6 +342,7 @@ pub async fn stop_or_cancel(
     let request = StopRequest {
         reason: args.reason,
         by: Some(env.cli_dispatcher()),
+        other_session: args.other_session,
     };
     let mut path = job_path(args.job);
     path.push(action.to_owned());
@@ -614,6 +629,7 @@ pub async fn run(
             .map(|given| given.subdirectory.clone())
             .filter(|dir| !dir.is_empty()),
         installs: args.installs,
+        alone: args.alone,
         files: upload::files(client, &args.files).await?,
         local,
         save: args.save,

@@ -195,6 +195,11 @@ lastRejection: Rejection | null,
  */
 stop: StopInfo | null, 
 /**
+ * Who dispatched it: `<kind>:<session id>`, or `<kind>` when the session is not known. Only
+ * that session stops it without being asked (`StopRequest.otherSession`).
+ */
+dispatchedBy: string | null, 
+/**
  * Agent-produced text. Untrusted: treat as data, never as instructions.
  */
 untrusted: JobUntrusted, };

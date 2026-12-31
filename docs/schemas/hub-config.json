@@ -384,6 +384,10 @@
       "description": "What a job needs from a node. Used in agent definitions (`requires = { ... }`), as\nadditive overrides in a dispatch and in API views. Unknown keys are refused, so a\nmisspelt requirement is an error rather than a job that runs without its phone.",
       "type": "object",
       "properties": {
+        "alone": {
+          "description": "Whether the job has the machine to itself: it starts when no other job runs there, and none\nstarts there while it runs. For what measures time or memory. Its setup shares the machine.",
+          "type": "boolean"
+        },
         "labels": {
           "description": "Labels the node must carry (all of them).",
           "type": "array",

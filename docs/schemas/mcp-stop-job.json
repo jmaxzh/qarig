@@ -8,6 +8,11 @@
       "description": "The job id.",
       "$ref": "#/$defs/JobId"
     },
+    "other_session": {
+      "description": "End it although another session dispatched it. Only when the user wants that: somebody\nelse waits for its result.",
+      "type": "boolean",
+      "default": false
+    },
     "reason": {
       "description": "Why, for the record.",
       "type": [

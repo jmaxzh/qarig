@@ -207,9 +207,10 @@ pub(crate) fn start(
         })?;
     let output = last_message(conn, setup)?;
     let prompt = prompt(&stop, &title, how, output.as_deref(), &said);
-    // The devices are for the test. Somebody else can have them meanwhile.
+    // The devices and a machine of its own are for the test. Somebody else can have them meanwhile.
     let requires = Requirements {
         resources: Vec::new(),
+        alone: false,
         ..waiting.requires()
     };
     let id = store::next_counter(conn, "job")?;

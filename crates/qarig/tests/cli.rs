@@ -9,8 +9,8 @@ use std::process::{Command, Output, Stdio};
 
 use common::{FakeApi, error, finished_job, running_job, to_value};
 use qarig_protocol::api::{
-    DispatchResponse, ErrorDetail, JobActionResponse, JobList, MissingRequirement, RequirementKind,
-    StepList, StepView, WaitResponse,
+    DispatchResponse, ErrorDetail, JobActionResponse, JobList, JobView, MissingRequirement,
+    RequirementKind, StepList, StepView, WaitResponse,
 };
 use qarig_protocol::domain::{DispatcherKind, JobState};
 use qarig_protocol::ids::{AgentName, AttemptNo, JobId, TaskId};
@@ -341,7 +341,16 @@ fn stop_and_cancel_name_who_asks() {
 #[test]
 fn status_lists_and_logs_pass_their_queries() {
     let list = JobList {
-        jobs: vec![running_job(2), finished_job(1)],
+        jobs: vec![
+            JobView {
+                dispatched_by: Some("claude-code:s1".into()),
+                ..running_job(2)
+            },
+            JobView {
+                dispatched_by: Some("claude-code:s2".into()),
+                ..finished_job(1)
+            },
+        ],
         next_before: Some(JobId::new(1)),
     };
     let steps = StepList {
@@ -387,6 +396,18 @@ fn status_lists_and_logs_pass_their_queries() {
         text.contains("task cli:t") && text.contains("more: --before 1"),
         "{text}"
     );
+    assert!(!text.contains("(yours)"), "{text}");
+    // Only the job of the session that asks is marked, at the end of its line.
+    let output = run_with(
+        home.path(),
+        &["status"],
+        &[("CLAUDE_CODE_SESSION_ID", "s1")],
+        None,
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    let marked: Vec<&str> = text.lines().filter(|l| l.ends_with("  (yours)")).collect();
+    assert_eq!(marked.len(), 1, "{text}");
+    assert!(marked[0].contains("#2"), "{text}");
 
     let output = run(
         home.path(),

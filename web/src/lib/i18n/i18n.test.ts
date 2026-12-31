@@ -109,6 +109,8 @@ describe('sentences in Chinese', () => {
     expect(wait({ reason: 'draining' })).toBe('mac-mini 暂停派新任务 · 恢复后就会开始');
     expect(wait({ reason: 'node_offline' })).toBe('等 mac-mini 上线');
     expect(wait({ reason: 'rejected' })).toBe('mac-mini 没有接这个任务 · 稍后会再试');
+    expect(wait({ reason: 'machine_reserved', heldBy: 7 })).toBe('mac-mini 留给 #7 单独用 · 它结束后就会开始');
+    expect(wait({ reason: 'machine_busy', heldBy: 7 })).toBe('要单独用 mac-mini · 等上面的任务结束（#7 等）');
     expect(wait({ reason: 'setup' })).toBe('等准备步骤开始');
   });
 

@@ -10,13 +10,16 @@ description: How to work on the user's other machines with qarig - run builds, t
 1. **Work goes through qarig.** It queues for the screen and the phone, keeps the output and tidies up afterwards. It does not see
    what goes around it, so two sessions end up on one machine and spoil each other's results. Connect directly only to look.
 2. **A job is the work itself.** Do not reserve a machine with a job that waits while you work there another way. Ask for what the
-   work uses: whatever opens a window needs `--resource screen`.
+   work uses: whatever opens a window needs `--resource screen`. What measures speed or memory needs `--alone`: a build next to it
+   spoils the numbers. Others wait meanwhile, so split a long series into several jobs.
 3. **What a job makes stays with the job.** Send files with `--file`, fetch results with `--save`: qarig can then remove what is left.
 4. **Heavy work goes where there is room.** What installs dependencies, builds or tests much fills the disk here, which every session shares. Run the
    whole command with `--local` instead. A tool that is missing there gets installed there (`--installs`); that is no reason to come back.
 5. **Push from here.** Test machines do not push. When a script tests and pushes in one go, suggest to the user to split it.
 6. **When qarig cannot do it, tell the user** instead of going around it.
-7. **Pass this on.** A task you write for another agent names qarig, not an SSH command.
+7. **End only your own jobs.** Everybody's are in one list; `qarig status` marks yours. Take the number from the dispatch, not from
+   the list.
+8. **Pass this on.** A task you write for another agent names qarig, not an SSH command.
 
 ## Which command
 

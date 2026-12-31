@@ -1497,6 +1497,7 @@ fn job_view() -> JobView {
         waiting_for: None,
         last_rejection: None,
         stop: None,
+        dispatched_by: Some("claude-code:8f2c".into()),
         untrusted: JobUntrusted {
             now_doing: Some("Checkout crashes after applying a coupon".into()),
             verdict_summary: Some("Crash reproduced 3/3".into()),
@@ -1680,6 +1681,7 @@ fn api_types_round_trip() {
             resources: vec![ResourceName::new("phone")],
             platform: Some(Platform::Windows),
             labels: vec![],
+            alone: true,
         },
         timeout_s: Some(3_600),
         checks: vec![],
@@ -1850,7 +1852,11 @@ fn api_types_round_trip() {
             session_id: None,
             turn_id: None,
         }),
+        other_session: true,
     });
+    // An older hub refuses what it does not know, so it is only sent when it is asked for.
+    let plain = serde_json::to_value(StopRequest::default()).unwrap_or_default();
+    assert_eq!(plain, json!({"reason": null, "by": null}));
     round_trip(&JobActionResponse {
         job: queued_job_view(),
         changed: true,
@@ -2262,6 +2268,7 @@ fn mcp_params_use_snake_case_and_convert() {
         session_id: Some(SessionId::new("thread-1")),
         turn_id: None,
     });
+    assert!(!stop.other_session);
     assert_eq!(stop.by.map(|by| by.kind), Some(DispatcherKind::Codex));
 }
 

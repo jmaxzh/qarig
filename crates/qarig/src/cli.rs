@@ -321,6 +321,10 @@ pub struct DispatchArgs {
     /// An extra exclusive resource, for example `phone` (repeatable).
     #[arg(long = "resource", value_name = "NAME", value_parser = parse_checked::<ResourceName>)]
     pub resources: Vec<ResourceName>,
+    /// Run nothing else of qarig on the machine while the agent runs, for example for a measurement
+    /// of time or memory: it waits until what runs there has ended, and other jobs wait for it.
+    #[arg(long)]
+    pub alone: bool,
     /// An extra node label (repeatable).
     #[arg(long = "label", value_name = "LABEL", value_parser = parse_checked::<Label>)]
     pub labels: Vec<Label>,
@@ -419,6 +423,11 @@ pub struct RunCommandArgs {
     /// and `status --nodes` lists it.
     #[arg(long)]
     pub installs: bool,
+    /// Run nothing else of qarig on the machine meanwhile, for example for a measurement of time or
+    /// memory: it waits until what runs there has ended, and other jobs wait for it. What needs the
+    /// screen as well still names it.
+    #[arg(long)]
+    pub alone: bool,
     /// A file or directory of this machine to send along (repeatable). The command finds it in
     /// `{files}`, also `QARIG_FILES`.
     #[arg(long = "file", value_name = "PATH")]
@@ -618,6 +627,10 @@ pub struct StopArgs {
     /// Why, for the record.
     #[arg(long)]
     pub reason: Option<String>,
+    /// End it although another session dispatched it, whose result somebody waits for. `qarig status`
+    /// marks the jobs of this session with `(yours)`.
+    #[arg(long)]
+    pub other_session: bool,
 }
 
 /// `status`.
