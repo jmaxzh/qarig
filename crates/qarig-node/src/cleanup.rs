@@ -480,7 +480,14 @@ pub(crate) async fn check_own(ctx: &Context, row: &Worktree) -> Result<(), Strin
 pub(crate) async fn check_all_commits(ctx: &Context, row: &Worktree) -> Result<(), String> {
     let checked: Result<(), Stays> = async {
         let look = owned_look(ctx, row).await?;
-        check_commits(&look, &local_refs(&row.path, row.epoch)).await
+        let (_, lost) = lost_commits(&look, &local_refs(&row.path, row.epoch)).await?;
+        match lost.first() {
+            None => Ok(()),
+            Some(commit) => Err(keep(format!(
+                "commit {} is on no branch, tag or remote",
+                commit.get(..12).unwrap_or(commit)
+            ))),
+        }
     }
     .await;
     said(checked)

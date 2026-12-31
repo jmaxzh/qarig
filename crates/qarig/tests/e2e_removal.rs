@@ -169,7 +169,7 @@ fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
 /// gets it from the hub.
 #[tokio::test]
 async fn what_was_changed_in_a_worktree_outlives_it() -> TestResult {
-    let mut f = Fixture::start().await?;
+    let f = Fixture::start().await?;
     let seed = f.with_repository()?;
     let mut node = f.node()?;
     f.cluster.node_online().await?;
