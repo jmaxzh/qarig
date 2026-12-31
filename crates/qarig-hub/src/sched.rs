@@ -92,6 +92,8 @@ pub(crate) struct Needs {
     pub checks: bool,
     /// Whether the job goes on from an earlier one.
     pub continues: bool,
+    /// Whether the directory of that one is gone and has to be made again.
+    pub again: bool,
     /// Whether code or files of the dispatching machine go along with the job.
     pub files: bool,
     /// Whether it needs the directory of a series: files go somewhere else than into a worktree
@@ -173,6 +175,7 @@ impl Needs {
             node: node.map(str::to_owned),
             checks: false,
             continues: false,
+            again: false,
             files: false,
             series: false,
             code_changes: false,
@@ -200,7 +203,7 @@ impl Needs {
 
     /// Whether the job works in a directory that an earlier job or its setup made.
     fn goes_on(&self) -> bool {
-        self.continues || (self.setup && !self.setup_only)
+        (self.continues && !self.again) || (self.setup && !self.setup_only)
     }
 
     /// Whether it makes nothing of its own, so that it may run on a full disk: it may be what clears it.
@@ -1084,6 +1087,7 @@ fn own_needs(conn: &Connection, job: &JobCore) -> Result<Option<Needs>, Fail> {
     needs.checks = !job.is_command() && !crate::reports::specs(conn, job.id)?.is_empty();
     needs.of_series = Some(job.series);
     needs.continues = job.continues.is_some();
+    needs.again = job.again_from.is_some();
     needs.files = crate::files::any(conn, job.id)?;
     needs.code_changes =
         needs.command && !crate::setup::is(job) && crate::files::local(conn, job.id)?.is_some();
@@ -1980,6 +1984,7 @@ mod tests {
             series: true,
             code_changes: true,
             runs_when_full: true,
+            makes_again: true,
         }
     }
 
@@ -2122,7 +2127,19 @@ mod tests {
             can(&node, &state, &its_setup),
             Err(Block::Room(_))
         ));
+        // A directory that is gone takes room like a new one, and once its setup made it no more.
+        let again = Needs {
+            again: true,
+            ..going_on.clone()
+        };
+        assert!(matches!(can(&node, &state, &again), Err(Block::Room(_))));
+        let again_set_up = Needs {
+            setup: true,
+            ..again.clone()
+        };
+        assert_eq!(can(&node, &state, &again_set_up), Ok(()));
         state.disk_low = true;
+        assert_eq!(can(&node, &state, &again), Err(Block::DiskLow));
         for job in [&going_on, &after_setup, &small] {
             assert_eq!(can(&node, &state, job), Ok(()));
         }

@@ -297,7 +297,7 @@ ignores an id it knows. When a node has connected again and the hub has applied 
 
 For a job that continues, the node looks up `leaseEpoch` in its launch records. It rejects the attempt with `capacity` while the earlier
 one has not ended, processes of it may still run, or another job works in its worktree; with `workspace_unavailable` when it has no
-record of it, the worktree or the session is gone, or `ref` is given and files git knows are changed.
+record of it, the worktree (since 1.16 without `continues.again`, §5.16) or the session is gone, or `ref` is given and files git knows are changed.
 
 ### 5.5 What 1.5 adds
 
@@ -367,7 +367,7 @@ Version 1.10 ([ADR 0036](adr/0036-a-directory-for-a-series-of-jobs.md)), optiona
 | events | `saved_files`, `series_directory` (§8.3) |
 
 - The node finds the series by the attempt in `setup` or `continues`. It rejects the attempt with `workspace_unavailable` when that series' directory was
-  removed, or when a new one's name is taken by a directory it did not make.
+  removed (since 1.16 only a command's, §5.16), or when a new one's name is taken by a directory it did not make.
 - The hub starts no job of a series while another of it runs. A node also waits until the files of the attempt before are copied.
 - `saved_files` follows `job_finished`; the files follow as `file` artifacts, and `collect` with `files` asks for those that did not arrive.
 
@@ -441,6 +441,18 @@ Version 1.15 ([ADR 0045](adr/0045-room-for-a-directory.md)):
 | `job_finished` | `disk` `{freeBefore, freeAfter}`: the free bytes of the disk of the worktree root when the node began to prepare the attempt and at its end; left out when they could not be read |
 
 A node measures the directory after each attempt as soon as none runs, and sends `storage` again.
+
+### 5.16 What 1.16 adds
+
+Version 1.16 ([ADR 0046](adr/0046-a-directory-made-again.md)):
+
+| Where | What |
+|---|---|
+| `node_info` | `makesAgain`: whether the node makes the directory of an earlier job again |
+| `start_job` | `continues.again`: the earlier attempt's worktree was removed for its age. The node makes it again under the same path, with `continues.ref` or `code`, and rejects the attempt with `disk_full` like one with a new directory. With `setup` that has been done already and the agent is only told |
+
+- When the worktree is there after all, the job goes on in it. While it is being made or removed the node rejects the attempt with `capacity`.
+- The directory of a series that was removed is made again, empty, for an agent and with `continues.again`.
 
 ## 6. Node → hub: the outbox
 

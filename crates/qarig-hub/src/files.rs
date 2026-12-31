@@ -212,18 +212,27 @@ pub(crate) fn local(conn: &Connection, job: u64) -> Result<Option<LocalCode>, Fa
     Ok(json.map(|json| serde_json::from_str(&json)).transpose()?)
 }
 
-/// How the code a job tests differs from what was pushed. One that went on from an earlier job
-/// without a version of its own tests that job's code, if `commit` is still what it checked out.
+/// How the code a job tests differs from what was pushed, see [`tested`].
 pub(crate) fn changes(
     conn: &Connection,
     job: u64,
     commit: Option<&str>,
 ) -> Result<Option<LocalChanges>, Fail> {
+    Ok(tested(conn, job, commit)?.map(|local| local.changes))
+}
+
+/// The code of a dispatching machine that a job tests. One that went on from an earlier job
+/// without a version of its own tests that job's code, if `commit` is still what it checked out.
+pub(crate) fn tested(
+    conn: &Connection,
+    job: u64,
+    commit: Option<&str>,
+) -> Result<Option<LocalCode>, Fail> {
     let mut at = job;
     loop {
         if let Some(local) = local(conn, at)? {
             let same = commit.is_some_and(|commit| commit.eq_ignore_ascii_case(&local.commit));
-            return Ok((at == job || same).then_some(local.changes));
+            return Ok((at == job || same).then_some(local));
         }
         let earlier: Option<i64> = conn
             .query_row(

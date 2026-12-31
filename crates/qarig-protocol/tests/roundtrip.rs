@@ -9,7 +9,7 @@ use qarig_protocol::api::{
     BoardCounts, BoardEvent, BoardSnapshot, CodeChangesView, ContinueRequest, ContinuesView,
     DiskView, DispatchRequest, DispatchResponse, EarlierDirectory, ErrorDetail, ForgetNodeResponse,
     HoldView, HubPause, InstalledView, JobActionResponse, JobList, JobUntrusted, JobUsage,
-    JobUsageSource, JobView, ListJobsQuery, ListTasksQuery, LowDisk, MessageView,
+    JobUsageSource, JobView, ListJobsQuery, ListTasksQuery, LowDisk, MadeAgain, MessageView,
     MissingRequirement, NodeActionRequest, NodeActionResponse, NodeView, QuestionView, QuotaState,
     QuotaView, Rejection, RequirementKind, ResourceView, RoomNeeded, RuntimeView, SavedState,
     SavedView, SendMessageRequest, SeriesView, SetupRequest, SetupView, StepKindList, StepList,
@@ -244,6 +244,7 @@ fn node_info() -> NodeInfo {
         series: true,
         code_changes: true,
         runs_when_full: true,
+        makes_again: true,
     }
 }
 
@@ -811,6 +812,7 @@ fn hub_frames_round_trip() {
                 new_session: false,
                 git_ref: Some("fix/cookie".into()),
                 usage: Some(tokens()),
+                again: true,
             }),
             code: Some(CodeBundle {
                 commit: COMMIT.into(),
@@ -832,6 +834,7 @@ fn hub_frames_round_trip() {
                 new_session: true,
                 git_ref: None,
                 usage: None,
+                again: false,
             }),
             places: true,
             save: vec!["{out}/result.json".into()],
@@ -1117,7 +1120,7 @@ fn mcp_command_entries_match_commands_and_argument_prefixes() {
 
 #[test]
 fn version_gating() {
-    assert_eq!(PROTOCOL_VERSION, ProtocolVersion::new(1, 15));
+    assert_eq!(PROTOCOL_VERSION, ProtocolVersion::new(1, 16));
     assert_eq!(
         KnownEvent::version_of("code_changes"),
         Some(ProtocolVersion::new(1, 13))
@@ -1765,6 +1768,12 @@ fn api_types_round_trip() {
             job: JobId::new(1041),
             node: NodeName::new("win-desktop"),
             bytes: Some(6_200_000_000),
+        }),
+        made_again: Some(MadeAgain {
+            job: JobId::new(1041),
+            git_ref: Some(COMMIT.into()),
+            steps: 3,
+            missing_files: vec!["setup.exe".into()],
         }),
     });
     let value = round_trip(&job_view());

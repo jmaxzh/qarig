@@ -419,6 +419,10 @@ pub struct NodeInfo {
     /// (protocol 1.15): commands without a repository, and jobs that go on in a directory that is there.
     #[serde(default)]
     pub runs_when_full: bool,
+    /// Whether the node makes the directory of an earlier job again after it was removed for its age
+    /// (`ContinueFrom.again`, protocol 1.16).
+    #[serde(default)]
+    pub makes_again: bool,
 }
 
 /// A repository registered on a node (protocol 1.2).

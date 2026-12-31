@@ -24,8 +24,8 @@ pub use board::{
 };
 pub use dispatch::{
     DISPATCH_HASH_DOMAIN, DispatchRequest, DispatchResponse, EarlierDirectory, JobActionResponse,
-    JobList, ListJobsQuery, ListTasksQuery, RunRequest, SetupRequest, StepKindList, StepList,
-    StepsQuery, StopRequest, TaskList,
+    JobList, ListJobsQuery, ListTasksQuery, MadeAgain, RunRequest, SetupRequest, StepKindList,
+    StepList, StepsQuery, StopRequest, TaskList,
 };
 pub use error::{ApiError, EXIT_WAIT_TIMED_OUT, ErrorDetail, MissingRequirement, RequirementKind};
 pub use files::{MAX_UPLOAD_CHUNK_BYTES, UNUSED_UPLOAD_HOURS, UploadQuery, UploadStatus};

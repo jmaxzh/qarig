@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use qarig_protocol::api::{
     CheckView, ContinueRequest, DispatchRequest, DispatchResponse, ErrorDetail, JobActionResponse,
-    JobReport, RequirementKind, RunRequest, StopRequest,
+    JobReport, MadeAgain, RequirementKind, RunRequest, StopRequest,
 };
 use qarig_protocol::domain::{
     AgentDefSnapshot, CheckSpec, CheckStatus, DEFAULT_SETUP_TIMEOUT_S, Dispatcher, Effort, JobFile,
@@ -22,6 +22,7 @@ use qarig_protocol::node::{
 use qarig_protocol::usage::TokenCounts;
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::again::{self, Tested};
 use crate::agents::{self, Built, Bundle};
 use crate::blobs;
 use crate::core::{Core, Effects, Fail};
@@ -87,6 +88,7 @@ fn dedupe(
             deduplicated: true,
             chosen: None,
             earlier: None,
+            made_again: None,
         },
         created: false,
     }))
@@ -219,6 +221,7 @@ pub(crate) fn dispatch(core: &Core, request: DispatchRequest) -> Result<Dispatch
             save: &[],
             before: before.as_ref(),
             hold: false,
+            again: false,
         },
     )
 }
@@ -398,6 +401,7 @@ pub(crate) fn run(core: &Core, request: &RunRequest) -> Result<Dispatched, Fail>
             save: &request.save,
             before: None,
             hold,
+            again: false,
         },
     )
     .map(|mut made| {
@@ -583,6 +587,8 @@ struct NewJob<'a> {
     before: Option<&'a Before>,
     /// Whether its resources stay with the commands that go on from it.
     hold: bool,
+    /// Whether the directory it goes on in is gone and has to be made again.
+    again: bool,
 }
 
 /// The setup of a new job.
@@ -641,6 +647,7 @@ fn create(core: &Core, new: &NewJob<'_>) -> Result<Dispatched, Fail> {
         save: &[],
         before: None,
         hold: false,
+        again: new.again,
     });
     if let Some(setup) = &setup {
         check_frame_size(core, setup)?;
@@ -760,6 +767,7 @@ fn create(core: &Core, new: &NewJob<'_>) -> Result<Dispatched, Fail> {
                 deduplicated: false,
                 chosen: None,
                 earlier,
+                made_again: None,
             },
             created: true,
         })
@@ -807,8 +815,8 @@ fn insert(
         "INSERT INTO jobs (id, task, title, agent, agent_def, runtime, model, prompt, workspace_json, requires_json,
                            timeout_s, dispatcher_kind, dispatcher_session, dispatcher_turn, state, queued_at_ms, target_node, job_key,
                            continues_job, continues_attempt, continues_new_session, continues_ref, setup_job, series, save_json,
-                           subdirectory, installs, hold)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 'queued', ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
+                           subdirectory, installs, hold, again_from)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 'queued', ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
         params![
             i64_of(job_id),
             task.as_str(),
@@ -836,7 +844,9 @@ fn insert(
             save,
             new.subdirectory,
             new.needs.installs,
-            new.hold
+            new.hold,
+            // Its setup, which has a smaller number, works there first.
+            new.again.then(|| i64_of(setup.unwrap_or(job_id)))
         ],
     )?;
     if let Some(Before::New(made)) = new.before {
@@ -1036,6 +1046,30 @@ pub(crate) fn continue_job(
         request.local.as_ref(),
         &request.files,
     )?;
+    let (gone, node_can) = core.read(|conn| {
+        let gone = setup::own_directory(&earlier)
+            && again::is_gone(core, conn, place_job, place_attempt, now_ms())?;
+        let caps = sched::load_caps(core, conn)?;
+        let info = caps.iter().find(|caps| caps.name == node);
+        let can = info.and_then(|caps| caps.info.as_ref());
+        Ok((gone, can.is_some_and(|info| info.makes_again)))
+    })?;
+    if gone && !node_can {
+        return Err(conflict(
+            "the job's directory was removed for its age, and the node's qarig is too old to make it \
+             again: update it, or dispatch a new job",
+        ));
+    }
+    // The version to check out, and code that goes along: what was asked for, or for a directory that
+    // is made again what was tested there.
+    let (mut git_ref, mut local) = (request.git_ref.clone(), request.local.clone());
+    if gone && git_ref.is_none() && local.is_none() {
+        match core.read(|conn| again::tested(conn, place_job, place_attempt))? {
+            Ok(Tested::Commit(commit)) => git_ref = Some(commit),
+            Ok(Tested::Local(code)) => local = Some(*code),
+            Err(why) => return Err(conflict(&why)),
+        }
+    }
     let mut requires = earlier.requires();
     let built;
     let (snapshot, bundles, contents): (AgentDefSnapshot, Vec<BlobRef>, &[Bundle]) =
@@ -1121,7 +1155,7 @@ pub(crate) fn continue_job(
             },
         ));
     }
-    let prompt = if !started {
+    let mut prompt = if !started {
         // Nobody has read it yet.
         let mut prompt = format!("{}\n\n{}", earlier.prompt, request.prompt);
         if new_session && let Some((job, _)) = source {
@@ -1133,6 +1167,12 @@ pub(crate) fn continue_job(
     } else {
         request.prompt.clone()
     };
+    let (again_files, missing_files) = if gone {
+        core.read(|conn| again::files(conn, job, &request.files))?
+    } else {
+        Default::default()
+    };
+    prompt.push_str(&again::told_of_missing(&missing_files));
     if prompt.len() > MAX_PROMPT_BYTES {
         return Err(Fail::api(
             ErrorDetail::PayloadTooLarge {
@@ -1143,10 +1183,11 @@ pub(crate) fn continue_job(
     }
     // Another version makes what the steps built out of date, so all of them run again. Otherwise
     // the first that has not passed is next.
-    let other_version = request.git_ref.is_some() || request.local.is_some();
+    let other_version = git_ref.is_some() || local.is_some();
     let became = match its_setup
         .as_ref()
         .and_then(|s| Some((s.job, s.ran.as_ref()?.0)))
+        .filter(|_| !gone)
     {
         // Agents that went on from this one have worked there with good reason.
         Some((setup, attempt)) => {
@@ -1182,8 +1223,16 @@ pub(crate) fn continue_job(
         }
         (None, _) => None,
     };
+    if !missing_files.is_empty() && steps.as_ref().is_some_and(|s| setup::names_places(s)) {
+        return Err(conflict(&format!(
+            "the job's directory was removed for its age, and its setup needs files that are not kept \
+             any more: send them along again with `files` ({})",
+            missing_files.join(", ")
+        )));
+    }
+    let sent = local.clone();
     let mut files = request.files.clone();
-    let mut local = request.local.clone();
+    files.extend(again_files);
     if !started {
         // The agent that never started is told of them as well.
         let (earlier_files, earlier_local) =
@@ -1201,7 +1250,7 @@ pub(crate) fn continue_job(
         };
         let kept: Vec<JobFile> = earlier_files.into_iter().filter(new).collect();
         files.extend(kept);
-        local = local.or(earlier_local.filter(|_| request.git_ref.is_none()));
+        local = local.or(earlier_local.filter(|_| git_ref.is_none()));
     }
     let before = match (steps, its_setup) {
         (Some(steps), its_setup) => {
@@ -1227,9 +1276,9 @@ pub(crate) fn continue_job(
                     job: place_job,
                     attempt: place_attempt,
                     new_session: true,
-                    git_ref: request.git_ref.clone(),
+                    git_ref: git_ref.clone(),
                 }),
-                local: request.local.clone(),
+                local: sent,
                 files: files.clone(),
             })))
         }
@@ -1244,6 +1293,7 @@ pub(crate) fn continue_job(
     );
     needs.checks = !checks.is_empty();
     needs.continues = true;
+    needs.again = gone;
     needs.files = local.is_some() || !files.is_empty();
     needs.series = sched::needs_series(&workspace, !files.is_empty(), false);
     needs.model_listed = request.model.is_some();
@@ -1252,7 +1302,7 @@ pub(crate) fn continue_job(
     if let Some(Before::New(made)) = &before {
         needs.series |= setup::names_places(&made.steps);
     }
-    create(
+    let mut made = create(
         core,
         &NewJob {
             snapshot: &snapshot,
@@ -1275,7 +1325,7 @@ pub(crate) fn continue_job(
                 attempt,
                 new_session,
                 // Its setup checks it out.
-                git_ref: request.git_ref.clone().filter(|_| before.is_none()),
+                git_ref: git_ref.clone().filter(|_| before.is_none()),
             }),
             local: local.as_ref(),
             subdirectory: None,
@@ -1283,8 +1333,22 @@ pub(crate) fn continue_job(
             save: &[],
             before: before.as_ref(),
             hold: false,
+            again: gone,
         },
-    )
+    )?;
+    if gone && made.created {
+        let steps = match &before {
+            Some(Before::New(made)) => made.steps.len(),
+            _ => 0,
+        };
+        made.response.made_again = Some(MadeAgain {
+            job: JobId::new(place_job),
+            git_ref,
+            steps: u32::try_from(steps).unwrap_or(u32::MAX),
+            missing_files,
+        });
+    }
+    Ok(made)
 }
 
 /// What a new session is told of the job it goes on from.
@@ -1333,7 +1397,7 @@ fn default_title(prompt: &str) -> String {
 }
 
 /// What the node is told of an earlier attempt, as long as it can get.
-fn longest(from: &Continues) -> ContinueFrom {
+fn longest(from: &Continues, again: bool) -> ContinueFrom {
     ContinueFrom {
         job: JobId::new(u64::MAX),
         attempt: AttemptNo::new(u32::MAX),
@@ -1348,6 +1412,7 @@ fn longest(from: &Continues) -> ContinueFrom {
             output: u64::MAX,
             reasoning: Some(u64::MAX),
         }),
+        again,
     }
 }
 
@@ -1374,16 +1439,19 @@ fn check_frame_size(core: &Core, new: &NewJob<'_>) -> Result<(), Fail> {
         resources: new.requires.resources.clone(),
         timeout_s: new.timeout_s,
         question_wait_s: Some(core.config.hub.question_wait_s),
-        continues: new.continues.as_ref().map(longest),
+        continues: new.continues.as_ref().map(|from| longest(from, new.again)),
         code: new.local.map(files::bundle),
         files: new.files.to_vec(),
         setup: new.before.map(|_| {
-            longest(&Continues {
-                job: 0,
-                attempt: 0,
-                new_session: true,
-                git_ref: None,
-            })
+            longest(
+                &Continues {
+                    job: 0,
+                    attempt: 0,
+                    new_session: true,
+                    git_ref: None,
+                },
+                false,
+            )
         }),
         places: true,
         save: new.save.to_vec(),

@@ -234,6 +234,7 @@ fn dispatch_sends_the_request_with_the_dispatcher() {
         deduplicated: false,
         chosen: None,
         earlier: None,
+        made_again: None,
     };
     let served = to_value(&response);
     let api = FakeApi::start(move |r| match (r.method.as_str(), r.path.as_str()) {

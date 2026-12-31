@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 
 use qarig_protocol::api::{
     AgentView, AttentionKind, AttentionView, DiskView, DispatchResponse, EarlierDirectory,
-    JobActionResponse, JobView, NodeView, QuestionView, QuotaState, RoomNeeded, SeriesView,
-    SetupView, StepView, StorageView, TaskView, TunnelState, WaitReason,
+    JobActionResponse, JobView, MadeAgain, NodeView, QuestionView, QuotaState, RoomNeeded,
+    SeriesView, SetupView, StepView, StorageView, TaskView, TunnelState, WaitReason,
 };
 use qarig_protocol::domain::{JobFile, JobState, LocalChanges, LocalCode, Verdict};
 use qarig_protocol::steps::StepPayload;
@@ -535,12 +535,42 @@ pub fn dispatch_line(response: &DispatchResponse, command: bool) -> String {
         .earlier
         .as_ref()
         .map(|earlier| format!("\n  {}", earlier_line(earlier, command)));
+    let again = response
+        .made_again
+        .as_ref()
+        .map(|again| format!("\n  {}", again_line(again)));
     format!(
-        "{} {} in task {}{dedup}{}",
+        "{} {} in task {}{dedup}{}{}",
         response.job,
         wire(&response.state),
         response.task,
-        earlier.unwrap_or_default()
+        earlier.unwrap_or_default(),
+        again.unwrap_or_default()
+    )
+}
+
+/// That the directory the job goes on in was gone, and what is in it now.
+fn again_line(again: &MadeAgain) -> String {
+    let with = match &again.git_ref {
+        Some(git_ref) => format!("at {git_ref}"),
+        None => "with the code sent along".to_owned(),
+    };
+    let steps = match again.steps {
+        0 => "; what was installed and built there is gone".to_owned(),
+        1 => "; its setup step runs again".to_owned(),
+        n => format!("; all {n} setup steps run again"),
+    };
+    let missing = if again.missing_files.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; no longer kept, send them again if they are needed: {}",
+            again.missing_files.join(", ")
+        )
+    };
+    format!(
+        "the directory of {} was removed for its age and is made again {with}{steps}{missing}",
+        again.job
     )
 }
 
@@ -826,6 +856,28 @@ mod tests {
             Some("20.0 GB free, 7.0 GB more than before it")
         );
         assert_eq!(line(Some(13), None, None), None);
+    }
+
+    #[test]
+    fn a_directory_made_again_says_what_is_in_it_and_what_is_not() {
+        let mut again = MadeAgain {
+            job: JobId::new(4),
+            git_ref: Some("abc".to_owned()),
+            steps: 2,
+            missing_files: vec!["setup.exe".to_owned()],
+        };
+        let said = again_line(&again);
+        for part in ["at abc", "all 2 setup steps run again", "setup.exe"] {
+            assert!(said.contains(part), "{said}");
+        }
+        (again.git_ref, again.steps) = (None, 0);
+        again.missing_files.clear();
+        let said = again_line(&again);
+        assert!(
+            said.ends_with("what was installed and built there is gone"),
+            "{said}"
+        );
+        assert!(said.contains("with the code sent along"), "{said}");
     }
 
     /// Whoever reads it has to know what to do, without asking again.

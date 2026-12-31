@@ -445,6 +445,10 @@
       "description": "An ended attempt that a job continues.",
       "type": "object",
       "properties": {
+        "again": {
+          "description": "Its directory was removed for its age: make it again where it was, with `ref` or the job's\n`code` (protocol 1.16). Only nodes that say they can (`NodeInfo.makesAgain`) get it.",
+          "type": "boolean"
+        },
         "attempt": {
           "description": "Its number.",
           "$ref": "#/$defs/AttemptNo"

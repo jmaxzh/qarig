@@ -501,7 +501,7 @@ pub(crate) fn build_plan(
         mcp_servers: definition.mcp.keys().cloned().collect(),
         user_plugins: definition.user_plugins,
         effective_config_sha256: user.effective_digest.map(|d| d.to_hex()),
-        fork: job.fork.as_ref().map(|f| f.session.session_id.to_string()),
+        fork: job.fork.as_ref().map(|f| f.session.to_string()),
         fork_usage: job.fork.as_ref().and_then(|f| f.usage),
         writable,
     };

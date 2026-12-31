@@ -2046,6 +2046,11 @@
             "$ref": "#/$defs/Label"
           }
         },
+        "makesAgain": {
+          "description": "Whether the node makes the directory of an earlier job again after it was removed for its age\n(`ContinueFrom.again`, protocol 1.16).",
+          "type": "boolean",
+          "default": false
+        },
         "maxParallel": {
           "description": "How many attempts the node runs at once.",
           "type": "integer",

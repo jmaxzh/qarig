@@ -32,6 +32,18 @@
       "description": "The job.",
       "$ref": "#/$defs/JobId"
     },
+    "madeAgain": {
+      "description": "For a job that goes on from one whose directory was removed for its age: what it is made again with.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MadeAgain"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "state": {
       "description": "Its state.",
       "$ref": "#/$defs/JobState"
@@ -109,6 +121,41 @@
           "type": "string",
           "const": "finished"
         }
+      ]
+    },
+    "MadeAgain": {
+      "description": "The directory of an earlier job, made again for one that goes on from it\n(`DispatchResponse.madeAgain`).",
+      "type": "object",
+      "properties": {
+        "job": {
+          "description": "The job whose directory it was.",
+          "$ref": "#/$defs/JobId"
+        },
+        "missingFiles": {
+          "description": "The files that came along with earlier jobs and are not kept any more.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ref": {
+          "description": "The branch, tag or commit that is checked out; `None` for code that comes from the hub or the\ndispatching machine.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "steps": {
+          "description": "How many setup steps run, all of them from the start.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "job",
+        "steps",
+        "missingFiles"
       ]
     },
     "NodeName": {

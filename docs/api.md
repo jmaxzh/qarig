@@ -350,8 +350,12 @@ Both need the API token; the board's cookie is not enough ([ADR 0028](adr/0028-q
   Its agent is a copy that remembers the earlier job. `ref` checks out another version first, only in a worktree qarig made and
   only when no file git knows is changed. The checks are those the earlier job was asked for, with `onlyUnfinished` those of them that have not
   passed; checks its agent `added` are the agent's text and not taken over. `newSession` starts a new agent there, told how the earlier job ended, and allows another `agent` or `model`; without `newSession` the session goes on with the model it ran with. `conflict`: the job has not
-  ended, never ran, or has nothing left to do. What only the node can see, such as a removed worktree, ends the new job as
+  ended, never ran, or has nothing left to do. What only the node can see, such as changed files, ends the new job as
   `infra_error`.
+  When the earlier job's worktree was removed for its age it is made again under the same path ([ADR 0046](adr/0046-a-directory-made-again.md)), at the commit or
+  with the code the job had, all setup steps run again and the earlier files go along again. `DispatchResponse.madeAgain` `{job, ref, steps, missingFiles}` says so: `ref` is `null` for
+  code that was sent along, `missingFiles` are those the hub no longer keeps. `conflict`: that code is not kept any more or was changed by a job, or the steps
+  need files that are missing; give `ref`, `local` or `files`.
 
 ### 3.7 Code and files of the dispatching machine
 

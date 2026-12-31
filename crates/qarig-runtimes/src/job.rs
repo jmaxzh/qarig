@@ -7,13 +7,12 @@ use std::time::Duration;
 
 use qarig_platform::{ATTEMPT_MARKER_ENV_VAR, AttemptMarker};
 use qarig_protocol::domain::{AgentDefSnapshot, ResolvedAgentDef, RuntimeId};
-use qarig_protocol::ids::{AttemptNo, JobId, LeaseEpoch, TaskId};
+use qarig_protocol::ids::{AttemptNo, JobId, LeaseEpoch, SessionId, TaskId};
 use qarig_protocol::node::StartJob;
 use qarig_protocol::usage::TokenCounts;
 
 use crate::RuntimeError;
 use crate::plan::{EnvValue, LaunchPlan};
-use crate::runtime::SessionRef;
 
 /// The environment variable the node sets in every agent process (re-exported from the
 /// protocol): the CLI and `qarig mcp` refuse to dispatch when it is set. Runtimes
@@ -137,8 +136,8 @@ impl Places {
 /// An earlier session to go on from, as a copy.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fork {
-    /// The session.
-    pub session: SessionRef,
+    /// The agent's id of the session.
+    pub session: SessionId,
     /// The cumulative tokens it had used, which the agent goes on counting from.
     pub usage: Option<TokenCounts>,
 }

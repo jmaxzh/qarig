@@ -1200,7 +1200,7 @@ async fn clean_job_dir(ctx: &Context, executor: &Executor, row: &JobDirRow, visi
             return;
         }
     }
-    // A job that goes on with the agent's session reads it from here.
+    // A job that has not finished may still send files from here.
     if let Err(stays) = asked_for_job_dir(ctx, row, age).await {
         if let Stays::Because(reason) = stays {
             note_job_dir(ctx, row.ids.epoch, Some(&reason));

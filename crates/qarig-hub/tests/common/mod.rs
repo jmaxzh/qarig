@@ -334,6 +334,7 @@ pub fn node_info(resources: &[&str]) -> NodeInfo {
         series: true,
         code_changes: true,
         runs_when_full: true,
+        makes_again: true,
     }
 }
 

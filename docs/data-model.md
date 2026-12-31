@@ -42,7 +42,8 @@
   (`0012_untested.sql`) `check_results.untested`; schema 13 (`0013_setup_repair.sql`) `jobs.setup_repair` and, on the job of an agent that repairs the
   environment for another job, `jobs.repair_of`; its `setup_job` is the setup that had failed; schema 14
   (`0014_code_changes.sql`) `jobs.subdirectory`, `jobs.installs` and `code_changes`; schema 15 (`0015_holds.sql`) `jobs.hold` and `holds`; schema 16
-  (`0016_room.sql`) `attempts.disk_free_before`, `disk_free_after` and `directory_bytes`, and the kind `disk_low` in `job_attention`.
+  (`0016_room.sql`) `attempts.disk_free_before`, `disk_free_after` and `directory_bytes`, and the kind `disk_low` in `job_attention`; schema 17
+  (`0017_made_again.sql`) `jobs.again_from`: the first job that works in a directory made again, on that job and the one it is the setup of.
 
 ## 2. Conventions
 

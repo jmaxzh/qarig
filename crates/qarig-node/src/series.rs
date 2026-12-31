@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use qarig_platform::paths;
 use qarig_protocol::Timestamp;
+use qarig_protocol::domain::RuntimeId;
 use qarig_protocol::ids::LeaseEpoch;
 use qarig_protocol::node::{KnownEvent, RejectReason, SeriesDirectoryEvent, StartJob};
 use qarig_runtimes::Places;
@@ -175,13 +176,22 @@ pub(crate) fn places(store: &Store, epoch: LeaseEpoch) -> Result<Option<Places>,
     }))
 }
 
+/// The place of an attempt ([`open`]).
+pub(crate) struct Opened {
+    pub places: Places,
+    /// The lock of the series' directory: held until the attempt has what came along.
+    pub using: tokio::sync::OwnedMutexGuard<()>,
+    /// Whether what earlier jobs had put there was removed for its age.
+    pub lost: bool,
+}
+
 /// Gives an attempt its place: in the series of the job it goes on from, or in a new one.
 /// The caller holds the lock of the series' directory afterwards, until the attempt has what
 /// came along; so whatever an earlier job of the series still has to send back is copied by then.
-pub(crate) async fn open(
-    ctx: &Context,
-    command: &StartJob,
-) -> Result<(Places, tokio::sync::OwnedMutexGuard<()>), Rejection> {
+///
+/// A series that was removed for its age is made again, empty, for an agent, which is told, and for
+/// steps that all run again. A command that goes on by itself is refused: nobody would tell it.
+pub(crate) async fn open(ctx: &Context, command: &StartJob) -> Result<Opened, Rejection> {
     let unreadable =
         |e: DbError| temporary(format!("the recorded directories cannot be read: {e}"));
     let epoch = command.lease_epoch;
@@ -233,7 +243,10 @@ pub(crate) async fn open(
             "the worktree root is not there: its disk may not be mounted",
         ));
     }
-    if !there && !emptied && !made_here {
+    let lost = !there && !emptied && !made_here;
+    let again = command.agent.definition.runtime != RuntimeId::Command
+        || command.continues.as_ref().is_some_and(|from| from.again);
+    if lost && !again {
         return Err(Rejection::new(
             RejectReason::WorkspaceUnavailable,
             format!(
@@ -257,7 +270,11 @@ pub(crate) async fn open(
             format!("`{}` cannot be made: {e}", path.display()),
         )
     })?;
-    Ok((places, using))
+    Ok(Opened {
+        places,
+        using,
+        lost,
+    })
 }
 
 /// Where a new series goes.
@@ -311,7 +328,7 @@ fn record(ctx: &Context, command: &StartJob, series: &Series, fresh: bool) -> Re
             )?;
         }
         tx.execute(
-            "UPDATE series SET emptied = 0 WHERE id = ?1",
+            "UPDATE series SET emptied = 0, removed_at_ms = NULL, kept_reason = NULL WHERE id = ?1",
             [epoch_i64(series.id)],
         )?;
         tx.execute(

@@ -40,8 +40,8 @@ A decision is changed by adding a new ADR that supersedes the old one, never by 
 | [0033](0033-commands-without-an-agent.md) | Commands without an agent: a job that is only a program | Amended by 0035, 0036, 0038, 0042 |
 | [0034](0034-tray.md) | A tray program: the board one click away, and what needs a person said once | Accepted |
 | [0035](0035-setup-before-the-agent.md) | A setup before the agent: a job can wait for another one | Amended by 0040 |
-| [0036](0036-a-directory-for-a-series-of-jobs.md) | A directory for a series of jobs, files in and out of it, and evidence for a year | Amended by 0037, 0042 |
-| [0037](0037-removing-what-jobs-left.md) | Removing what jobs left: by age, and only with the hub's word | Amended by 0045 |
+| [0036](0036-a-directory-for-a-series-of-jobs.md) | A directory for a series of jobs, files in and out of it, and evidence for a year | Amended by 0037, 0042, 0046 |
+| [0037](0037-removing-what-jobs-left.md) | Removing what jobs left: by age, and only with the hub's word | Amended by 0045, 0046 |
 | [0038](0038-what-an-agent-is-told.md) | What an agent is told: work goes through qarig, and the machine picks its shell | Accepted |
 | [0039](0039-what-was-not-tried.md) | What was not tried: a check that passed in part is not passed | Amended by 0042 |
 | [0040](0040-repairing-the-environment.md) | Repairing the environment: a failed setup step is looked into before anybody is asked | Accepted |
@@ -49,4 +49,5 @@ A decision is changed by adding a new ADR that supersedes the old one, never by 
 | [0042](0042-checks-of-commands.md) | Checks of commands: the caller says what it found, and the screen stays meanwhile | Accepted |
 | [0043](0043-sharing-a-machine.md) | Sharing a machine: a session ends only its own jobs, and a job can have a machine to itself | Accepted |
 | [0044](0044-programs-stay-with-the-screen.md) | What a command opens stays open as long as the screen is kept | Accepted |
-| [0045](0045-room-for-a-directory.md) | Room for a directory: kept from before a job starts until its series is over | Accepted |
+| [0045](0045-room-for-a-directory.md) | Room for a directory: kept from before a job starts until its series is over | Amended by 0046 |
+| [0046](0046-a-directory-made-again.md) | A directory made again: going on after what a job left is gone | Accepted |
