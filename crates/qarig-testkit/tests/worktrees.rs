@@ -307,6 +307,55 @@ async fn a_node_killed_before_it_accepts_prepares_the_job_again() -> TestResult 
     fixture.survives_a_kill(json!(["gate"])).await
 }
 
+/// How large the directory of a job is becomes known right after it, and then the next one is held to that. The
+/// task is told that it has a directory already, and so is nobody else.
+#[tokio::test]
+async fn what_a_directory_took_is_the_room_the_next_one_needs() -> TestResult {
+    let f = Fixture::start(|_, _| Ok(())).await?;
+    let api = f.cluster.api()?;
+    let mut node = f.spawn_node()?;
+    f.cluster.node_online().await?;
+    let first = f.dispatch(json!({ "task": "mr-1" })).await?;
+    let view = f.finished(first).await?;
+    assert!(view["disk"]["freeBefore"].is_u64(), "{view}");
+    let view = api
+        .job_until_within(first, PATIENCE, |view| {
+            view["disk"]["directoryBytes"].is_u64()
+        })
+        .await?;
+    let bytes = view["disk"]["directoryBytes"].as_u64().unwrap_or_default();
+    assert!(bytes > 0, "{view}");
+    let dispatch = |task: &'static str, more: Value| {
+        let request = json!({
+            "agent": TEST_AGENT, "prompt": "Test it.", "task": task, "requires": more,
+            "dispatcher": { "kind": "cli", "sessionId": null, "turnId": null },
+            "workspace": { "kind": "git_worktree", "repo": "app" },
+        });
+        let api = &api;
+        async move { TestResult::Ok(api.post("/api/v1/jobs", &request).await?.1) }
+    };
+    // More than any disk has: it waits, and says for what.
+    let large = dispatch("mr-2", json!({ "room_gib": u32::MAX })).await?;
+    assert_eq!(large["earlier"], Value::Null);
+    let id = large["job"].as_u64().unwrap_or_default();
+    let waits = api
+        .job_until_within(id, PATIENCE, |view| !view["waitingFor"]["room"].is_null())
+        .await?;
+    assert_eq!(waits["waitingFor"]["reason"], "disk_low", "{waits}");
+    assert_eq!(
+        waits["waitingFor"]["room"]["neededBytes"],
+        u64::from(u32::MAX) << 30
+    );
+    // It does not hold up the others.
+    let second = dispatch("mr-1", json!({})).await?;
+    assert_eq!(second["earlier"]["job"], first, "{second}");
+    assert_eq!(second["earlier"]["bytes"], bytes);
+    f.finished(second["job"].as_u64().unwrap_or_default())
+        .await?;
+    node.stop(Duration::from_secs(30))?;
+    f.cluster.shutdown().await
+}
+
 /// Two machines know the repository, each in its own place. A job that names one of them runs
 /// there and nowhere else: it waits while that node drains, and ends when it is forgotten.
 /// The worktrees of its earlier jobs stay on the machine.

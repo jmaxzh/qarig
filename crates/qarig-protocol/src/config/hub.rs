@@ -84,9 +84,9 @@ pub struct HubSettings {
     /// hub removes the least recently used ones, but none a job that has not finished needs, none used within a
     /// day and no evidence. `0`: no limit.
     pub max_job_files_bytes: u64,
-    /// The room a checkout takes with its dependencies and what is built. A command that names no node goes
-    /// only to one with this many free bytes, and the machine jobs are dispatched from is said to run out
-    /// of space when it has less. `0`: any is enough.
+    /// The room a checkout takes with its dependencies and what is built. A job that makes one starts only on a
+    /// node with this many free bytes, until the node has measured one with the repository; the machine jobs are
+    /// dispatched from is said to run out of space when it has less. `0`: any is enough.
     pub room_bytes: u64,
 }
 

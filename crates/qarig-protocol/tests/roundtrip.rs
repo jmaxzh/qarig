@@ -7,14 +7,15 @@ use std::fmt::Debug;
 use qarig_protocol::api::{
     AddNodeRequest, AddNodeResponse, AgentView, ApiError, AttentionKind, AttentionView,
     BoardCounts, BoardEvent, BoardSnapshot, CodeChangesView, ContinueRequest, ContinuesView,
-    DispatchRequest, DispatchResponse, ErrorDetail, ForgetNodeResponse, HoldView, HubPause,
-    InstalledView, JobActionResponse, JobList, JobUntrusted, JobUsage, JobUsageSource, JobView,
-    ListJobsQuery, ListTasksQuery, MessageView, MissingRequirement, NodeActionRequest,
-    NodeActionResponse, NodeView, QuestionView, QuotaState, QuotaView, Rejection, RequirementKind,
-    ResourceView, RuntimeView, SavedState, SavedView, SendMessageRequest, SeriesView, SetupRequest,
-    SetupView, StepKindList, StepList, StepView, StepsQuery, StopInfo, StopRequest, StorageView,
-    StorageWarning, StorageWarningKind, TaskCounts, TaskList, TaskView, TunnelState, TunnelView,
-    WaitMode, WaitReason, WaitRequest, WaitResponse, WaitingFor, mcp,
+    DiskView, DispatchRequest, DispatchResponse, EarlierDirectory, ErrorDetail, ForgetNodeResponse,
+    HoldView, HubPause, InstalledView, JobActionResponse, JobList, JobUntrusted, JobUsage,
+    JobUsageSource, JobView, ListJobsQuery, ListTasksQuery, LowDisk, MessageView,
+    MissingRequirement, NodeActionRequest, NodeActionResponse, NodeView, QuestionView, QuotaState,
+    QuotaView, Rejection, RequirementKind, ResourceView, RoomNeeded, RuntimeView, SavedState,
+    SavedView, SendMessageRequest, SeriesView, SetupRequest, SetupView, StepKindList, StepList,
+    StepView, StepsQuery, StopInfo, StopRequest, StorageView, StorageWarning, StorageWarningKind,
+    TaskCounts, TaskList, TaskView, TunnelState, TunnelView, WaitMode, WaitReason, WaitRequest,
+    WaitResponse, WaitingFor, mcp,
 };
 use qarig_protocol::config::McpCommandRule;
 use qarig_protocol::domain::{
@@ -38,18 +39,18 @@ use qarig_protocol::node::blob::{
 use qarig_protocol::node::{
     Ack, ActiveMcpServer, ArtifactEvent, ArtifactKind, AskRemoval, AttemptPhase, Authenticate,
     Challenge, CheckEvidence, CheckResultEvent, CodeBundle, CodeChangesEvent, Collect, CollectItem,
-    ContinueFrom, DroppedEvent, EventBatch, EventClass, EventEnvelope, ExitInfo, Heartbeat, Hello,
-    HubFrame, JobAccepted, JobFinished, JobKey, JobMessage, JobRejected, JobStarted, KeepRunning,
-    KeptDirectory, KnownEvent, LetGo, MessageResultEvent, NodeEvent, NodeFrame, NodeInfo,
-    NodeSettings, NoticeEvent, NoticeLevel, OsInfo, OtelEvent, OtelRecord, OtelSignal, OutboxStats,
-    PROTOCOL_VERSION, PauseReason, Probe, ProbeResult, ProcessEnd, ProcessIdentity,
-    ProtocolVersion, QuestionAnsweredEvent, QuestionEvent, RateLimitEvent, RejectCode,
-    RejectHandling, RejectReason, Rejected, RemovalAnswer, RemovalVerdict, RemoveDirectory,
-    RepoInfo, ResourceInfo, ResourceState, ResourceStatus, RunningAttempt, RuntimeCapabilities,
-    RuntimeInfo, SavedFile, SavedFilesEvent, SeriesDirectoryEvent, SessionInfoEvent, Software,
-    StartJob, StepEvent, StopJob, StopReason, StorageReport, StreamPosition, TurnEndedEvent,
-    TurnStatus, UsageEvent, UsageSummaryEvent, UsageTotalsEvent, UsedBy, Welcome, WorkDisk,
-    decode_frame, encode_frame, limits,
+    ContinueFrom, DiskUse, DroppedEvent, EventBatch, EventClass, EventEnvelope, ExitInfo,
+    Heartbeat, Hello, HubFrame, JobAccepted, JobDirectory, JobFinished, JobKey, JobMessage,
+    JobRejected, JobStarted, KeepRunning, KeptDirectory, KnownEvent, LetGo, MessageResultEvent,
+    NodeEvent, NodeFrame, NodeInfo, NodeSettings, NoticeEvent, NoticeLevel, OsInfo, OtelEvent,
+    OtelRecord, OtelSignal, OutboxStats, PROTOCOL_VERSION, PauseReason, Probe, ProbeResult,
+    ProcessEnd, ProcessIdentity, ProtocolVersion, QuestionAnsweredEvent, QuestionEvent,
+    RateLimitEvent, RejectCode, RejectHandling, RejectReason, Rejected, RemovalAnswer,
+    RemovalVerdict, RemoveDirectory, RepoInfo, RepoSize, ResourceInfo, ResourceState,
+    ResourceStatus, RunningAttempt, RuntimeCapabilities, RuntimeInfo, SavedFile, SavedFilesEvent,
+    SeriesDirectoryEvent, SessionInfoEvent, Software, StartJob, StepEvent, StopJob, StopReason,
+    StorageReport, StreamPosition, TurnEndedEvent, TurnStatus, UsageEvent, UsageSummaryEvent,
+    UsageTotalsEvent, UsedBy, Welcome, WorkDisk, decode_frame, encode_frame, limits,
 };
 use qarig_protocol::steps::{
     FileChangeKind, PlanEntry, PlanEntryStatus, RawSpan, Step, StepKind, StepPayload, ToolKind,
@@ -242,6 +243,7 @@ fn node_info() -> NodeInfo {
         setup: true,
         series: true,
         code_changes: true,
+        runs_when_full: true,
     }
 }
 
@@ -424,6 +426,10 @@ fn every_known_event() -> Vec<KnownEvent> {
                 baseline: Some(Baseline::Passed),
                 partly: false,
             }],
+            disk: Some(DiskUse {
+                free_before: 50_000_000_000,
+                free_after: 42_000_000_000,
+            }),
         }),
         KnownEvent::CheckResult(CheckResultEvent {
             job,
@@ -713,6 +719,14 @@ fn node_frames_round_trip() {
             used_bytes: 8_000_000_000,
             kept: vec![kept_directory()],
             more: 2,
+            repos: vec![RepoSize {
+                name: RepoName::new("app"),
+                bytes: 7_400_000_000,
+            }],
+            directories: vec![JobDirectory {
+                lease_epoch: LeaseEpoch::new(9),
+                bytes: Some(6_200_000_000),
+            }],
         }),
     ];
     let tags = [
@@ -1103,7 +1117,7 @@ fn mcp_command_entries_match_commands_and_argument_prefixes() {
 
 #[test]
 fn version_gating() {
-    assert_eq!(PROTOCOL_VERSION, ProtocolVersion::new(1, 14));
+    assert_eq!(PROTOCOL_VERSION, ProtocolVersion::new(1, 15));
     assert_eq!(
         KnownEvent::version_of("code_changes"),
         Some(ProtocolVersion::new(1, 13))
@@ -1438,6 +1452,11 @@ fn job_view() -> JobView {
         target_node: Some(NodeName::new("win-desktop")),
         working_directory: Some("C:/worktrees/app-1041-7".into()),
         commit: Some(COMMIT.into()),
+        disk: Some(DiskView {
+            free_before: Some(50_000_000_000),
+            free_after: Some(42_000_000_000),
+            directory_bytes: Some(6_200_000_000),
+        }),
         local: Some(local_code(b"code").changes),
         files: vec![job_file()],
         saved: vec![SavedView {
@@ -1549,6 +1568,11 @@ fn queued_job_view() -> JobView {
             node: Some(NodeName::new("win-laptop")),
             held_by: Some(JobId::new(1042)),
             resets_at: None,
+            room: Some(RoomNeeded {
+                needed_bytes: 9_000_000_000,
+                free_bytes: 12_000_000_000,
+                kept_bytes: 9_000_000_000,
+            }),
         }),
         last_rejection: Some(Rejection {
             node: NodeName::new("win-laptop"),
@@ -1653,6 +1677,7 @@ fn node_view() -> NodeView {
             free_bytes: Some(50_000_000_000),
             low: false,
             used_bytes: 8_000_000_000,
+            reserved_bytes: 9_000_000_000,
             kept: vec![kept_directory()],
             more: 0,
         }),
@@ -1695,6 +1720,7 @@ fn api_types_round_trip() {
             platform: Some(Platform::Windows),
             labels: vec![],
             alone: true,
+            room_gib: Some(20),
         },
         timeout_s: Some(3_600),
         checks: vec![],
@@ -1735,6 +1761,11 @@ fn api_types_round_trip() {
         state: JobState::Queued,
         deduplicated: false,
         chosen: None,
+        earlier: Some(EarlierDirectory {
+            job: JobId::new(1041),
+            node: NodeName::new("win-desktop"),
+            bytes: Some(6_200_000_000),
+        }),
     });
     let value = round_trip(&job_view());
     assert_eq!(value["outcome"], "completed");
@@ -1808,6 +1839,10 @@ fn api_types_round_trip() {
             at: ts("2026-12-22T15:01:00Z"),
             question: Some(question()),
             waiting_for: None,
+            disk: Some(LowDisk {
+                node: NodeName::new("win-laptop"),
+                free_bytes: 4_000_000_000,
+            }),
         }],
         attention_cursor: 5,
     });

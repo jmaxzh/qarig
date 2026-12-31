@@ -35,6 +35,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0013_setup_repair.sql"),
     include_str!("../migrations/0014_code_changes.sql"),
     include_str!("../migrations/0015_holds.sql"),
+    include_str!("../migrations/0016_room.sql"),
 ];
 
 /// The schema version this build writes and reads.
@@ -279,7 +280,7 @@ mod tests {
         )
         .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(migrate(&mut conn).ok(), Some(SCHEMA_VERSION));
-        assert_eq!(SCHEMA_VERSION, 15);
+        assert_eq!(SCHEMA_VERSION, 16);
         let status: Option<String> = conn
             .query_row("SELECT status FROM rate_limits", [], |row| row.get(0))
             .unwrap_or_else(|e| panic!("{e}"));
@@ -384,6 +385,9 @@ mod tests {
         let mut after = rows(&conn);
         for row in &mut after {
             for added in [
+                "directory_bytes",
+                "disk_free_after",
+                "disk_free_before",
                 "series_remove_at_ms",
                 "series_bytes",
                 "series_path",

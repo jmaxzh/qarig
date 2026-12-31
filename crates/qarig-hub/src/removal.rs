@@ -121,18 +121,21 @@ pub(crate) fn take_report(live: &mut NodeLive, mut report: StorageReport) {
 }
 
 /// What a node's view says of its disk.
-pub(crate) fn view(live: &NodeLive) -> Option<StorageView> {
+/// `reserved`: the free bytes kept for jobs.
+pub(crate) fn view(live: &NodeLive, reserved_bytes: u64) -> Option<StorageView> {
     let StorageReport {
         root,
         used_bytes,
         kept,
         more,
+        ..
     } = live.storage.clone().filter(|_| live.online())?;
     Some(StorageView {
         root,
         free_bytes: live.work_disk.map(|disk| disk.free_bytes),
         low: live.work_disk.is_some_and(|disk| disk.low),
         used_bytes,
+        reserved_bytes,
         kept,
         more,
     })

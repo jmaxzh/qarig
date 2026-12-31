@@ -9,7 +9,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use qarig_protocol::api::{
-    AttentionKind, MissingRequirement, QuotaState, RequirementKind, WaitReason, WaitingFor,
+    AttentionKind, MissingRequirement, QuotaState, RequirementKind, RoomNeeded, WaitReason,
+    WaitingFor,
 };
 use qarig_protocol::config::mcp_url_allowed;
 use qarig_protocol::domain::{
@@ -83,6 +84,8 @@ pub(crate) struct Needs {
     pub directory: Option<String>,
     /// The registered repository of a repository workspace.
     pub repo: Option<String>,
+    /// Whether the job works in a directory of its own with it, not in the owner's.
+    pub own_directory: bool,
     /// The only node that may run the job, if the dispatch named one.
     pub node: Option<String>,
     /// Whether the job has checks to report on.
@@ -166,6 +169,7 @@ impl Needs {
                 _ => None,
             },
             repo: workspace.repo().map(ToString::to_string),
+            own_directory: matches!(workspace, WorkspaceSpec::GitWorktree { .. }),
             node: node.map(str::to_owned),
             checks: false,
             continues: false,
@@ -192,6 +196,30 @@ impl Needs {
             self.model_listed = false;
             self.effort_listed = false;
         }
+    }
+
+    /// Whether the job works in a directory that an earlier job or its setup made.
+    fn goes_on(&self) -> bool {
+        self.continues || (self.setup && !self.setup_only)
+    }
+
+    /// Whether it makes nothing of its own, so that it may run on a full disk: it may be what clears it.
+    fn makes_nothing(&self) -> bool {
+        self.goes_on() || (self.command && self.repo.is_none())
+    }
+
+    /// The bytes its new directory takes on a node, if it gets one.
+    fn room(&self, state: &NodeState) -> Option<u64> {
+        let repo = self
+            .repo
+            .as_ref()
+            .filter(|_| self.own_directory && !self.goes_on())?;
+        Some(crate::room::needed(
+            self.requires.room_gib,
+            repo,
+            &state.repo_bytes,
+            state.unknown_room,
+        ))
     }
 
     /// The model and effort, as a requirement's value.
@@ -478,6 +506,12 @@ pub(crate) struct NodeState {
     pub disk_low: bool,
     /// The free bytes of that disk, if the node says.
     pub free_bytes: Option<u64>,
+    /// How large a directory with each repository gets there, as far as it was measured.
+    pub repo_bytes: HashMap<String, u64>,
+    /// How large one gets that was not.
+    pub unknown_room: u64,
+    /// The room kept for jobs that were started there, by series.
+    pub claims: HashMap<u64, crate::room::Claim>,
     /// Whether a command runs on it that installs something.
     pub installing: bool,
     /// The oldest job that runs on it, whatever it is.
@@ -711,6 +745,10 @@ pub(crate) enum Block {
     LoggedOut,
     /// The disk its jobs work on is nearly full.
     DiskLow,
+    /// It has too little room for the job's directory.
+    Room(RoomNeeded),
+    /// It would have, but that is kept for jobs that were started before: that one among them.
+    RoomKept(RoomNeeded, u64),
     /// It rejected the job and has not reported a change since, or the wait after
     /// temporary rejections in a row ([`retry_wait_ms`]) has not passed yet.
     Rejected,
@@ -735,8 +773,33 @@ pub(crate) fn availability(
         return Err(Block::Paused);
     }
     // Before a rejection, which is the same said without a reason.
-    if state.disk_low {
+    let runs_when_full = caps.info.as_ref().is_some_and(|info| info.runs_when_full);
+    if state.disk_low && !(runs_when_full && needs.makes_nothing()) {
         return Err(Block::DiskLow);
+    }
+    if let (Some(needed_bytes), Some(free_bytes)) = (needs.room(state), state.free_bytes) {
+        let others: Vec<&crate::room::Claim> = state
+            .claims
+            .iter()
+            .filter(|(series, _)| needs.of_series != Some(**series))
+            .map(|(_, claim)| claim)
+            .collect();
+        let kept_bytes = others
+            .iter()
+            .fold(0u64, |sum, claim| sum.saturating_add(claim.bytes));
+        let room = RoomNeeded {
+            needed_bytes,
+            free_bytes,
+            kept_bytes,
+        };
+        if free_bytes < needed_bytes {
+            return Err(Block::Room(room));
+        }
+        if let Some(first) = others.iter().map(|claim| claim.job).min()
+            && free_bytes.saturating_sub(kept_bytes) < needed_bytes
+        {
+            return Err(Block::RoomKept(room, first));
+        }
     }
     if rejections
         .iter()
@@ -874,13 +937,7 @@ pub(crate) fn choose(
 ) -> Result<Result<(String, String), String>, Fail> {
     let caps = load_caps(core, conn)?;
     let states = node_states(core, conn)?;
-    Ok(pick(
-        &caps,
-        &states,
-        needs,
-        core.config.hub.room_bytes,
-        now_ms(),
-    ))
+    Ok(pick(&caps, &states, needs, now_ms()))
 }
 
 /// [`choose`] among these.
@@ -888,7 +945,6 @@ fn pick(
     caps: &[NodeCaps],
     states: &HashMap<String, NodeState>,
     needs: &Needs,
-    room: u64,
     now: i64,
 ) -> Result<(String, String), String> {
     let gib = |bytes: u64| bytes >> 30;
@@ -906,9 +962,10 @@ fn pick(
             problems.push(format!("{}: offline or paused", caps.name));
             continue;
         }
+        let room = needs.room(state).unwrap_or(0);
         if let Some(free) = state.free_bytes.filter(|free| *free < room) {
             problems.push(format!(
-                "{}: {} GiB free, less than {}",
+                "{}: {} GiB free, less than the {} a directory takes (`--room`, `room_gib`: it takes less)",
                 caps.name,
                 gib(free),
                 gib(room)
@@ -1177,9 +1234,11 @@ pub(crate) fn node_states(
             state.held.insert(resource, holder);
         }
     }
+    let making = crate::room::making(conn)?;
     let now = now_ms();
     let live = core.live();
     for (name, state) in &mut states {
+        state.unknown_room = core.config.hub.room_bytes;
         if let Some(node) = live.get(name) {
             state.online = node.online();
             state.ready = node.conn.as_ref().is_some_and(|c| c.ready && c.compatible);
@@ -1188,6 +1247,7 @@ pub(crate) fn node_states(
             state.last_heartbeat_ms = node.last_heartbeat_ms;
             state.disk_low = node.work_disk.is_some_and(|disk| disk.low);
             state.free_bytes = node.work_disk.map(|disk| disk.free_bytes);
+            state.repo_bytes = crate::room::sizes(node.storage.as_ref());
             state.reconciled_at_ms = node.reconciled_at_ms;
             state.resources = node
                 .resources
@@ -1200,6 +1260,21 @@ pub(crate) fn node_states(
                 .filter(|r| r.locked)
                 .map(|r| r.name.to_string())
                 .collect();
+        }
+    }
+    for making in making {
+        if let Some(state) = states.get_mut(&making.node) {
+            let bytes = crate::room::needed(
+                making.asked_gib,
+                &making.repo,
+                &state.repo_bytes,
+                state.unknown_room,
+            );
+            let claim = crate::room::Claim {
+                job: making.job,
+                bytes,
+            };
+            state.claims.insert(making.series, claim);
         }
     }
     Ok(states)
@@ -1248,6 +1323,7 @@ pub(crate) fn assign(core: &Core) -> Result<(), Fail> {
                         node: needs.node.clone().map(NodeName::new),
                         held_by: Some(JobId::new(*other)),
                         resets_at: None,
+                        room: None,
                     },
                 );
                 continue;
@@ -1263,6 +1339,7 @@ pub(crate) fn assign(core: &Core) -> Result<(), Fail> {
                         node: Some(NodeName::new(node)),
                         held_by: None,
                         resets_at: None,
+                        room: None,
                     },
                 );
                 continue;
@@ -1323,6 +1400,10 @@ pub(crate) fn assign(core: &Core) -> Result<(), Fail> {
             busy.insert(job.series, job.id);
             if let Some(state) = states.get_mut(&chosen) {
                 state.installing |= needs.installs;
+                if let Some(bytes) = needs.room(state) {
+                    let claim = crate::room::Claim { job: job.id, bytes };
+                    state.claims.insert(job.series, claim);
+                }
                 state.oldest.get_or_insert(job.id);
                 if job.requires().alone {
                     state.kept_for = Some(job.id);
@@ -1402,6 +1483,7 @@ fn waiting_for_setup(
         node: node.map(NodeName::new),
         held_by: locked.is_none().then(|| JobId::new(setup)),
         resets_at: None,
+        room: None,
     })
 }
 
@@ -1417,6 +1499,7 @@ fn waiting_for(blocks: &[(String, Block)], target: Option<&String>) -> WaitingFo
         node: node.map(|n| NodeName::new(n.clone())),
         held_by: held_by.map(JobId::new),
         resets_at: None,
+        room: None,
     };
     if let Some((node, Block::Resource(resource, held_by))) = blocks
         .iter()
@@ -1432,6 +1515,15 @@ fn waiting_for(blocks: &[(String, Block)], target: Option<&String>) -> WaitingFo
     }
     if let Some((node, _)) = blocks.iter().find(|(_, b)| *b == Block::Capacity) {
         return pick(WaitReason::Capacity, Some(node), None, None);
+    }
+    if let Some((node, room, job)) = blocks.iter().find_map(|(node, b)| match b {
+        Block::RoomKept(room, job) => Some((node, *room, *job)),
+        _ => None,
+    }) {
+        return WaitingFor {
+            room: Some(room),
+            ..pick(WaitReason::Room, Some(node), None, Some(job))
+        };
     }
     if let Some((node, job)) = blocks.iter().find_map(|(node, b)| match b {
         Block::Reserved(job) => Some((node, *job)),
@@ -1465,6 +1557,20 @@ fn waiting_for(blocks: &[(String, Block)], target: Option<&String>) -> WaitingFo
     }
     if let Some((node, _)) = blocks.iter().find(|(_, b)| *b == Block::LoggedOut) {
         return pick(WaitReason::LoggedOut, Some(node), None, None);
+    }
+    // The one that lacks least.
+    if let Some((node, room)) = blocks
+        .iter()
+        .filter_map(|(node, b)| match b {
+            Block::Room(room) => Some((node, *room)),
+            _ => None,
+        })
+        .min_by_key(|(_, room)| room.needed_bytes.saturating_sub(room.free_bytes))
+    {
+        return WaitingFor {
+            room: Some(room),
+            ..pick(WaitReason::DiskLow, Some(node), None, None)
+        };
     }
     if let Some((node, _)) = blocks.iter().find(|(_, b)| *b == Block::DiskLow) {
         return pick(WaitReason::DiskLow, Some(node), None, None);
@@ -1819,7 +1925,8 @@ pub(crate) async fn run(core: std::sync::Arc<Core>, files_interval: Duration) {
 #[cfg(test)]
 mod tests {
     use qarig_protocol::domain::{SnapshotMcpServer, SnapshotRequirements, VerdictMode};
-    use qarig_protocol::node::{OsInfo, ResourceInfo, RuntimeInfo, Software};
+    use qarig_protocol::ids::RepoName;
+    use qarig_protocol::node::{OsInfo, RepoInfo, ResourceInfo, RuntimeInfo, Software};
 
     use super::*;
 
@@ -1872,6 +1979,7 @@ mod tests {
             setup: true,
             series: true,
             code_changes: true,
+            runs_when_full: true,
         }
     }
 
@@ -1891,6 +1999,9 @@ mod tests {
         ] {
             let mut info = info(Platform::Windows, &[], &[]);
             info.commands = commands;
+            info.repos = vec![RepoInfo {
+                name: RepoName::new("app"),
+            }];
             nodes.push(caps(name, info, priority));
             states.insert(
                 name.to_owned(),
@@ -1904,9 +2015,12 @@ mod tests {
         }
         let mut needs = needs(&[], None, "");
         (needs.command, needs.directory) = (true, None);
+        (needs.repo, needs.own_directory) = (Some("app".into()), true);
         needs.mcp_commands.clear();
-        let chosen = |states: &HashMap<_, _>, needs: &Needs, room: u64| {
-            pick(&nodes, states, needs, room * GIB, 0)
+        let chosen = |states: &HashMap<_, _>, needs: &Needs, room: u32| {
+            let mut needs = needs.clone();
+            needs.requires.room_gib = Some(room);
+            pick(&nodes, states, &needs, 0)
         };
         assert_eq!(
             chosen(&states, &needs, 15),
@@ -1920,17 +2034,105 @@ mod tests {
         assert_eq!(chosen(&states, &needs, 15).map(|c| c.0), Ok("slow".into()));
         needs.installs = false;
         assert_eq!(chosen(&states, &needs, 15).map(|c| c.0), Ok("fast".into()));
-        // It does not matter how much room there is.
+        // It does not matter how much room there is: it says so, or makes no directory.
         assert_eq!(chosen(&states, &needs, 0).map(|c| c.0), Ok("full".into()));
+        needs.own_directory = false;
+        assert_eq!(chosen(&states, &needs, 15).map(|c| c.0), Ok("full".into()));
+        needs.own_directory = true;
 
         let why = chosen(&states, &needs, 500).unwrap_err();
         for part in [
-            "full: 14 GiB free, less than 500",
+            "full: 14 GiB free, less than the 500",
             "slow: 300 GiB free",
             "agents: no commands `allowed`",
             "away: offline",
         ] {
             assert!(why.contains(part), "{part}: {why}");
+        }
+    }
+
+    /// A job that makes a directory needs the room for it, also beside what is kept for others. One that goes on in a
+    /// directory was asked already, and what makes nothing may be what clears the disk.
+    #[test]
+    fn a_directory_needs_room_that_nobody_else_was_promised() {
+        const GIB: u64 = 1 << 30;
+        let mut info = info(Platform::Windows, &[], &["C:/work"]);
+        info.repos = vec![RepoInfo {
+            name: RepoName::new("app"),
+        }];
+        let mut node = caps("n", info, 0);
+        let mut state = NodeState {
+            ready: true,
+            accepts: true,
+            free_bytes: Some(20 * GIB),
+            repo_bytes: HashMap::from([("app".to_owned(), 10 * GIB)]),
+            unknown_room: 15 * GIB,
+            ..NodeState::default()
+        };
+        let mut job = needs(&[], None, "");
+        (job.directory, job.repo, job.own_directory) = (None, Some("app".into()), true);
+        job.of_series = Some(7);
+        let can = |node: &NodeCaps, state: &NodeState, job: &Needs| {
+            availability(node, state, job, &[], 0)
+        };
+        assert_eq!(can(&node, &state, &job), Ok(()));
+        let claim = crate::room::Claim {
+            job: 3,
+            bytes: 12 * GIB,
+        };
+        state.claims.insert(3, claim);
+        let room = |free: u64, kept: u64| RoomNeeded {
+            needed_bytes: 12 * GIB,
+            free_bytes: free * GIB,
+            kept_bytes: kept * GIB,
+        };
+        assert_eq!(
+            can(&node, &state, &job),
+            Err(Block::RoomKept(room(20, 12), 3))
+        );
+        // Its own claim, from its setup, does not keep it away.
+        job.of_series = Some(3);
+        assert_eq!(can(&node, &state, &job), Ok(()));
+        job.of_series = Some(7);
+        state.free_bytes = Some(11 * GIB);
+        assert_eq!(can(&node, &state, &job), Err(Block::Room(room(11, 12))));
+        let waits = waiting_for(&[("n".into(), Block::Room(room(11, 12)))], None);
+        assert_eq!(waits.reason, WaitReason::DiskLow);
+        assert_eq!(waits.room, Some(room(11, 12)));
+
+        let going_on = Needs {
+            continues: true,
+            ..job.clone()
+        };
+        let after_setup = Needs {
+            setup: true,
+            ..job.clone()
+        };
+        let small = Needs {
+            command: true,
+            repo: None,
+            own_directory: false,
+            ..job.clone()
+        };
+        let its_setup = Needs {
+            setup_only: true,
+            ..after_setup.clone()
+        };
+        assert!(matches!(
+            can(&node, &state, &its_setup),
+            Err(Block::Room(_))
+        ));
+        state.disk_low = true;
+        for job in [&going_on, &after_setup, &small] {
+            assert_eq!(can(&node, &state, job), Ok(()));
+        }
+        assert_eq!(can(&node, &state, &job), Err(Block::DiskLow));
+        // An earlier node refuses them all, over and over.
+        if let Some(info) = &mut node.info {
+            info.runs_when_full = false;
+        }
+        for job in [&going_on, &after_setup, &small] {
+            assert_eq!(can(&node, &state, job), Err(Block::DiskLow));
         }
     }
 
@@ -2096,6 +2298,7 @@ mod tests {
             platform,
             labels: vec![],
             alone: false,
+            room_gib: None,
         };
         Needs::new(
             &def,

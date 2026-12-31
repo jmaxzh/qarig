@@ -31,6 +31,7 @@ use tokio::time::Instant;
 use crate::blobs;
 use crate::core::{ConnInfo, Core, Effects, Fail, HEARTBEAT_INTERVAL_S, Outgoing, wait_shutdown};
 use crate::removal;
+use crate::room;
 use crate::store;
 use crate::util::{enum_str, i64_of, ms_of, now_ms, u64_of};
 
@@ -780,6 +781,13 @@ async fn handle(
             }
         }
         NodeFrame::Storage(report) => {
+            // Said again with the next report if it cannot be recorded now.
+            if let Err(e) = core.write(|tx, fx| {
+                fx.kick = true;
+                room::take_sizes(tx, fx, &session.node, &report)
+            }) {
+                tracing::warn!(node = %session.node, error = %e, "cannot record the sizes of directories");
+            }
             if let Some(live) = core.live().get_mut(&session.node) {
                 removal::take_report(live, report);
             }
@@ -863,9 +871,11 @@ fn settle(core: &Arc<Core>, session: &mut Session, running: &[RunningAttempt]) {
 fn on_heartbeat(core: &Arc<Core>, session: &mut Session, heartbeat: Heartbeat) {
     let now = now_ms();
     let skew = ms_of(&heartbeat.node_time) - now;
-    let changed = {
+    let is_low = heartbeat.work_disk.is_some_and(|disk| disk.low);
+    let (changed, ran_full) = {
         let mut live = core.live();
         let entry = live.entry(session.node.clone()).or_default();
+        let ran_full = is_low && !entry.work_disk.is_some_and(|disk| disk.low);
         let changed = entry.take_heartbeat_resources(&heartbeat.resources)
             || entry.draining != heartbeat.draining
             || entry.rate_limits != heartbeat.rate_limits
@@ -875,7 +885,7 @@ fn on_heartbeat(core: &Arc<Core>, session: &mut Session, heartbeat: Heartbeat) {
         entry.draining = heartbeat.draining;
         entry.clock_skew_ms = skew;
         entry.last_heartbeat_ms = now;
-        changed
+        (changed, ran_full)
     };
     let node = session.node.clone();
     let _ = core.write(|tx, fx| {
@@ -885,6 +895,9 @@ fn on_heartbeat(core: &Arc<Core>, session: &mut Session, heartbeat: Heartbeat) {
         )?;
         if changed {
             fx.nodes.insert(node.clone());
+        }
+        if ran_full {
+            room::note_low(tx, fx, &node, now)?;
         }
         fx.kick = true;
         Ok(())

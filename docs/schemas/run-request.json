@@ -94,6 +94,15 @@
         "$ref": "#/$defs/ResourceName"
       }
     },
+    "roomGib": {
+      "description": "The room in GiB its new directory needs (`Requirements.room_gib`).",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 0
+    },
     "save": {
       "description": "Files and directories to send back once the command ended, however it ended, at most 32:\npaths on the node, for example `{out}/result.json`. `JobView.saved` says what became of them.",
       "type": "array",

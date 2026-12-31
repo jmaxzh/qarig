@@ -75,6 +75,7 @@ fn finished(error: &str) -> NewEvent {
         truncated: false,
         quota_end: None,
         checks: vec![],
+        disk: None,
     })
     .into()
 }

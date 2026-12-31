@@ -211,6 +211,10 @@ export const en = {
       `The agent is not logged in on ${node ?? 'the machine'} · starts once somebody logs in there`,
     diskLow: (node: string | null) =>
       `The disk of ${node ?? 'the machine'} is nearly full · starts once there is room`,
+    noRoom: (node: string | null, needed: string, free: string) =>
+      `${node ?? 'The machine'} has ${free} free, its directory needs ${needed} · starts once there is room`,
+    roomKept: (node: string | null, heldBy: number | null) =>
+      `The room on ${node ?? 'the machine'} is kept for ${heldBy === null ? 'another job' : `#${heldBy}`} · starts once that ended`,
     draining: (node: string | null) => `Waiting for ${node ?? 'a node'} to be resumed · it is draining`,
     nodeOffline: (node: string | null) =>
       node === null ? 'Waiting for a node to come online' : `Waiting for ${node} to come online`,
@@ -264,6 +268,9 @@ export const en = {
     /** `ago` is `null` when the node was never heard from. */
     online: (ago: string | null) => `Online · heartbeat ${ago ?? 'never'}`,
     offline: (ago: string | null) => `Offline · last seen ${ago ?? 'never'}`,
+    /** `reserved` is `null` when nothing is kept for jobs that run. */
+    disk: (free: string, reserved: string | null, used: string) =>
+      `${free} free${reserved === null ? '' : ` (${reserved} kept for running jobs)`} · jobs left ${used}`,
     running: (running: ReactNode, max: number): ReactNode => (
       <>
         {running}/{max} running
@@ -377,6 +384,9 @@ export const en = {
     code: 'Code',
     notPushed: (version: ReactNode): ReactNode => <>Not pushed: {version}</>,
     unpushedCommits: (n: number) => `${n} unpushed ${plural(n, 'commit', 'commits')}`,
+    disk: 'Disk',
+    diskChange: (amount: string, less: boolean, free: string) => `${amount} ${less ? 'less' : 'more'} free than before · ${free} left`,
+    diskDirectory: (bytes: string) => `${bytes} in its directory`,
     changedFiles: (n: number) => `the job changed ${n} ${plural(n, 'file', 'files')}`,
     files: 'Files',
     continues: 'Continues',

@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 
 use qarig_protocol::api::{
     AgentView, BOARD_FINISHED_JOBS_PER_TASK, BOARD_TASK_DAYS, BoardCounts, BoardSnapshot,
-    ContinuesView, HubPause, InstalledView, JobUntrusted, JobUsage, JobUsageSource, JobView,
-    MAX_FINAL_MESSAGE_BYTES, NodeView, Rejection, ResourceView, RuntimeView, StepView, StopInfo,
-    TaskCounts, TaskView,
+    ContinuesView, DiskView, HubPause, InstalledView, JobUntrusted, JobUsage, JobUsageSource,
+    JobView, MAX_FINAL_MESSAGE_BYTES, NodeView, Rejection, ResourceView, RuntimeView, StepView,
+    StopInfo, TaskCounts, TaskView,
 };
 use qarig_protocol::domain::{
     Dispatcher, DispatcherKind, JobState, Outcome, Requirements, ResolvedAgentDef, RuntimeId,
@@ -28,6 +28,7 @@ use crate::holds;
 use crate::quota;
 use crate::removal;
 use crate::reports;
+use crate::room;
 use crate::sched::{self, Needs, NodeCaps};
 use crate::store;
 use crate::tunnel;
@@ -43,7 +44,7 @@ const JOB_SELECT: &str = "SELECT j.id, j.task, j.title, j.agent, j.runtime,
         a.working_directory, j.target_node, a.git_commit, j.reviewed_verdict,
         j.continues_job, j.continues_new_session, j.setup_job,
         (SELECT max(coalesce(f.repair_of, f.id)) FROM jobs f WHERE f.setup_job = j.id),
-        j.repair_of
+        j.repair_of, a.disk_free_before, a.disk_free_after, a.directory_bytes
     FROM jobs j LEFT JOIN attempts a ON a.job = j.id AND a.attempt = j.attempts";
 
 struct JobRow {
@@ -79,6 +80,7 @@ struct JobRow {
     setup: Option<u64>,
     setup_for: Option<u64>,
     repair_for: Option<u64>,
+    disk: Option<DiskView>,
 }
 
 fn job_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobRow> {
@@ -122,6 +124,16 @@ fn job_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobRow> {
         setup: row.get::<_, Option<i64>>(30)?.map(u64_of),
         setup_for: row.get::<_, Option<i64>>(31)?.map(u64_of),
         repair_for: row.get::<_, Option<i64>>(32)?.map(u64_of),
+        disk: {
+            let bytes =
+                |i: usize| Ok::<_, rusqlite::Error>(row.get::<_, Option<i64>>(i)?.map(u64_of));
+            let disk = DiskView {
+                free_before: bytes(33)?,
+                free_after: bytes(34)?,
+                directory_bytes: bytes(35)?,
+            };
+            (disk.free_before.is_some() || disk.directory_bytes.is_some()).then_some(disk)
+        },
     })
 }
 
@@ -220,6 +232,7 @@ fn job_view(core: &Core, conn: &Connection, r: JobRow) -> Result<JobView, Fail> 
         code_changes: crate::changes::view(conn, r.id)?,
         hold: holds::view(conn, r.id)?,
         series: crate::saved::left(conn, r.id)?,
+        disk: r.disk,
         state: r.state,
         outcome: r.outcome,
         node_outcome: r.node_outcome.filter(|o| Some(*o) != r.outcome),
@@ -645,6 +658,8 @@ fn node_view(
     }
     let held = holds::of_node(conn, name)?;
     let caps = sched::node_caps(core, name.to_owned(), local, info.clone());
+    let storage = core.live().get(name).and_then(|n| n.storage.clone());
+    let reserved = room::kept(core, conn, name, storage.as_ref())?;
     let (online_since, live_resources, rate_limits, quota, storage) = {
         let live = core.live();
         match live.get(name) {
@@ -653,7 +668,7 @@ fn node_view(
                 n.resources.clone(),
                 n.rate_limits.clone(),
                 quota::views(n.quota(now_ms())),
-                removal::view(n),
+                removal::view(n, reserved),
             ),
             None => (None, Vec::new(), Vec::new(), Vec::new(), None),
         }

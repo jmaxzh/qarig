@@ -7,13 +7,13 @@ use std::time::Duration;
 
 use common::{DEFAULT_CONFIG, FakeNode, NodeSpec, TestHub, TestResult, node_info};
 use qarig_protocol::Timestamp;
-use qarig_protocol::domain::RuntimeId;
-use qarig_protocol::ids::JobId;
+use qarig_protocol::domain::{Outcome, RuntimeId};
+use qarig_protocol::ids::{JobId, RepoName};
 use qarig_protocol::node::auth::NodeToken;
 use qarig_protocol::node::{
-    AttemptPhase, HubFrame, JobAccepted, JobRejected, KeptDirectory, KnownEvent, NodeFrame,
-    RateLimitEvent, RejectCode, RejectReason, RemovalVerdict, RunningAttempt, StartJob,
-    StorageReport, UsedBy, WorkDisk,
+    AttemptPhase, DiskUse, HubFrame, JobAccepted, JobDirectory, JobFinished, JobRejected,
+    KeptDirectory, KnownEvent, NodeFrame, RateLimitEvent, RejectCode, RejectReason, RemovalVerdict,
+    RepoInfo, RepoSize, RunningAttempt, StartJob, StorageReport, UsedBy, WorkDisk,
 };
 use qarig_protocol::usage::{CreditsSnapshot, RateLimitSnapshot};
 use serde_json::{Value, json};
@@ -663,6 +663,201 @@ async fn a_nearly_full_disk_keeps_new_jobs_away() -> TestResult {
     hub.shutdown().await
 }
 
+/// What a directory with the repository took before is kept for each job that makes one, until its series is over. Then
+/// the task is told of the directory that is there, and what it holds is known.
+#[tokio::test]
+async fn room_for_a_directory_is_kept_until_its_job_ended() -> TestResult {
+    const GIB: u64 = 1 << 30;
+    let hub = TestHub::start().await?;
+    let mut info = node_info(&[]);
+    info.max_parallel = 3;
+    info.repos = vec![RepoInfo {
+        name: RepoName::new("app"),
+    }];
+    let mut node = hub.node("node-a", info).await?;
+    let report = |directories: Vec<JobDirectory>| {
+        NodeFrame::Storage(StorageReport {
+            root: "/wt".into(),
+            used_bytes: 10 * GIB,
+            repos: vec![RepoSize {
+                name: RepoName::new("app"),
+                bytes: 10 * GIB,
+            }],
+            directories,
+            ..StorageReport::default()
+        })
+    };
+    let disk = |free: u64| {
+        Some(WorkDisk {
+            free_bytes: free * GIB,
+            low: free < 5,
+        })
+    };
+    node.send(&report(vec![])).await?;
+    node.heartbeat_disk(vec![], disk(20)).await?;
+    // Until the hub has taken both.
+    common::eventually(|| async {
+        let node = node_view(&hub, "node-a").await?;
+        Ok((node["storage"]["freeBytes"] == 20 * GIB).then_some(()))
+    })
+    .await?;
+    let dispatch = |more: Value| {
+        let mut request = json!({
+            "workspace": { "kind": "git_worktree", "repo": "app" }, "node": "node-a", "task": "mr-1",
+        });
+        if let (Some(request), Some(more)) = (request.as_object_mut(), more.as_object()) {
+            request.extend(more.clone());
+        }
+        let hub = &hub;
+        async move {
+            let (status, body) = hub.api.dispatch("tester", "x", request).await?;
+            assert_eq!(status, 201, "{body}");
+            TestResult::Ok(body)
+        }
+    };
+    let first = dispatch(json!({})).await?;
+    assert_eq!(first["earlier"], Value::Null);
+    let start = start_job(&mut node).await?;
+    let view = node_view(&hub, "node-a").await?;
+    assert_eq!(view["storage"]["reservedBytes"], 12 * GIB);
+    let second = dispatch(json!({})).await?["job"]
+        .as_u64()
+        .unwrap_or_default();
+    let waiting = waits_for(&hub, second, "room").await?;
+    assert_eq!(waiting["heldBy"], start.job.get());
+    assert_eq!(
+        waiting["room"],
+        json!({ "neededBytes": 12 * GIB, "freeBytes": 20 * GIB, "keptBytes": 12 * GIB })
+    );
+    // One that says that it needs little does not wait for it.
+    let little = dispatch(json!({ "requires": { "room_gib": 2 } })).await?;
+    let little_start = start_job(&mut node).await?;
+    assert_eq!(little_start.job.get(), little["job"]);
+    let ended = |start: &StartJob, disk: Option<DiskUse>| {
+        KnownEvent::JobFinished(JobFinished {
+            job: start.job,
+            attempt: start.attempt,
+            lease_epoch: start.lease_epoch,
+            outcome: Outcome::Completed,
+            verdict: None,
+            exit: None,
+            stop_requested: false,
+            duration_ms: Some(1),
+            error: None,
+            tree_gone: true,
+            truncated: false,
+            quota_end: None,
+            checks: vec![],
+            disk,
+        })
+    };
+    let accepted = |start: &StartJob| {
+        KnownEvent::JobAccepted(JobAccepted {
+            job: start.job,
+            attempt: start.attempt,
+            lease_epoch: start.lease_epoch,
+        })
+    };
+    node.events(vec![accepted(&little_start), ended(&little_start, None)])
+        .await?;
+    // The hub asks for its files, and gives the node nothing else.
+    assert!(matches!(node.command().await?, HubFrame::Collect(_)));
+    node.no_command(QUIET).await?;
+    let used = DiskUse {
+        free_before: 20 * GIB,
+        free_after: 13 * GIB,
+    };
+    node.events(vec![accepted(&start), ended(&start, Some(used))])
+        .await?;
+    let next = loop {
+        match node.command().await? {
+            HubFrame::Collect(_) => {}
+            HubFrame::StartJob(start) => break start,
+            other => return Err(format!("expected start_job, got {other:?}").into()),
+        }
+    };
+    assert_eq!(next.job.get(), second);
+    node.send(&report(vec![JobDirectory {
+        lease_epoch: start.lease_epoch,
+        bytes: Some(7 * GIB),
+    }]))
+    .await?;
+    let view = hub
+        .api
+        .job_until(start.job.get(), |job| {
+            !job["disk"]["directoryBytes"].is_null()
+        })
+        .await?;
+    assert_eq!(
+        view["disk"],
+        json!({ "freeBefore": 20 * GIB, "freeAfter": 13 * GIB, "directoryBytes": 7 * GIB })
+    );
+    let earlier = json!({ "job": start.job.get(), "node": "node-a", "bytes": 7 * GIB });
+    assert_eq!(dispatch(json!({})).await?["earlier"], earlier);
+    // Not that of another task.
+    assert_eq!(
+        dispatch(json!({ "task": "mr-2" })).await?["earlier"],
+        Value::Null
+    );
+    hub.shutdown().await
+}
+
+/// Whoever waits for a job is told once that the disk below it runs full, and the job goes on.
+#[tokio::test]
+async fn a_disk_that_runs_full_below_a_job_is_said_once() -> TestResult {
+    let hub = TestHub::start().await?;
+    let mut node = hub.node("node-a", node_info(&[])).await?;
+    let job = dispatch_to(&hub, "node-a").await?;
+    let start = start_job(&mut node).await?;
+    let running = RunningAttempt {
+        job: start.job,
+        attempt: start.attempt,
+        lease_epoch: start.lease_epoch,
+        job_key: start.job_key,
+        phase: AttemptPhase::Preparing,
+        process: None,
+        session_id: None,
+        stop_requested: false,
+    };
+    let disk = |free_bytes: u64, low: bool| Some(WorkDisk { free_bytes, low });
+    let wait = |cursor: u64| {
+        let api = hub.api.clone();
+        async move {
+            api.post(
+                "/api/v1/wait",
+                &json!({ "jobs": [job], "attention": cursor, "timeoutS": 1 }),
+            )
+            .await
+        }
+    };
+    for (free, low) in [(9_000, false), (4_000, true)] {
+        node.heartbeat_disk(vec![running.clone()], disk(free, low))
+            .await?;
+    }
+    let told = common::eventually(|| async {
+        let (_, body) = wait(0).await?;
+        Ok((body["attention"][0]["kind"] == "disk_low").then_some(body))
+    })
+    .await?;
+    assert_eq!(
+        told["attention"][0]["disk"],
+        json!({ "node": "node-a", "freeBytes": 4_000 })
+    );
+    assert_eq!(told["timedOut"], false, "{told}");
+    // It hovers around the limit.
+    for (free, low) in [(5_001, false), (3_000, true)] {
+        node.heartbeat_disk(vec![running.clone()], disk(free, low))
+            .await?;
+    }
+    let cursor = told["attentionCursor"].as_u64().unwrap_or_default();
+    assert_eq!(wait(cursor).await?.1["timedOut"], true);
+    assert_eq!(
+        hub.count("SELECT count(*) FROM job_attention WHERE kind = 'disk_low'")?,
+        1
+    );
+    hub.shutdown().await
+}
+
 /// What a node says of its disk is shown while it is connected; only what it lists can be named,
 /// and only the node decides.
 #[tokio::test]
@@ -691,6 +886,7 @@ async fn a_person_names_a_directory_a_node_keeps() -> TestResult {
                 refused: refused.map(str::to_owned),
             }],
             more: 0,
+            ..StorageReport::default()
         })
     };
     let entry = |hub: &TestHub| {

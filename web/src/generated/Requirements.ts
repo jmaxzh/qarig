@@ -25,4 +25,9 @@ labels: Array<Label>,
  * Whether the job has the machine to itself: it starts when no other job runs there, and none
  * starts there while it runs. For what measures time or memory. Its setup shares the machine.
  */
-alone?: boolean, };
+alone?: boolean, 
+/**
+ * The room in GiB the job's new directory needs, with all it installs and builds. Left out: what
+ * directories with the repository took on the node before, and a fifth more; `[hub] room_bytes` while none was measured.
+ */
+room_gib?: number | null, };

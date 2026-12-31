@@ -830,6 +830,28 @@
         "rawUsageJson"
       ]
     },
+    "DiskUse": {
+      "description": "The free bytes of the disk jobs work on, around an attempt (protocol 1.15). Whatever else wrote\nthere meanwhile counts too.",
+      "type": "object",
+      "properties": {
+        "freeAfter": {
+          "description": "When it had ended.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "freeBefore": {
+          "description": "When the node began to prepare it.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "freeBefore",
+        "freeAfter"
+      ]
+    },
     "DroppedEvent": {
       "description": "What was dropped. Keeps the sequence number, so the stream has no gaps.",
       "type": "object",
@@ -1161,6 +1183,28 @@
         "leaseEpoch"
       ]
     },
+    "JobDirectory": {
+      "description": "A worktree on the node.",
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "description": "The bytes in it, once they were counted after that attempt.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "leaseEpoch": {
+          "description": "The attempt that worked there last.",
+          "$ref": "#/$defs/LeaseEpoch"
+        }
+      },
+      "required": [
+        "leaseEpoch"
+      ]
+    },
     "JobFinished": {
       "description": "The attempt ended. Sent once the process tree is confirmed gone, or, if the node could\nnot end it before its deadline, with `treeGone: false`. Releases the lease and wakes\nwaiters. Events about the attempt that arrive later are stored but change no state.\n\nAlso sent for an attempt that was stopped while it was being prepared (outcome\n`stopped`, `exit.end = not_started`) and for one that failed after `job_accepted` but\nbefore its process started (outcome `infra_error`, `exit.end = not_started`).",
       "type": "object",
@@ -1175,6 +1219,17 @@
           "items": {
             "$ref": "#/$defs/CheckOutcome"
           }
+        },
+        "disk": {
+          "description": "The room on the disk jobs work on before and after (protocol 1.15); `None` when it could not be\nread, and after a restart of the node program.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DiskUse"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "durationMs": {
           "description": "Duration from process start to end on the node clock, in milliseconds.",
@@ -2042,6 +2097,11 @@
           "items": {
             "$ref": "#/$defs/ResourceInfo"
           }
+        },
+        "runsWhenFull": {
+          "description": "Whether the node takes jobs that need no new directory also when its disk is nearly full\n(protocol 1.15): commands without a repository, and jobs that go on in a directory that is there.",
+          "type": "boolean",
+          "default": false
         },
         "runtimes": {
           "description": "Detected runtimes.",
@@ -2927,6 +2987,26 @@
       "description": "The name of a repository registered on nodes (`[repos.<name>]`): `[a-z0-9][a-z0-9._-]{0,63}`.",
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+    },
+    "RepoSize": {
+      "description": "How large a directory with a repository gets on the node, with what jobs install and build in it.",
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "description": "The bytes of the largest of the ones measured last, also when it is gone.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "name": {
+          "description": "The repository.",
+          "$ref": "#/$defs/RepoName"
+        }
+      },
+      "required": [
+        "name",
+        "bytes"
+      ]
     },
     "ResourceInfo": {
       "description": "An exclusive resource declared on a node.",
@@ -3827,6 +3907,13 @@
       "description": "What jobs left on the node. Sent after `welcome` and whenever the node has looked. Latest-only,\nnever queued.",
       "type": "object",
       "properties": {
+        "directories": {
+          "description": "The worktrees that are there, the latest first (protocol 1.15; at most\n[`super::limits::MAX_LISTED_DIRECTORIES`]).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JobDirectory"
+          }
+        },
         "kept": {
           "description": "What is old enough to go, but stays (at most\n[`super::limits::MAX_KEPT_DIRECTORIES`]).",
           "type": "array",
@@ -3840,6 +3927,13 @@
           "format": "uint32",
           "default": 0,
           "minimum": 0
+        },
+        "repos": {
+          "description": "How large a directory with each repository gets (protocol 1.15; at most\n[`super::limits::MAX_LISTED_DIRECTORIES`]).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RepoSize"
+          }
         },
         "root": {
           "description": "Where worktrees and the directories of series are.",

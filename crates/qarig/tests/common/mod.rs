@@ -247,6 +247,7 @@ pub fn finished_job(id: u64) -> JobView {
         hold: None,
         saved: vec![],
         series: None,
+        disk: None,
         setup: None,
         setup_for: None,
         repair_for: None,

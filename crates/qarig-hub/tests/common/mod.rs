@@ -333,6 +333,7 @@ pub fn node_info(resources: &[&str]) -> NodeInfo {
         setup: true,
         series: true,
         code_changes: true,
+        runs_when_full: true,
     }
 }
 

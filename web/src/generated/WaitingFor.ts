@@ -2,6 +2,7 @@
 import type { JobId } from "./JobId";
 import type { NodeName } from "./NodeName";
 import type { ResourceName } from "./ResourceName";
+import type { RoomNeeded } from "./RoomNeeded";
 import type { WaitReason } from "./WaitReason";
 
 /**
@@ -27,4 +28,8 @@ heldBy: JobId | null,
 /**
  * When the node's quota resets, for `quota`, if known.
  */
-resetsAt: string | null, };
+resetsAt: string | null, 
+/**
+ * For `disk_low` and `room`: how much room the job needs there and how much there is.
+ */
+room: RoomNeeded | null, };

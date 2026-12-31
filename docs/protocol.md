@@ -379,7 +379,7 @@ Version 1.11 ([ADR 0037](adr/0037-removing-what-jobs-left.md)). A node sends the
 |---|---|
 | node → hub | `ask_removal`: may a directory these attempts used be removed? `storage`: what jobs left on the node and why it stays (§8.1) |
 | hub → node | `removal_answer`, `remove_directory` (§8.2) |
-| `heartbeat` | `workDisk` `{freeBytes, low}`: the disk of the worktree root. While `low` the hub gives the node no new job |
+| `heartbeat` | `workDisk` `{freeBytes, low}`: the disk of the worktree root. While `low` the hub gives the node no new job (since 1.15 with exceptions, §5.15) |
 | `series_directory` | `removeAfter`: when the node removes the directory at the earliest (its clock). Also sent with `bytes` 0 when it was removed |
 
 - A node removes a directory only after the answer `free`, and asks right before it does. No answer within 30 seconds, `needed`, `unknown`, `later` and any value it
@@ -429,6 +429,18 @@ Version 1.14 ([ADR 0044](adr/0044-programs-stay-with-the-screen.md)):
 - The node also ends such programs `forS` seconds after the last attempt of the series ended, before it prepares a job that needs one of the devices and is not of the series, before other code
   comes into their directory (`code`, or `continues.ref`), and when the node program stops or starts again.
 - Nothing is kept of an attempt that was stopped or timed out.
+
+### 5.15 What 1.15 adds
+
+Version 1.15 ([ADR 0045](adr/0045-room-for-a-directory.md)):
+
+| Where | What |
+|---|---|
+| `node_info` | `runsWhenFull`: while `workDisk.low` the node takes jobs that make no directory: commands without a repository, and jobs with `continues` or `setup`. The hub gives such jobs to an older node only when its disk is not low |
+| `storage` | `repos` `[{name, bytes}]`: how large a directory with each repository gets, the largest of the last ten measured, also when they are gone. `directories` `[{leaseEpoch, bytes}]`: the worktrees that are there, each with the attempt that worked in it last; `bytes` is `null` until they were counted after it |
+| `job_finished` | `disk` `{freeBefore, freeAfter}`: the free bytes of the disk of the worktree root when the node began to prepare the attempt and at its end; left out when they could not be read |
+
+A node measures the directory after each attempt as soon as none runs, and sends `storage` again.
 
 ## 6. Node → hub: the outbox
 

@@ -72,19 +72,19 @@ describe('currentActivity', () => {
         makeJob({
           id: 1,
           state: 'queued',
-          waitingFor: { reason: 'resource', resource: 'phone', node: 'win-laptop', heldBy: 7, resetsAt: null },
+          waitingFor: { reason: 'resource', resource: 'phone', node: 'win-laptop', heldBy: 7, resetsAt: null, room: null },
         }),
       ).text,
     ).toBe('Waiting for phone on win-laptop · held by #7');
     // After repeated temporary rejections the hub waits up to 10 minutes whatever the node
     // reports, so the text promises no trigger (api.md §3.2).
     expect(
-      currentActivity(makeJob({ id: 1, state: 'queued', waitingFor: { reason: 'rejected', resource: null, node: 'local', heldBy: null, resetsAt: null } }))
+      currentActivity(makeJob({ id: 1, state: 'queued', waitingFor: { reason: 'rejected', resource: null, node: 'local', heldBy: null, resetsAt: null, room: null } }))
         .text,
     ).toBe('Rejected by local · will be offered again later');
     const waiting = (waitingFor: NonNullable<JobView['waitingFor']>) =>
       currentActivity(makeJob({ id: 1, state: 'queued', waitingFor })).text;
-    const base = { resource: null, node: 'mac-mini', heldBy: null, resetsAt: null };
+    const base = { resource: null, node: 'mac-mini', heldBy: null, resetsAt: null, room: null };
     expect(waiting({ ...base, reason: 'draining' })).toBe('Waiting for mac-mini to be resumed · it is draining');
     expect(waiting({ ...base, reason: 'screen_locked', resource: 'screen' })).toBe(
       'The screen of mac-mini is locked · starts once somebody unlocks it',

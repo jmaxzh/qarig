@@ -38,6 +38,7 @@ use crate::client::{ApiClient, MESSAGE_TIMEOUT, REQUEST_TIMEOUT, WAIT_MARGIN, qu
 use crate::failure::Failure;
 use crate::home::Home;
 use crate::identity::Environment;
+use crate::output;
 use crate::reports;
 use crate::room;
 use crate::saved;
@@ -290,6 +291,9 @@ impl QarigMcp {
                         if let Some(text) = text {
                             view[name] = text.clone().into();
                         }
+                    }
+                    if let Some(earlier) = &response.earlier {
+                        view["earlierDirectory"] = output::earlier_line(earlier, true).into();
                     }
                     let output = view["untrusted"]["finalMessage"].as_str();
                     if let Some(advice) = changes::push_advice(output) {

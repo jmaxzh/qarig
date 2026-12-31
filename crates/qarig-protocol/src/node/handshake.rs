@@ -415,6 +415,10 @@ pub struct NodeInfo {
     /// and the node keeps what jobs change in it and says so (`code_changes`, protocol 1.13).
     #[serde(default)]
     pub code_changes: bool,
+    /// Whether the node takes jobs that need no new directory also when its disk is nearly full
+    /// (protocol 1.15): commands without a repository, and jobs that go on in a directory that is there.
+    #[serde(default)]
+    pub runs_when_full: bool,
 }
 
 /// A repository registered on a node (protocol 1.2).

@@ -106,7 +106,7 @@
       "default": null
     },
     "requires": {
-      "description": "Extra requirements, for example `{\"resources\": [\"phone\"]}`, or `{\"alone\": true}` for what\nmeasures time or memory.",
+      "description": "Extra requirements, for example `{\"resources\": [\"phone\"]}`, or `{\"alone\": true}` for what\nmeasures time or memory. `{\"room_gib\": 20}` when the job's new directory gets larger than those with\nthis repository were, or smaller: leave it out otherwise.",
       "$ref": "#/$defs/Requirements",
       "default": {
         "labels": [],
@@ -320,6 +320,15 @@
           "items": {
             "$ref": "#/$defs/ResourceName"
           }
+        },
+        "room_gib": {
+          "description": "The room in GiB the job's new directory needs, with all it installs and builds. Left out: what\ndirectories with the repository took on the node before, and a fifth more; `[hub] room_bytes` while none was measured.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
         }
       },
       "additionalProperties": false

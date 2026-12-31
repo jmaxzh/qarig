@@ -204,7 +204,8 @@ pub struct DispatchJobParams {
     #[serde(default)]
     pub node: Option<NodeName>,
     /// Extra requirements, for example `{"resources": ["phone"]}`, or `{"alone": true}` for what
-    /// measures time or memory.
+    /// measures time or memory. `{"room_gib": 20}` when the job's new directory gets larger than those with
+    /// this repository were, or smaller: leave it out otherwise.
     #[serde(default)]
     pub requires: Requirements,
     /// Timeout in seconds.
@@ -344,6 +345,10 @@ pub struct RunCommandParams {
     /// measures time or memory. It waits for what runs there, and other jobs wait for it.
     #[serde(default)]
     pub alone: bool,
+    /// How much room its new directory needs, in GiB. Leave it out: then it is what directories with this
+    /// repository took before.
+    #[serde(default)]
+    pub room_gib: Option<u32>,
     /// Paths of files and directories on this machine to send along, at most 32.
     #[serde(default)]
     pub files: Vec<String>,
@@ -424,6 +429,7 @@ impl RunCommandParams {
             subdirectory: None,
             installs: self.installs,
             alone: self.alone,
+            room_gib: self.room_gib,
             files: Vec::new(),
             save: self.save,
             checks: self.checks,

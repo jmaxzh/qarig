@@ -233,6 +233,7 @@ fn dispatch_sends_the_request_with_the_dispatcher() {
         state: JobState::Queued,
         deduplicated: false,
         chosen: None,
+        earlier: None,
     };
     let served = to_value(&response);
     let api = FakeApi::start(move |r| match (r.method.as_str(), r.path.as_str()) {

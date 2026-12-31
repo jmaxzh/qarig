@@ -3,6 +3,7 @@ import type { AgentName } from "./AgentName";
 import type { CheckCounts } from "./CheckCounts";
 import type { CodeChangesView } from "./CodeChangesView";
 import type { ContinuesView } from "./ContinuesView";
+import type { DiskView } from "./DiskView";
 import type { HoldView } from "./HoldView";
 import type { JobFile } from "./JobFile";
 import type { JobId } from "./JobId";
@@ -100,6 +101,10 @@ hold: HoldView | null,
  * `null` when nothing is known to be left.
  */
 series: SeriesView | null, 
+/**
+ * What the latest attempt did to the disk of its node; `null` until it ended, and when the node does not say.
+ */
+disk: DiskView | null, 
 /**
  * The scheduler state.
  */

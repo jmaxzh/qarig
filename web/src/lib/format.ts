@@ -66,11 +66,12 @@ const clockSecondsFormat = new Intl.DateTimeFormat('en-GB', {
   hour12: false,
 });
 
-/** `12 KB`, `1.4 MB`. */
+/** `12 KB`, `1.4 MB`, `9.0 GB`. */
 export function formatBytes(bytes: number): string {
   if (bytes < 1_000) return `${bytes} B`;
   if (bytes < 1_000_000) return `${Math.round(bytes / 1_000)} KB`;
-  return `${(bytes / 1_000_000).toFixed(1)} MB`;
+  if (bytes < 1_000_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
+  return `${(bytes / 1_000_000_000).toFixed(1)} GB`;
 }
 
 /** Local wall-clock time, `15:42`. */

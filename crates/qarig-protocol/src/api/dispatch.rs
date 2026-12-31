@@ -193,6 +193,9 @@ pub struct RunRequest {
     /// Whether it has the machine to itself (`Requirements.alone`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub alone: bool,
+    /// The room in GiB its new directory needs (`Requirements.room_gib`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_gib: Option<u32>,
     /// Files and directories of the dispatching machine that go along, as for a dispatch.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<JobFile>,
@@ -268,6 +271,23 @@ pub struct DispatchResponse {
     /// For a command that named no node: the one it runs on and why that one, for people.
     #[serde(default)]
     pub chosen: Option<String>,
+    /// For a job that gets a new directory: the latest job of its task with the same repository whose directory is still
+    /// there. Going on from that one uses it again.
+    #[serde(default)]
+    pub earlier: Option<EarlierDirectory>,
+}
+
+/// A directory with the repository of a new job that an earlier job of its task left
+/// (`DispatchResponse.earlier`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EarlierDirectory {
+    /// The job that worked there last.
+    pub job: JobId,
+    /// Its node.
+    pub node: NodeName,
+    /// The bytes in it, if they were counted.
+    pub bytes: Option<u64>,
 }
 
 /// `POST /api/v1/jobs/{job}/stop` and `/cancel`.

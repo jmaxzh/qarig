@@ -5,7 +5,7 @@ use ts_rs::TS;
 use super::message::QuestionView;
 use super::views::{JobView, WaitingFor};
 use crate::Timestamp;
-use crate::ids::{JobId, TaskId};
+use crate::ids::{JobId, NodeName, TaskId};
 
 /// The longest a single wait may last, in seconds. Codex's default MCP tool timeout is
 /// 300 s; longer waits are done by calling again or by `qarig wait --any` in the
@@ -114,6 +114,19 @@ pub struct AttentionView {
     /// What it waits for, for `person_needed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_for: Option<WaitingFor>,
+    /// For `disk_low`: the disk.
+    #[serde(default)]
+    pub disk: Option<LowDisk>,
+}
+
+/// A disk that is nearly full (`AttentionView.disk`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LowDisk {
+    /// Its node.
+    pub node: NodeName,
+    /// Its free bytes.
+    pub free_bytes: u64,
 }
 
 /// Why a job needs attention.
@@ -129,6 +142,9 @@ pub enum AttentionKind {
     /// It is queued until somebody does something at the machine: `waitingFor` says what. It
     /// starts by itself afterwards. Tell the user, and go on waiting.
     PersonNeeded,
+    /// The disk it works on ran nearly full while it runs: `disk` says how much is left. It goes on. Have its
+    /// agent remove what can be made again, stop a job, or leave it.
+    DiskLow,
 }
 
 #[cfg(test)]

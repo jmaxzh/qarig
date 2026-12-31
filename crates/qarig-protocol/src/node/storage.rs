@@ -8,7 +8,7 @@ use ts_rs::TS;
 
 use super::commands::JobKey;
 use super::open_enum_schema;
-use crate::ids::{AttemptNo, JobId, LeaseEpoch};
+use crate::ids::{AttemptNo, JobId, LeaseEpoch, RepoName};
 
 /// Asks whether a directory these attempts used may be removed. The node removes it only when
 /// the answer is [`RemovalVerdict::Free`]; without one it stays. Latest-only, never queued.
@@ -113,6 +113,45 @@ pub struct StorageReport {
     /// How many more there are.
     #[serde(default)]
     pub more: u32,
+    /// How large a directory with each repository gets (protocol 1.15; at most
+    /// [`super::limits::MAX_LISTED_DIRECTORIES`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<RepoSize>,
+    /// The worktrees that are there, the latest first (protocol 1.15; at most
+    /// [`super::limits::MAX_LISTED_DIRECTORIES`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub directories: Vec<JobDirectory>,
+}
+
+/// How large a directory with a repository gets on the node, with what jobs install and build in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoSize {
+    /// The repository.
+    pub name: RepoName,
+    /// The bytes of the largest of the ones measured last, also when it is gone.
+    pub bytes: u64,
+}
+
+/// A worktree on the node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct JobDirectory {
+    /// The attempt that worked there last.
+    pub lease_epoch: LeaseEpoch,
+    /// The bytes in it, once they were counted after that attempt.
+    pub bytes: Option<u64>,
+}
+
+/// The free bytes of the disk jobs work on, around an attempt (protocol 1.15). Whatever else wrote
+/// there meanwhile counts too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskUse {
+    /// When the node began to prepare it.
+    pub free_before: u64,
+    /// When it had ended.
+    pub free_after: u64,
 }
 
 /// A directory that is old enough to go, but stays.

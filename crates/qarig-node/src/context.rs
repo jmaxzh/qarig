@@ -62,6 +62,8 @@ pub(crate) struct Context {
     rate_limits: Mutex<quota::RateLimits>,
     /// An attempt ended: its account's quota is read again ([`quota::keep_fresh`]).
     pub attempt_ended: Notify,
+    /// An attempt has ended: the directory it worked in can be measured.
+    pub directory_used: Notify,
     /// The hub should hear the news before the next heartbeat is due.
     pub heartbeat_due: Notify,
     /// What the node offers changed: `node_info` is sent again.
@@ -104,6 +106,7 @@ impl Context {
             detected: RwLock::new(Vec::new()),
             rate_limits: Mutex::new(BTreeMap::new()),
             attempt_ended: Notify::new(),
+            directory_used: Notify::new(),
             heartbeat_due: Notify::new(),
             info_due: Notify::new(),
             hub: HubLine::default(),
@@ -176,6 +179,11 @@ impl Context {
             free_bytes,
             low: free_bytes < self.config.node.min_free_work_disk_bytes,
         })
+    }
+
+    /// The free bytes of the disk jobs work on.
+    pub fn free_work_bytes(&self) -> Option<u64> {
+        self.work_disk().map(|disk| disk.free_bytes)
     }
 
     /// The redactor every event and archive is masked with.

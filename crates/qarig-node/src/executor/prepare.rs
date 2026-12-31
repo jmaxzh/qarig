@@ -94,7 +94,11 @@ fn question_wait(command: &StartJob) -> Option<Duration> {
 
 impl Executor {
     /// Capacity and disk checks before preparing.
-    pub(super) fn admission(&self, command: bool) -> Option<Rejection> {
+    pub(super) fn admission(&self, job: &StartJob) -> Option<Rejection> {
+        let command = job.agent.definition.runtime == RuntimeId::Command;
+        // One that makes nothing new may be what clears the disk.
+        let small = command && job.workspace.repo().is_none();
+        let in_place = small || job.continues.is_some() || job.setup.is_some();
         // Commands and agents do not take each other's places.
         let active = self
             .attempts()
@@ -113,13 +117,13 @@ impl Executor {
                 format!("this node runs {active} of {max} attempts already"),
             ));
         }
-        if self.ctx.disk_low(&self.ctx.data_dir) {
+        if !small && self.ctx.disk_low(&self.ctx.data_dir) {
             return Some(Rejection::new(
                 RejectReason::DiskFull,
                 "the data directory's disk is below its free-space watermark",
             ));
         }
-        if let Some(disk) = self.ctx.work_disk().filter(|disk| disk.low) {
+        if let Some(disk) = self.ctx.work_disk().filter(|disk| disk.low && !in_place) {
             return Some(Rejection::new(
                 RejectReason::DiskFull,
                 format!(

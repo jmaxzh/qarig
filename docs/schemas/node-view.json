@@ -700,6 +700,13 @@
           "format": "uint32",
           "minimum": 0
         },
+        "reservedBytes": {
+          "description": "The free bytes that are kept for jobs that run there or are about to.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 0,
+          "minimum": 0
+        },
         "root": {
           "description": "Where worktrees and the directories of series are.",
           "type": "string"

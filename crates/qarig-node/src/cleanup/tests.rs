@@ -1060,6 +1060,50 @@ async fn a_job_directory_being_collected_stays() {
     assert!(!path.exists());
 }
 
+/// How large a directory gets is remembered longer than the directory, of a few for each repository, and the largest
+/// counts: many jobs only read code.
+#[tokio::test]
+async fn the_size_of_a_repositorys_directories_outlives_them() {
+    let f = fixture();
+    let size = || {
+        let report = kept::report(&f.ctx).unwrap_or_default();
+        report.repos.first().map(|repo| repo.bytes)
+    };
+    assert_eq!(size(), None);
+    let large = f.worktree(1, 8);
+    write(large.join("target").join("a"), &"x".repeat(50_000));
+    write(large.join(".gitignore"), "target\n");
+    let small = f.worktree(2, 1);
+    kept::measure(&f.ctx, &f.executor).await;
+    let measured = size();
+    assert!(measured.is_some_and(|bytes| bytes > 50_000), "{measured:?}");
+    let directories = |f: &Fixture| kept::report(&f.ctx).unwrap_or_default().directories;
+    let found: Vec<(u64, bool)> = directories(&f)
+        .iter()
+        .map(|dir| (dir.lease_epoch.get(), dir.bytes.is_some()))
+        .collect();
+    assert_eq!(found, [(2, true), (1, true)]);
+    // Another job goes on there: what was counted before says nothing of what it leaves.
+    f.sql(&format!(
+        "INSERT INTO launches (lease_epoch, job, attempt, task, runtime, state, working_dir, boot_id, marker,
+                               accepted_at_ms, ended_at_ms, outcome, process_end, tree_gone)
+         VALUES (9, 9, 1, 't', 'codex', 'ended', '{}', 'b', 'm-9', 1, {}, 'completed', 'exited', 1)",
+        small.join("web").to_string_lossy(),
+        now_ms() + 60_000
+    ));
+    let found = directories(&f);
+    assert_eq!((found[0].lease_epoch.get(), found[0].bytes), (9, None));
+
+    f.sql("DELETE FROM worktrees WHERE lease_epoch = 1");
+    assert_eq!(size(), measured);
+    // Ten later ones say more.
+    for epoch in 20..30 {
+        f.worktree(epoch, 0);
+    }
+    kept::measure(&f.ctx, &f.executor).await;
+    assert!(size() < measured, "{:?}", size());
+}
+
 #[test]
 fn a_database_that_is_missing_or_older_lists_nothing() {
     let dir = check(tempfile::tempdir());

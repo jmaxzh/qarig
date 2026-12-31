@@ -35,6 +35,7 @@ mod quota;
 mod removal;
 mod repair;
 mod reports;
+mod room;
 mod saved;
 mod sched;
 mod setup;

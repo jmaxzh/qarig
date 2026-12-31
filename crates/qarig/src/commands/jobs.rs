@@ -237,6 +237,7 @@ pub fn dispatch_request(env: &Environment, args: DispatchArgs) -> Result<Dispatc
             platform: args.platform,
             labels: args.labels,
             alone: args.alone,
+            room_gib: args.room_gib,
         },
         timeout_s: args.timeout_s,
         checks: args.checks,
@@ -649,6 +650,7 @@ pub async fn run(
             .filter(|dir| !dir.is_empty()),
         installs: args.installs,
         alone: args.alone,
+        room_gib: args.room_gib,
         files: upload::files(client, &args.files).await?,
         local,
         save: args.save,
@@ -673,6 +675,9 @@ pub async fn run(
     }
     if let Some(chosen) = &response.chosen {
         eprintln!("{} on {chosen}", response.job);
+    }
+    if let Some(earlier) = &response.earlier {
+        eprintln!("{}", output::earlier_line(earlier, true));
     }
     let job = response.job;
     let mut view = loop {

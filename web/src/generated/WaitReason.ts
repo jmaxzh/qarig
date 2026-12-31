@@ -3,4 +3,4 @@
 /**
  * Why a queued job waits.
  */
-export type WaitReason = "resource" | "capacity" | "quota" | "node_offline" | "rejected" | "draining" | "screen_locked" | "logged_out" | "setup" | "series" | "disk_low" | "machine_reserved" | "machine_busy" | "other";
+export type WaitReason = "resource" | "capacity" | "quota" | "node_offline" | "rejected" | "draining" | "screen_locked" | "logged_out" | "setup" | "series" | "disk_low" | "room" | "machine_reserved" | "machine_busy" | "other";
