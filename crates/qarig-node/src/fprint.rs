@@ -272,6 +272,8 @@ pub(crate) struct Place {
     dir: PathBuf,
     repo: Option<repo::Repo>,
     worktree: bool,
+    /// Whether git may run there at all.
+    runs_git: bool,
 }
 
 impl Place {
@@ -282,6 +284,7 @@ impl Place {
             dir: dir.to_owned(),
             repo: repo::find(dir),
             worktree: false,
+            runs_git: true,
         }
     }
 
@@ -294,12 +297,28 @@ impl Place {
         }
     }
 
+    /// A directory with a repository of its own that an earlier agent may have changed: what is checked out is read
+    /// from its files, and git does not run with its settings. One that leads elsewhere is not read.
+    pub fn left(path: &Path) -> Self {
+        let own = path.join(".git");
+        let real = own.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+            && own.join("commondir").symlink_metadata().is_err();
+        if !real {
+            return Self::unknown(path);
+        }
+        Self {
+            runs_git: false,
+            ..Self::owners(path)
+        }
+    }
+
     /// A directory whose repository cannot be told.
     pub fn unknown(dir: &Path) -> Self {
         Self {
             dir: dir.to_owned(),
             repo: None,
             worktree: false,
+            runs_git: false,
         }
     }
 
@@ -338,7 +357,10 @@ pub(crate) async fn git_state(place: &Place, count: bool) -> Option<Value> {
     if let Some(branch) = head.branch {
         git.insert("branch".into(), json!(branch));
     }
-    if count && let Some((changed, untracked)) = git_counts(place, &repo).await {
+    if count
+        && place.runs_git
+        && let Some((changed, untracked)) = git_counts(place, &repo).await
+    {
         git.insert("changed".into(), json!(changed));
         git.insert("untracked".into(), json!(untracked));
     }

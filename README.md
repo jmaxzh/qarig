@@ -40,7 +40,7 @@ agent's built-in sub-agents are simpler. If you need a hosted service or multi-u
   session of the logged-in user, so the agent can operate real windows with the tools you allow it: Playwright, an MCP
   server, Codex's computer use.
 - **Tests the branch you name.** `--repo my-app --ref feature/login` fetches the branch on the other machine and gives
-  the job a git worktree of its own. Your checkout there stays as it is.
+  the job a directory with a repository of its own. Your checkout there stays as it is.
 - **Or what you have not pushed.** `--local` tests your working directory as it is now, commits that are not pushed and changes that
   are not committed included, and changes nothing in it. `--file setup.exe --file scripts/` sends along what the agent needs. The
   result says which commit it is based on and which files were not committed. Untracked files go along unless git ignores them:
@@ -197,9 +197,9 @@ qarig dispatch --agent coder --repo my-repo --ref feature/login --prompt "Fix th
 ```
 
 The node fetches the branch (or tag, or commit; without `--ref` the remote's default branch) from `origin` and runs the
-job in a new git worktree, on no branch, so your own checkout stays as it is. A week after the last job in it ended the
-node removes the worktree. Files that were changed there and commits that no branch or remote has are kept for 30 days: `qarig changes JOB --out DIR`
-fetches them. `qarig doctor` lists worktrees it cannot remove. `--no-worktree` runs the job in your checkout itself.
+job in a new directory with a repository of its own, on no branch, so your own checkout stays as it is. Nothing can be pushed from it. A week after the last job
+in it ended the node removes it. What was changed there is kept for 30 days: `qarig changes JOB --out DIR`
+fetches it. `qarig doctor` lists directories it cannot remove. `--no-worktree` runs the job in your checkout itself.
 
 **6. Let an orchestrator agent dispatch.** `qarig mcp` serves the MCP tools (`dispatch_job`, `wait_jobs`,
 `get_job`, `get_job_steps`, `stop_job`, ...; [docs/api.md §7](docs/api.md#7-mcp-tools)) to the hub of this machine.

@@ -37,7 +37,7 @@ use crate::reports;
 use crate::restart::Patience;
 use crate::saved;
 use crate::snapshot;
-use crate::upload::{self, Code};
+use crate::upload::{self, Along};
 
 /// The longest pause between retries of a wait after the hub went away.
 const MAX_WAIT_BACKOFF: Duration = Duration::from_secs(30);
@@ -185,16 +185,9 @@ pub async fn dispatch(
     let (local, files) = (args.local.clone(), args.files.clone());
     let mut request = dispatch_request(env, args)?;
     crate::client::check_prompt(&request.prompt)?;
-    request.files = upload::files(client, &files).await?;
-    match local_code(client, local).await? {
-        Some(Code::Sent(code)) => request.local = Some(code),
-        Some(Code::Pushed(commit)) => {
-            if let WorkspaceSpec::GitWorktree { git_ref, .. } = &mut request.workspace {
-                *git_ref = Some(commit);
-            }
-        }
-        None => {}
-    }
+    Along::send(client, local.as_deref(), &files)
+        .await?
+        .go_with(&mut request);
     let value = client
         .post(&["api", "v1", "jobs"], &request, REQUEST_TIMEOUT)
         .await?;
@@ -202,17 +195,6 @@ pub async fn dispatch(
     print(out, value, |response: DispatchResponse| {
         output::dispatch_line(&response, false) + "\n" + &sent
     })
-}
-
-/// Sends the code of the directory `--local` names, if it was given.
-async fn local_code(
-    client: &ApiClient,
-    dir: Option<std::path::PathBuf>,
-) -> Result<Option<Code>, Failure> {
-    match dir {
-        Some(dir) => upload::code(client, &dir).await.map(Some),
-        None => Ok(None),
-    }
 }
 
 /// The dispatch request of `qarig dispatch`, without the code and files that go along.
@@ -561,15 +543,10 @@ pub async fn continue_job(
 ) -> Result<u8, Failure> {
     let prompt = read_prompt(args.prompt, args.prompt_file)?;
     crate::client::check_prompt(&prompt)?;
-    let files = upload::files(client, &args.files).await?;
-    let (git_ref, local) = match local_code(client, args.local).await? {
-        Some(Code::Sent(code)) => (None, Some(code)),
-        Some(Code::Pushed(commit)) => (Some(commit), None),
-        None => (args.git_ref, None),
-    };
+    let along = Along::send(client, args.local.as_deref(), &args.files).await?;
     let request = ContinueRequest {
         prompt,
-        git_ref,
+        git_ref: along.pushed.or(args.git_ref),
         only_unfinished: args.only.is_some(),
         new_session: args.fresh,
         agent: args.agent,
@@ -579,8 +556,8 @@ pub async fn continue_job(
         timeout_s: args.timeout_s,
         client_request_id: args.client_request_id,
         dispatcher: env.cli_dispatcher(),
-        local,
-        files,
+        local: along.code,
+        files: along.files,
         setup: setup_request(args.setup)?,
     };
     let mut path = job_path(args.job);
@@ -607,28 +584,22 @@ pub async fn run(
     {
         eprintln!("{note}");
     }
-    let given = match &args.local {
-        Some(dir) => Some(LocalArgs::read(dir)?),
-        None => None,
-    };
-    let repo = match (&given, args.repo) {
+    let repo = match (&args.local, args.repo) {
         (_, Some(repo)) => Some(repo),
-        (Some(given), None) if args.in_job.is_none() => Some(given.repo()?),
+        (Some(dir), None) if args.in_job.is_none() => Some(repo_of(dir)?),
         _ => None,
     };
-    if let (Some(job), true) = (args.in_job, given.is_some())
+    if let (Some(job), true) = (args.in_job, args.local.is_some())
         && let Some(note) = changes::left_behind(client, home, job).await
     {
         eprintln!("{note}");
     }
-    let local = match &args.local {
+    let (local, subdirectory) = match &args.local {
         Some(dir) => {
-            if let Ok((top, _)) = snapshot::place(dir) {
-                qarig_client::room::note_checkout(&home.dir, &top);
-            }
-            Some(upload::code_for_command(client, dir).await?)
+            let (code, place) = upload::code_for_command(client, home, dir).await?;
+            (Some(code), place)
         }
-        None => None,
+        None => (None, None),
     };
     let workspace = match (repo, args.workspace) {
         (Some(repo), _) => {
@@ -645,10 +616,7 @@ pub async fn run(
         node: args.node,
         workspace,
         in_job: args.in_job,
-        subdirectory: given
-            .as_ref()
-            .map(|given| given.subdirectory.clone())
-            .filter(|dir| !dir.is_empty()),
+        subdirectory,
         installs: args.installs,
         alone: args.alone,
         room_gib: args.room_gib,
@@ -751,32 +719,18 @@ pub async fn run(
     Ok(command_exit_code(&finished))
 }
 
-/// The checkout `run --local` names.
-struct LocalArgs {
-    dir: std::path::PathBuf,
-    /// Where in the repository the directory is.
-    subdirectory: String,
-}
-
-impl LocalArgs {
-    fn read(dir: &std::path::Path) -> Result<Self, Failure> {
-        Ok(Self {
-            dir: dir.to_path_buf(),
-            subdirectory: snapshot::place_to_run(dir)?,
+/// The name machines most likely know the repository of the checkout `run --local` names by.
+fn repo_of(dir: &std::path::Path) -> Result<RepoName, Failure> {
+    // First whether it is one.
+    snapshot::place(dir)?;
+    snapshot::remote_name(dir)
+        .and_then(|name| name.parse().ok())
+        .ok_or_else(|| {
+            Failure::invalid(
+                Some("repo"),
+                "say with --repo which repository of the machines this is",
+            )
         })
-    }
-
-    /// The name machines most likely know the repository by.
-    fn repo(&self) -> Result<RepoName, Failure> {
-        snapshot::remote_name(&self.dir)
-            .and_then(|name| name.parse().ok())
-            .ok_or_else(|| {
-                Failure::invalid(
-                    Some("repo"),
-                    "say with --repo which repository of the machines this is",
-                )
-            })
-    }
 }
 
 /// What a command changed in the code, and what became of writing it here if that was asked for.

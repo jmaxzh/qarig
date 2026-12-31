@@ -100,6 +100,32 @@ impl Fixture {
         let records = self.repo.app.join(".git").join("worktrees");
         let left = std::fs::read_dir(records).map_or(0, |entries| entries.count());
         assert_eq!(left, 0, "git still has a record");
+        let refs = self
+            .git
+            .run(&self.repo.app, &["for-each-ref", "refs/qarig"]);
+        assert_eq!(refs, "");
+    }
+
+    /// A git worktree of the registered repository, as nodes made them before ADR 0048, which job `job` left.
+    fn worktree(&self, job: u64) -> PathBuf {
+        let made = || -> std::io::Result<PathBuf> {
+            std::fs::create_dir_all(&self.root)?;
+            std::fs::write(self.root.join(worktree::ROOT_MARKER), "")?;
+            let root = qarig_platform::paths::resolve(&self.root)?;
+            Ok(qarig_platform::paths::plain(&root).join(format!("app-{job}-{job}")))
+        };
+        let path = made().unwrap_or_else(|e| panic!("{e}"));
+        let shown = path.to_string_lossy().into_owned();
+        let add = ["worktree", "add", "--quiet", "--detach", &shown];
+        self.git
+            .run(&self.repo.app, &[&add[..], &["origin/main"]].concat());
+        self.sql(&format!(
+            "INSERT INTO worktrees (path, repo, lease_epoch, boot_id, state, git_commit, created_at_ms, ready_at_ms)
+             VALUES ('{shown}', 'app', {job}, 'b', 'ready', '{}', 1, 1)",
+            self.repo.main
+        ));
+        self.ended(job, &path);
+        path
     }
 
     fn rejection(&self) -> (String, String) {
@@ -157,7 +183,7 @@ fn link_dir(target: &Path, link: &Path) {
 }
 
 #[tokio::test]
-async fn a_branch_is_fetched_and_checked_out_in_a_worktree_of_its_own() {
+async fn a_branch_is_fetched_and_checked_out_in_a_directory_of_its_own() {
     let f = fixture(Script::Complete);
     // The owner has work of their own in the checkout.
     std::fs::write(f.repo.app.join("a.txt"), "mine\n").unwrap_or_else(|e| panic!("{e}"));
@@ -199,8 +225,15 @@ async fn a_branch_is_fetched_and_checked_out_in_a_worktree_of_its_own() {
         "HEAD"
     );
     assert_eq!(f.git.run(&dir, &["status", "--porcelain"]), "");
-    let git_dir = f.repo.app.join(".git").join("worktrees").join("app-7-7");
-    assert!(git_dir.join("HEAD").is_file());
+    // With a repository of its own, which knows the branch as the remote has it.
+    assert!(dir.join(".git").is_dir());
+    assert!(!f.repo.app.join(".git").join("worktrees").exists());
+    assert_eq!(
+        f.git.run(&dir, &["rev-parse", "origin/feature/x"]),
+        f.repo.feature
+    );
+    f.git.run(&dir, &["switch", "--quiet", "-c", "mine"]);
+    assert_eq!(f.git.run(&f.repo.app, &["branch", "--list", "mine"]), "");
     assert!(!hook_ran.exists(), "a hook ran");
     let rows = worktree::all(&f.h.ctx.store).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(rows.len(), 1);
@@ -632,6 +665,7 @@ async fn a_worktree_led_elsewhere_has_no_repository() {
     let own = state().await.unwrap_or_else(|| panic!("no git state"));
     assert_eq!(own["commit"], f.repo.main.as_str());
     let seed = f.repo.seed.join(".git");
+    std::fs::remove_dir_all(tree.join(".git")).unwrap_or_else(|e| panic!("{e}"));
     std::fs::write(tree.join(".git"), format!("gitdir: {}", seed.display()))
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(state().await, None);

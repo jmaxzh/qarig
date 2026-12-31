@@ -8,13 +8,18 @@ use std::time::Duration;
 use qarig_hub::pack;
 use qarig_platform::paths::portable_name_problem;
 use qarig_protocol::Sha256Digest;
-use qarig_protocol::api::{ErrorDetail, MAX_UPLOAD_CHUNK_BYTES, UploadQuery, UploadStatus};
-use qarig_protocol::domain::{JobFile, LocalCode, MAX_JOB_FILE_BYTES, MAX_JOB_FILES};
+use qarig_protocol::api::{
+    DispatchRequest, ErrorDetail, MAX_UPLOAD_CHUNK_BYTES, UploadQuery, UploadStatus,
+};
+use qarig_protocol::domain::{
+    JobFile, LocalCode, MAX_JOB_FILE_BYTES, MAX_JOB_FILES, WorkspaceSpec,
+};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 use crate::client::{ApiClient, decode, query_pairs};
 use crate::failure::Failure;
+use crate::home::Home;
 use crate::snapshot;
 
 /// How long one chunk may take: the hub writes it to disk, and checks all of the file with the
@@ -26,7 +31,7 @@ const TRIES: u32 = 3;
 
 /// The code to test.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Code {
+enum Code {
     /// The remote has it: this commit.
     Pushed(String),
     /// It was sent to the hub.
@@ -47,7 +52,7 @@ pub(crate) async fn blocking<T: Send + 'static>(
 }
 
 /// Takes the code of the working directory `dir` as it is now and sends it to the hub.
-pub async fn code(client: &ApiClient, dir: &Path) -> Result<Code, Failure> {
+async fn code(client: &ApiClient, dir: &Path) -> Result<Code, Failure> {
     let temp = Temp::new()?;
     let (dir, into) = (dir.to_path_buf(), temp.0.clone());
     let taken = blocking(move || snapshot::take(&dir, &into, false)).await?;
@@ -57,15 +62,65 @@ pub async fn code(client: &ApiClient, dir: &Path) -> Result<Code, Failure> {
     }
 }
 
-/// The same for a command, which gets a directory of its own for it also when the remote has the
-/// commit.
-pub async fn code_for_command(client: &ApiClient, dir: &Path) -> Result<LocalCode, Failure> {
+/// The code and files of this machine that go along with a job.
+#[derive(Debug, Default)]
+pub struct Along {
+    /// The code to test, sent to the hub.
+    pub code: Option<LocalCode>,
+    /// The commit to test when the remote has the code already.
+    pub pushed: Option<String>,
+    /// The files.
+    pub files: Vec<JobFile>,
+}
+
+impl Along {
+    /// Sends the files, then the code of the directory `local`.
+    pub async fn send(
+        client: &ApiClient,
+        local: Option<&Path>,
+        paths: &[PathBuf],
+    ) -> Result<Self, Failure> {
+        let mut along = Self {
+            files: files(client, paths).await?,
+            ..Self::default()
+        };
+        if let Some(dir) = local {
+            match code(client, dir).await? {
+                Code::Sent(code) => along.code = Some(code),
+                Code::Pushed(commit) => along.pushed = Some(commit),
+            }
+        }
+        Ok(along)
+    }
+
+    /// Puts them into a dispatch that leaves them open.
+    pub fn go_with(&self, request: &mut DispatchRequest) {
+        if let (Some(commit), WorkspaceSpec::GitWorktree { git_ref, .. }) =
+            (&self.pushed, &mut request.workspace)
+        {
+            *git_ref = Some(commit.clone());
+        }
+        (request.local, request.files) = (self.code.clone(), self.files.clone());
+    }
+}
+
+/// The code for a command, which gets it also when the remote has the commit, and where in the repository the
+/// command runs. Notes where code was sent from.
+pub async fn code_for_command(
+    client: &ApiClient,
+    home: &Home,
+    dir: &Path,
+) -> Result<(LocalCode, Option<String>), Failure> {
+    let place = Some(snapshot::place_to_run(dir)?).filter(|place| !place.is_empty());
+    let (top, _) = snapshot::place(dir)?;
+    qarig_client::room::note_checkout(&home.dir, &top);
     let temp = Temp::new()?;
     let (dir, into) = (dir.to_path_buf(), temp.0.clone());
     let taken = blocking(move || snapshot::take(&dir, &into, true)).await?;
     sent(client, taken)
         .await?
         .map_err(|_| Failure::internal("the code was not packed"))
+        .map(|code| (code, place))
 }
 
 /// Sends the bundle of a snapshot to the hub; without one, the commit is all there is to say.

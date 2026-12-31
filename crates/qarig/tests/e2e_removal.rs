@@ -183,8 +183,9 @@ async fn what_was_changed_in_a_worktree_outlives_it() -> TestResult {
         ])
         .await?;
     assert!(done.status.success(), "{}", text(&done.stderr));
+    // Of what the job itself did, at once.
     let shown = text(&f.cli(&["changes", "1"]).await?.stdout);
-    assert!(shown.contains("nothing is known"), "{shown}");
+    assert!(shown.contains("it changed 1 file: t.ini"), "{shown}");
     let dir = std::fs::read_dir(&f.root)?
         .flatten()
         .map(|entry| entry.path())
@@ -194,7 +195,10 @@ async fn what_was_changed_in_a_worktree_outlives_it() -> TestResult {
     let mut node = f.a_week_later(&mut node)?;
     f.goes(&dir).await?;
     // Of each job that worked there.
-    for job in ["1", "2"] {
+    for (job, changed) in [
+        ("1", "it changed 1 file: t.ini"),
+        ("2", "it changed 2 files: new.ini, t.ini"),
+    ] {
         let out = f.root.with_file_name(format!("out-{job}"));
         let to = out.to_string_lossy().into_owned();
         let shown = eventually(PATIENCE, || async {
@@ -202,10 +206,7 @@ async fn what_was_changed_in_a_worktree_outlives_it() -> TestResult {
             done.status.success().then(|| text(&done.stdout))
         })
         .await?;
-        assert!(
-            shown.contains("it changed 2 files: new.ini, t.ini"),
-            "{shown}"
-        );
+        assert!(shown.contains(changed), "{shown}");
         let bundle = out.join("changes.bundle");
         assert!(shown.contains(&*bundle.to_string_lossy()), "{shown}");
         let refs = format!("refs/qarig/changes/*:refs/qarig/changes/{job}/*");
@@ -220,7 +221,9 @@ async fn what_was_changed_in_a_worktree_outlives_it() -> TestResult {
             )
         };
         assert_eq!(now("t.ini")?, "[a]\n\tb = 2\n");
-        assert_eq!(now("new.ini")?, "[c]\n\td = 3\n");
+        if job == "2" {
+            assert_eq!(now("new.ini")?, "[c]\n\td = 3\n");
+        }
     }
     node.stop(STOP)?;
     f.cluster.shutdown().await

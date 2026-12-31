@@ -46,7 +46,12 @@ fn runtime_rejection(error: &RuntimeError) -> Rejection {
 /// What an agent that goes on with earlier work is told of where it is.
 /// `again`: the directory was removed in between and made again. `lost`: what earlier jobs put beside
 /// it was.
-fn place_of_work(dir: &std::path::Path, commit: Option<&str>, again: bool, lost: bool) -> String {
+/// `replaced`: other code was put where they worked.
+fn place_of_work(
+    dir: &std::path::Path,
+    commit: Option<&str>,
+    (again, lost, replaced): (bool, bool, bool),
+) -> String {
     let mut text = format!("\n\n---\nYou work in `{}` again.", dir.display());
     if again {
         text.push_str(
@@ -64,6 +69,11 @@ fn place_of_work(dir: &std::path::Path, commit: Option<&str>, again: bool, lost:
         text.push_str(&format!(
             " Commit {commit} is checked out there now; what you saw of the files before may be out of date."
         ));
+    }
+    if replaced && !again {
+        text.push_str(
+            " What was changed or added there before is not in it any more, except for what `.gitignore` names.",
+        );
     }
     text.push('\n');
     text
@@ -277,7 +287,9 @@ impl Executor {
         let mut spec = JobSpec::from_start_job(command, working_dir, endpoint, marker);
         spec.fork = fork;
         if let Some(from) = command.continues.as_ref().filter(|_| !is_command) {
-            let said = place_of_work(&spec.working_dir, commit.as_deref(), from.again, lost);
+            let replaced = from.git_ref.is_some() || command.code.is_some();
+            let how = (from.again, lost, replaced);
+            let said = place_of_work(&spec.working_dir, commit.as_deref(), how);
             spec.prompt.push_str(&said);
         }
         if !is_command {
@@ -382,27 +394,31 @@ impl Executor {
 
     /// The repository of `dir`, which [`Self::workspace`] returned.
     pub(super) async fn place(&self, command: &StartJob, dir: &std::path::Path) -> Place {
-        if matches!(command.workspace, WorkspaceSpec::GitWorktree { .. }) {
-            let own = qarig_platform::paths::resolve(dir)
-                .ok()
-                .and_then(|dir| worktree::containing(&self.ctx.store, &dir).ok().flatten())
-                .is_some_and(|row| row.given.is_some());
-            // Just made, or checked since an agent worked there. The repository of one with its own is
-            // the job's: as the node made it, or as an earlier job left it, whose settings only
-            // one that may do everything anyway gets the node to use.
-            let trusted = command.code.is_some() && command.setup.is_none()
-                || command.agent.definition.permissions == Permissions::FullAccess;
-            return match (own, trusted) {
-                (false, _) => Place::worktree(dir),
-                (true, true) => Place::owners(dir),
-                (true, false) => Place::unknown(dir),
-            };
-        }
         let made = qarig_platform::paths::resolve(dir)
             .ok()
             .and_then(|dir| worktree::containing(&self.ctx.store, &dir).ok());
+        let of_its_own = matches!(command.workspace, WorkspaceSpec::GitWorktree { .. });
         match made {
             Some(None) => Place::owners(dir),
+            Some(Some(row)) if row.given.is_some() => {
+                // Its repository is as the node made it, or as commands the dispatcher named left it; or its settings
+                // are an earlier agent's, and only one that may do everything anyway gets the node to use them.
+                let trusted = of_its_own
+                    && (row.epoch == command.lease_epoch
+                        || command
+                            .setup
+                            .as_ref()
+                            .is_some_and(|setup| setup.lease_epoch == row.epoch)
+                        || command.code.is_some() && command.setup.is_none()
+                        || command.agent.definition.permissions == Permissions::FullAccess);
+                if trusted {
+                    Place::owners(dir)
+                } else {
+                    Place::left(&row.path)
+                }
+            }
+            // Just made, or checked since an agent worked there.
+            Some(Some(_)) if of_its_own => Place::worktree(dir),
             // An earlier agent may have led its `.git` file elsewhere.
             Some(Some(row)) if cleanup::is_own(&self.ctx, &row).await => Place::worktree(&row.path),
             _ => Place::unknown(dir),

@@ -385,6 +385,13 @@ async fn a_link_an_agent_left_is_not_followed() -> TestResult {
     let first = f.finished(&f.cli(&run)??).await?;
     let files = files_of(&first)?;
     assert!(files.join("tool").is_file());
+    // The node has looked at everything the job left.
+    f.cluster
+        .api()?
+        .job_until_within(first["id"].as_u64().unwrap_or_default(), PATIENCE, |view| {
+            !view["series"].is_null()
+        })
+        .await?;
     let outside = f.base.join("outside");
     std::fs::create_dir(&outside)?;
     std::fs::rename(&files, f.base.join("moved"))?;

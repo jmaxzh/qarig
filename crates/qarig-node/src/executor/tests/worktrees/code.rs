@@ -114,7 +114,7 @@ impl Fixture {
         self.row(job)
     }
 
-    fn ended(&self, job: u64, dir: &Path) {
+    pub(super) fn ended(&self, job: u64, dir: &Path) {
         self.sql(&format!(
             "INSERT INTO launches (lease_epoch, job, attempt, task, runtime, state, resources_json, working_dir,
                                    boot_id, marker, accepted_at_ms, ended_at_ms, tree_gone, outcome)
@@ -124,7 +124,7 @@ impl Fixture {
         ));
     }
 
-    fn sql(&self, sql: &str) {
+    pub(super) fn sql(&self, sql: &str) {
         self.h
             .ctx
             .store
@@ -635,7 +635,7 @@ async fn code_that_did_not_arrive_as_a_whole_is_not_worked_with() {
     let f = fixture(Script::Complete);
     let mine = f.mine();
     // A worktree whose `.git` still leads to the registered repository.
-    f.run(&f.job(7, None)).await;
+    f.worktree(7);
     let row = f.row(7);
     f.sql(&format!(
         "UPDATE worktrees SET given_json = '{{\"commit\":\"{0}\",\"base\":\"{0}\",\"branch\":null,\"known\":[\"{0}\"],\"unfinished\":true}}'",
@@ -730,7 +730,7 @@ async fn a_directory_is_in_use_as_a_whole() {
 #[tokio::test]
 async fn a_worktree_becomes_a_directory_of_its_own() {
     let f = fixture(Script::Complete);
-    f.run(&f.job(7, None)).await;
+    f.worktree(7);
     let row = f.row(7);
     assert!(row.given.is_none());
     put(row.path.join("left.txt"), "by the job\n");
@@ -792,4 +792,197 @@ async fn a_directory_goes_after_a_week_and_what_was_changed_stays() {
         f.git.run(&restored, &["show", "refs/kept/now:a.txt"]),
         "by the job"
     );
+}
+
+/// Changes git put aside for a rebase that is not over are on no branch and in no log.
+#[tokio::test]
+async fn what_a_rebase_put_aside_is_kept() {
+    let f = fixture(Script::Complete);
+    let row = f.given(7, &f.sent(&f.mine(), "one")).await;
+    let dir = &row.path;
+    f.git.run(dir, &["checkout", "--quiet", "--", "."]);
+    std::fs::remove_file(dir.join("new.txt")).unwrap_or_else(|e| panic!("{e}"));
+    f.git.commit(dir, "a.txt", "one side\n");
+    f.git.run(dir, &["branch", "side", "HEAD~1"]);
+    f.git.run(dir, &["switch", "--quiet", "side"]);
+    f.git.commit(dir, "a.txt", "other side\n");
+    put(dir.join("b.txt"), "not committed\n");
+    fails(&f, dir, &["rebase", "--autostash", "feature/mine"]);
+    assert_eq!(text(dir.join("b.txt")), "b\n", "git put it aside");
+    let kept = f.keep(&row).await.unwrap_or_else(|e| panic!("{e}"));
+    let (restored, refs) = f.restored(&kept.bundle.unwrap_or_else(|| panic!("nothing kept")).0);
+    assert!(refs.contains("autostash/0"), "{refs:?}");
+    assert_eq!(
+        f.git
+            .run(&restored, &["show", "refs/kept/autostash/0:b.txt"]),
+        "not committed"
+    );
+}
+
+/// The directory of a version of the repository that job `job` left.
+async fn versioned(f: &Fixture, job: u64, git_ref: Option<&str>) -> Worktree {
+    f.run(&f.job(job, git_ref)).await;
+    let finished = f.h.of_kind("job_finished").len();
+    assert_eq!(finished, 1, "{:?}", f.h.of_kind("job_rejected"));
+    f.row(job)
+}
+
+/// Another version replaces what a job left, and all of that can be had back, also on top of a commit that
+/// only the checkout of the machine's owner has.
+#[tokio::test]
+async fn another_version_replaces_what_was_kept() {
+    let f = fixture(Script::Complete);
+    let theirs = f.git.commit(&f.repo.app, "own.txt", "own\n");
+    let row = versioned(&f, 7, Some(&theirs)).await;
+    let dir = &row.path;
+    assert_eq!(f.git.run(dir, &["rev-parse", "HEAD"]), theirs);
+    put(dir.join("a.txt"), "by the job\n");
+    put(dir.join("notes.txt"), "notes\n");
+    put(dir.join("out/dep"), "installed\n");
+    let switch = async |job: u64, version: Version<'_>| {
+        let using = f.h.ctx.worktrees.dirs.lock(dir).await;
+        worktree::switch(&f.h.ctx, &f.job(job, None), &f.row(7), using, version)
+            .await
+            .map_err(|e| e.detail)
+    };
+    let made = switch(8, Version::Ref("feature/x")).await;
+    assert_eq!(made, Ok(f.repo.feature.clone()));
+    assert_eq!(status(&f, dir), "");
+    assert_eq!(text(dir.join("a.txt")), "a\n");
+    assert!(!dir.join("notes.txt").exists());
+    assert_eq!(text(dir.join("out/dep")), "installed\n");
+    let (restored, _) = f.restored(&f.kept()[0]);
+    let show = |what: &str| f.git.run(&restored, &["show", what]);
+    assert_eq!(show("refs/kept/now:a.txt"), "by the job");
+    assert_eq!(show("refs/kept/now:notes.txt"), "notes");
+    assert_eq!(show("refs/kept/now:own.txt"), "own");
+    // Whoever goes on without another version is told what is checked out by then.
+    let made = f.git.commit(dir, "made.txt", "made\n");
+    assert_eq!(switch(9, Version::Default).await, Ok(made));
+}
+
+/// The filters the owner configured write the files, as in a worktree. Of a file git has only a pointer of nothing is
+/// thrown away.
+#[tokio::test]
+async fn files_of_git_lfs_are_there_and_a_changed_one_stays() {
+    let f = fixture(Script::Complete);
+    // Stands in for the real one: `P:` in git, `C:` in the directory.
+    for (name, from, to) in [("clean", "C:", "P:"), ("smudge", "P:", "C:")] {
+        let filter = format!("sed s/^{from}/{to}/");
+        let key = format!("filter.lfs.{name}");
+        f.git.run(&f.repo.app, &["config", &key, &filter]);
+        f.git.run(&f.repo.seed, &["config", &key, &filter]);
+    }
+    f.git.run(&f.repo.seed, &["switch", "--quiet", "main"]);
+    f.git
+        .commit(&f.repo.seed, ".gitattributes", "*.bin filter=lfs\n");
+    f.git.commit(&f.repo.seed, "big.bin", "C:one\n");
+    // Committed as it is by somebody without the filter: git takes it for changed at once.
+    f.git
+        .run(&f.repo.seed, &["config", "filter.lfs.clean", "cat"]);
+    f.git.commit(&f.repo.seed, "raw.bin", "C:raw\n");
+    f.git
+        .run(&f.repo.seed, &["push", "--quiet", "origin", "main"]);
+    let row = versioned(&f, 7, None).await;
+    let dir = &row.path;
+    assert_eq!(text(dir.join("big.bin")), "C:one\n");
+    assert_eq!(f.git.run(dir, &["show", "HEAD:big.bin"]), "P:one");
+    // `git lfs prune` in the job's repository leaves the owner's store alone.
+    fails(&f, dir, &["config", "--local", "lfs.storage"]);
+    assert_eq!(f.keep(&row).await, Ok(Changes::default()));
+
+    put(dir.join("a.txt"), "by the job\n");
+    assert_eq!(f.keep(&row).await.map(|kept| kept.count), Ok(1));
+    for (name, text) in [("big.bin", "C:by the job\n"), ("new/dir/x.bin", "C:new\n")] {
+        put(dir.join(name), text);
+        let why = f.keep(&row).await.unwrap_err();
+        assert!(why.contains(name) && why.contains("LFS"), "{why}");
+        put(dir.join("big.bin"), "C:one\n");
+    }
+}
+
+/// A submodule nobody fetched holds nothing; one with content keeps the directory.
+#[tokio::test]
+async fn a_submodule_is_in_the_way_only_with_content() {
+    let f = fixture(Script::Complete);
+    f.git.run(&f.repo.seed, &["switch", "--quiet", "main"]);
+    let link = format!("160000,{},sub", f.repo.main);
+    f.git.run(
+        &f.repo.seed,
+        &["update-index", "--add", "--cacheinfo", &link],
+    );
+    f.git
+        .run(&f.repo.seed, &["commit", "--quiet", "-m", "a submodule"]);
+    f.git
+        .run(&f.repo.seed, &["push", "--quiet", "origin", "main"]);
+    let row = versioned(&f, 7, None).await;
+    assert_eq!(f.keep(&row).await, Ok(Changes::default()));
+    let sub = row.path.join("sub");
+    f.git.run(&sub, &["init", "--quiet"]);
+    f.git.commit(&sub, "x.txt", "x\n");
+    let why = f.keep(&row).await.unwrap_err();
+    assert!(why.contains("a repository of its own"), "{why}");
+}
+
+/// Looking at another version the remote has is no change, and only what a job made on top of it counts.
+#[tokio::test]
+async fn what_the_remote_has_is_not_a_change() {
+    let f = fixture(Script::Complete);
+    f.git
+        .run(&f.repo.app, &["fetch", "--quiet", "--tags", "origin"]);
+    let row = versioned(&f, 7, Some("feature/x")).await;
+    let dir = &row.path;
+    f.git.run(dir, &["fetch", "--quiet", "origin"]);
+    f.git.run(dir, &["switch", "--quiet", "main"]);
+    assert_eq!(f.keep(&row).await, Ok(Changes::default()));
+    f.git.run(dir, &["switch", "--quiet", "--detach", "v1"]);
+    assert_eq!(f.keep(&row).await, Ok(Changes::default()));
+    let made = f.git.commit(dir, "made.txt", "made\n");
+    f.git.run(dir, &["switch", "--quiet", "main"]);
+    let kept = f.keep(&row).await.unwrap_or_else(|e| panic!("{e}"));
+    let (restored, refs) = f.restored(&kept.bundle.unwrap_or_else(|| panic!("nothing kept")).0);
+    assert!(
+        refs.contains("log/0") && !refs.contains("log/1"),
+        "{refs:?}"
+    );
+    assert_eq!(
+        f.git.run(&restored, &["rev-parse", "refs/kept/log/0"]),
+        made
+    );
+}
+
+/// In a partial clone the files come from the remote, also those a copy is packed against.
+#[tokio::test]
+async fn a_directory_of_a_partial_clone_goes_too() {
+    let f = fixture(Script::Complete);
+    let long: String = (0..2000).map(|n| format!("line {n}\n")).collect();
+    f.git.run(&f.repo.seed, &["switch", "--quiet", "main"]);
+    f.git.commit(&f.repo.seed, "long.txt", &long);
+    f.git
+        .run(&f.repo.seed, &["push", "--quiet", "origin", "main"]);
+    let remote = f.repo.app.with_file_name("o.git");
+    f.git
+        .run(&remote, &["config", "uploadpack.allowFilter", "true"]);
+    f.git.run(
+        &remote,
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    );
+    std::fs::remove_dir_all(&f.repo.app).unwrap_or_else(|e| panic!("{e}"));
+    let url = url::Url::from_file_path(&remote).unwrap_or_else(|()| panic!("no url"));
+    let app = f.repo.app.to_string_lossy().into_owned();
+    let clone = ["clone", "--quiet", "--no-checkout", "--filter=blob:none"];
+    f.git
+        .run(&f.repo.seed, &[&clone[..], &[url.as_str(), &app]].concat());
+    let row = versioned(&f, 7, None).await;
+    put(row.path.join("long.txt"), &(long + "by the job\n"));
+    let at = crate::store::now_ms() + 8 * DAY;
+    crate::cleanup::pass(&f.h.ctx, &f.h.executor, Some(at)).await;
+    assert!(
+        !row.path.exists(),
+        "{:?}",
+        crate::cleanup::kept::kept_directories(&f.h.ctx.data_dir)
+    );
+    let (restored, _) = f.restored(&f.kept()[0]);
+    let text = f.git.run(&restored, &["show", "refs/kept/now:long.txt"]);
+    assert!(text.ends_with("by the job"));
 }
