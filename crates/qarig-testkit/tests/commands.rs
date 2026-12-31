@@ -107,6 +107,50 @@ async fn a_command_brings_back_its_output_and_exit_code() -> TestResult {
     cluster.shutdown().await
 }
 
+/// A command that has the machine to itself runs after what was there and before what came later, and
+/// never next to either.
+#[tokio::test]
+async fn a_command_can_have_the_machine_to_itself() -> TestResult {
+    let (cluster, dir) = cluster((true, true)).await?;
+    let api = cluster.api()?;
+    let mut jobs = Vec::new();
+    for alone in [false, true, false] {
+        let script = if cfg!(windows) {
+            "Start-Sleep 2"
+        } else {
+            "sleep 2"
+        };
+        let body = json!({
+            "command": [script],
+            "shell": true,
+            "alone": alone,
+            "node": "local",
+            "workspace": { "kind": "directory", "path": dir },
+            "dispatcher": { "kind": "cli" },
+        });
+        let (status, body) = api.post("/api/v1/commands", &body).await?;
+        assert_eq!(status, 201, "{body}");
+        jobs.push(body["job"].as_u64().ok_or("no job")?);
+    }
+    for job in &jobs {
+        let view = api.finished(*job).await?;
+        assert_eq!(view["verdict"], "passed", "{view}");
+    }
+    let mut spans = Vec::new();
+    for job in &jobs {
+        let view = api.job(*job).await?;
+        // Both by the clock of this machine, where the hub and the node run.
+        spans.push((
+            view["startedAt"].as_str().ok_or("not started")?.to_owned(),
+            view["finishedAt"].as_str().ok_or("not ended")?.to_owned(),
+        ));
+    }
+    for pair in spans.windows(2) {
+        assert!(pair[0].1 <= pair[1].0, "{spans:?}");
+    }
+    cluster.shutdown().await
+}
+
 /// Commands and agents do not take each other's places. Stopping one ends its processes.
 #[tokio::test]
 async fn a_long_command_keeps_no_agent_waiting_and_can_be_stopped() -> TestResult {

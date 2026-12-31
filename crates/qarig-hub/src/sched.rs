@@ -480,6 +480,11 @@ pub(crate) struct NodeState {
     pub free_bytes: Option<u64>,
     /// Whether a command runs on it that installs something.
     pub installing: bool,
+    /// The oldest job that runs on it, whatever it is.
+    pub oldest: Option<u64>,
+    /// The job it is kept for ([`Requirements::alone`]): the one that runs there, or in this pass the
+    /// first one that waits only for what still runs there.
+    pub kept_for: Option<u64>,
     /// When its latest heartbeat or probe result arrived.
     pub last_heartbeat_ms: i64,
     /// When its `node_info` last changed.
@@ -693,6 +698,11 @@ pub(crate) enum Block {
     Quota(Option<i64>),
     /// At `max_parallel`.
     Capacity,
+    /// Kept for that job, which has the machine to itself.
+    Reserved(u64),
+    /// The job wants the machine to itself and nothing else keeps it: other jobs still run there,
+    /// that one among them.
+    Others(Option<u64>),
     /// A resource is leased or busy.
     Resource(String, Option<u64>),
     /// The resource is the desktop, and its screen is locked.
@@ -747,7 +757,16 @@ pub(crate) fn availability(
     {
         return Err(Block::Quota(quota.resets_at_ms));
     }
-    let (running, max_parallel) = if needs.command || needs.setup_only {
+    if let Some(job) = state.kept_for {
+        return Err(Block::Reserved(job));
+    }
+    // Its setup shares the machine.
+    let alone = needs.requires.alone && !needs.setup_only;
+    let (running, max_parallel) = if alone {
+        // Whether anything runs there is asked last: the machine is kept for it only when it waits
+        // for nothing else, or it would stand empty.
+        (0, 1)
+    } else if needs.command || needs.setup_only {
         (state.commands, MAX_COMMANDS)
     } else {
         let max = caps.info.as_ref().map_or(1, |i| i.max_parallel.max(1));
@@ -784,7 +803,34 @@ pub(crate) fn availability(
             return Err(Block::Resource(resource.to_string(), *held_by));
         }
     }
+    if alone && state.running + state.commands > 0 {
+        return Err(Block::Others(state.oldest));
+    }
     Ok(())
+}
+
+/// The node to keep for a job that wants it to itself and can start on none now: one where it waits
+/// only for the jobs that run there, else the machine would stand empty for long. Only one: of those
+/// the one [`rank`] prefers. The jobs before it in the queue were offered the node already, so it
+/// takes nobody's turn, and those after it cannot keep it waiting forever.
+fn node_to_keep(
+    blocks: &[(String, Block)],
+    caps: &[&NodeCaps],
+    states: &HashMap<String, NodeState>,
+    runtime: &RuntimeId,
+) -> Option<String> {
+    let waits = |name: &str| {
+        blocks
+            .iter()
+            .any(|(node, block)| node == name && matches!(block, Block::Others(_)))
+    };
+    let mut nodes: Vec<(&NodeCaps, &NodeState)> = caps
+        .iter()
+        .filter(|caps| waits(&caps.name))
+        .filter_map(|caps| Some((*caps, states.get(&caps.name)?)))
+        .collect();
+    rank(&mut nodes, runtime);
+    nodes.first().map(|(caps, _)| caps.name.clone())
 }
 
 /// Orders candidate nodes for a job of `runtime`: those whose account only has credits left
@@ -1046,6 +1092,11 @@ pub(crate) fn node_states(
                     AND a.phase IN ('assigned', 'launching', 'running', 'stopping')),
                 (SELECT max(taken_at_ms) FROM node_snapshots s WHERE s.node = n.name),
                 EXISTS (SELECT 1 FROM attempts a JOIN jobs j ON j.id = a.job WHERE a.node = n.name AND j.installs = 1
+                    AND a.phase IN ('assigned', 'launching', 'running', 'stopping')),
+                (SELECT min(a.job) FROM attempts a WHERE a.node = n.name
+                    AND a.phase IN ('assigned', 'launching', 'running', 'stopping')),
+                (SELECT min(a.job) FROM attempts a JOIN jobs j ON j.id = a.job WHERE a.node = n.name
+                    AND json_extract(j.requires_json, '$.alone') = 1
                     AND a.phase IN ('assigned', 'launching', 'running', 'stopping'))
          FROM nodes n",
     )?;
@@ -1060,6 +1111,8 @@ pub(crate) fn node_states(
             r.get::<_, i64>(6)?,
             r.get::<_, Option<i64>>(7)?,
             r.get::<_, bool>(8)?,
+            r.get::<_, Option<i64>>(9)?.map(u64_of),
+            r.get::<_, Option<i64>>(10)?.map(u64_of),
         ))
     })?;
     for row in rows {
@@ -1073,6 +1126,8 @@ pub(crate) fn node_states(
             commands,
             info_changed,
             installing,
+            oldest,
+            kept_for,
         ) = row?;
         states.insert(
             name,
@@ -1085,6 +1140,8 @@ pub(crate) fn node_states(
                 commands: u32::try_from(commands).unwrap_or(u32::MAX),
                 info_changed_ms: info_changed.unwrap_or(0),
                 installing,
+                oldest,
+                kept_for,
                 ..NodeState::default()
             },
         );
@@ -1225,6 +1282,11 @@ pub(crate) fn assign(core: &Core) -> Result<(), Fail> {
             }
             let Some(chosen) = candidates.first().map(|(c, _)| c.name.clone()) else {
                 waiting.insert(job.id, waiting_for(&blocks, needs.node.as_ref()));
+                if let Some(node) = node_to_keep(&blocks, &capable, &states, &needs.runtime)
+                    && let Some(state) = states.get_mut(&node)
+                {
+                    state.kept_for = Some(job.id);
+                }
                 continue;
             };
             // In this pass the end of its setup may have ended it.
@@ -1250,6 +1312,10 @@ pub(crate) fn assign(core: &Core) -> Result<(), Fail> {
             busy.insert(job.series, job.id);
             if let Some(state) = states.get_mut(&chosen) {
                 state.installing |= needs.installs;
+                state.oldest.get_or_insert(job.id);
+                if job.requires().alone {
+                    state.kept_for = Some(job.id);
+                }
                 if needs.command || needs.setup_only {
                     state.commands += 1;
                 } else {
@@ -1347,8 +1413,20 @@ fn waiting_for(blocks: &[(String, Block)], target: Option<&String>) -> WaitingFo
     {
         return pick(WaitReason::Resource, Some(node), Some(resource), *held_by);
     }
+    if let Some((node, job)) = blocks.iter().find_map(|(node, b)| match b {
+        Block::Others(job) => Some((node, *job)),
+        _ => None,
+    }) {
+        return pick(WaitReason::MachineBusy, Some(node), None, job);
+    }
     if let Some((node, _)) = blocks.iter().find(|(_, b)| *b == Block::Capacity) {
         return pick(WaitReason::Capacity, Some(node), None, None);
+    }
+    if let Some((node, job)) = blocks.iter().find_map(|(node, b)| match b {
+        Block::Reserved(job) => Some((node, *job)),
+        _ => None,
+    }) {
+        return pick(WaitReason::MachineReserved, Some(node), None, Some(job));
     }
     if let Some((node, _)) = blocks.iter().find(|(_, b)| *b == Block::Rejected) {
         return pick(WaitReason::Rejected, Some(node), None, None);
@@ -1887,6 +1965,76 @@ mod tests {
         Ok(())
     }
 
+    /// A job that wants the machine to itself waits for whatever runs there, but its setup does not;
+    /// nothing gets past the job a machine is kept for. It is kept only where nothing else is missing.
+    #[test]
+    fn a_machine_is_kept_for_a_job_that_wants_it_alone() {
+        let node = caps("n", info(Platform::Windows, &["screen"], &["C:/work"]), 0);
+        let mut alone = needs(&["screen"], None, "C:/work/app");
+        alone.requires.alone = true;
+        let ready = NodeState {
+            ready: true,
+            accepts: true,
+            ..NodeState::default()
+        };
+        // More agents than may run there at once still end one day.
+        let used = NodeState {
+            running: 2,
+            commands: 1,
+            oldest: Some(4),
+            ..ready.clone()
+        };
+        let block = |state: &NodeState, needs: &Needs| availability(&node, state, needs, &[], 0);
+        assert_eq!(block(&ready, &alone), Ok(()));
+        assert_eq!(block(&used, &alone), Err(Block::Others(Some(4))));
+        let mut setup = alone.clone();
+        setup.setup_only = true;
+        assert_eq!(block(&used, &setup), Ok(()));
+
+        let kept = NodeState {
+            kept_for: Some(7),
+            ..ready.clone()
+        };
+        for other in [&alone, &setup, &needs(&[], None, "C:/work/app")] {
+            assert_eq!(block(&kept, other), Err(Block::Reserved(7)));
+        }
+
+        let busy = NodeState {
+            leased: HashMap::from([("screen".to_owned(), 4)]),
+            ..used.clone()
+        };
+        let keep = |states: &HashMap<String, NodeState>, names: &[&str]| {
+            let nodes: Vec<NodeCaps> = names
+                .iter()
+                .map(|name| NodeCaps {
+                    name: (*name).to_owned(),
+                    ..node.clone()
+                })
+                .collect();
+            let blocks: Vec<(String, Block)> = nodes
+                .iter()
+                .filter_map(|node| {
+                    let state = states.get(&node.name)?;
+                    let block = availability(node, state, &alone, &[], 0).err()?;
+                    Some((node.name.clone(), block))
+                })
+                .collect();
+            let nodes: Vec<&NodeCaps> = nodes.iter().collect();
+            node_to_keep(&blocks, &nodes, states, &alone.runtime)
+        };
+        let nearly = NodeState {
+            running: 1,
+            ..used.clone()
+        };
+        let states = HashMap::from([
+            ("a".to_owned(), busy),
+            ("b".to_owned(), used),
+            ("c".to_owned(), nearly),
+        ]);
+        assert_eq!(keep(&states, &["a"]), None);
+        assert_eq!(keep(&states, &["a", "b", "c"]).as_deref(), Some("c"));
+    }
+
     fn caps(name: &str, info: NodeInfo, priority: i32) -> NodeCaps {
         NodeCaps {
             name: name.into(),
@@ -1919,6 +2067,7 @@ mod tests {
             resources: resources.iter().map(|r| ResourceName::new(*r)).collect(),
             platform,
             labels: vec![],
+            alone: false,
         };
         Needs::new(
             &def,

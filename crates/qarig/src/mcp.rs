@@ -54,12 +54,12 @@ const INSTRUCTIONS: &str = "qarig runs coding agents on other machines and bring
 with evidence.
 
 Work on those machines goes through qarig, not SSH: it cannot see what goes around it, and two \
-sessions would spoil each other's results. What opens a window needs the resource `screen`.
+sessions would spoil each other's results. What opens a window needs the resource `screen`, what measures speed or memory `alone`.
 
 Install, build and run large tests elsewhere, they fill the disk here: run_command with `local`.
 
-Do it yourself when a command answers it, here or with run_command: that is faster and needs no quota. Dispatch a job when it needs a visible desktop or a phone, takes \
-many steps or prints much (the other agent reads it, not you), \
+Do it yourself when a command answers it, here or with run_command: faster, and no quota. Dispatch a job when it needs a visible desktop or a phone, takes \
+many steps or prints much (you do not read it), \
 or has to be proven item by item.
 
 Dispatching (dispatch_job; list_agents says which machines can run an agent):
@@ -71,7 +71,7 @@ accounts you know. The agent sees nothing of this conversation.
 - Known steps that install and build: `setup`; the agent starts after them.
 
 Waiting: call wait_jobs (at most 280 s per call; again with jobs = the result's pending) and do \
-not look at a job in between, it costs tokens and changes nothing. wait_jobs returns early \
+not look at a job in between, that only costs tokens. wait_jobs returns early \
 when a job needs you: answer a question with send_message; on `person_needed` tell the user what to \
 do at which machine (unlock the screen, log in) and go on waiting.
 
@@ -560,14 +560,15 @@ pub fn tool_list() -> Vec<Tool> {
         tool(
             tools::STOP_JOB,
             "Stop a job: interrupt the agent and end its process tree. Returns the job and \
-             whether anything changed.",
+             whether anything changed. Only a job of your own: `conflict` when another session \
+             dispatched it.",
             input(schema_for_input::<StopJobParams>()),
         )
         .annotate(ToolAnnotations::new().read_only(false).destructive(true)),
         tool(
             tools::CANCEL_JOB,
             "Cancel a queued job before it runs. Fails with `conflict` when the job already \
-             runs; use stop_job for that.",
+             runs (use stop_job for that), or when another session dispatched it.",
             input(schema_for_input::<StopJobParams>()),
         )
         .annotate(ToolAnnotations::new().read_only(false).destructive(true)),

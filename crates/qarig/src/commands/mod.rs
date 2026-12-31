@@ -76,7 +76,9 @@ pub async fn run(cli: Cli, env: Environment) -> Result<u8, Failure> {
             let client = Home::locate()?.api_client()?;
             jobs::stop_or_cancel(&client, &env, args, "cancel", out).await
         }
-        Command::Status(args) => jobs::status(&Home::locate()?.api_client()?, args, out).await,
+        Command::Status(args) => {
+            jobs::status(&Home::locate()?.api_client()?, &env, args, out).await
+        }
         Command::Logs(args) => jobs::logs(&Home::locate()?.api_client()?, args, out).await,
         Command::Down(args) => {
             install::uninstall(&Home::locate()?, BackgroundProgram::Hub, args.force, out).await

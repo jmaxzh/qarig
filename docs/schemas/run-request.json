@@ -4,6 +4,10 @@
   "description": "`POST /api/v1/commands`: run a command on a node, without an agent. The answer is a\n[`DispatchResponse`]: the command is a job like any other, with the agent `command`.",
   "type": "object",
   "properties": {
+    "alone": {
+      "description": "Whether it has the machine to itself (`Requirements.alone`).",
+      "type": "boolean"
+    },
     "checks": {
       "description": "What to find out with it, as for a dispatch. Nobody but the caller can tell: the exit code decides\nnothing, and each check counts as not tested until the caller says what it found\n([`super::ReviewCheckRequest`]).",
       "type": "array",

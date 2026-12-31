@@ -217,6 +217,10 @@ export const en = {
     rejected: (node: string | null) => `Rejected${node === null ? '' : ` by ${node}`} · will be offered again later`,
     waitingSeries: (heldBy: number | null) =>
       heldBy === null ? 'Waiting for its directory' : `Waiting for #${heldBy}, which works in the same directory`,
+    machineReserved: (node: string | null, heldBy: number | null) =>
+      `${node ?? 'The machine'} is kept for ${heldBy === null ? 'another job' : `#${heldBy}`} alone · starts once that ended`,
+    machineBusy: (node: string | null, heldBy: number | null) =>
+      `Needs ${node ?? 'a machine'} to itself · waiting for the jobs there${heldBy === null ? '' : `, such as #${heldBy}`}`,
     waiting: 'Waiting',
     setupStarting: 'Waiting for its setup',
     setupStep: (name: string, step: number, steps: number) => `Setting up: ${name} (step ${step} of ${steps})`,

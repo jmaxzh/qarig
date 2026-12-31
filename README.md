@@ -271,8 +271,12 @@ by someone else, anything else that it is missing. Without a `probe` the node ta
 
 The resource named `screen` is the machine's desktop. While its screen is locked, jobs that need it wait, no agent is started,
 and they start by themselves once somebody unlocks it; whoever waits for the job is told. While a job has it, the screen stays on.
- An agent asks
-for what it needs in its definition:
+
+
+A job that measures time or memory asks for the machine to itself, `--alone` or `requires = { alone = true }`: it waits until the other
+jobs there have ended, and none starts while it runs. qarig does not see what else runs on the machine.
+
+An agent asks for what it needs in its definition:
 
 ```toml
 # qarig.toml

@@ -228,6 +228,7 @@ function job(input: AuthoredJob): DemoJob {
     waitingFor: input.waitingFor ?? null,
     lastRejection: null,
     stop: input.stop ?? null,
+    dispatchedBy: null,
     untrusted: {
       nowDoing: input.state === 'finished' ? null : nowDoing(authored),
       verdictSummary: input.verdict === null || input.conclusion === undefined ? null : firstLine(input.conclusion),

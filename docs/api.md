@@ -109,13 +109,13 @@ in the data directory and start the hub again; `qarig up` creates a new token.
 | `POST` | `/api/v1/commands` | `RunRequest` | `DispatchResponse` | as for a dispatch |
 | `GET` | `/api/v1/jobs/{job}` | | `JobView` | `not_found` |
 | `GET` | `/api/v1/jobs/{job}/steps` | query `StepsQuery` (`attempt`, `afterSeq`, `tail`, `kinds` comma-separated, `limit` ≤ 1000) | `StepList` (`nextAfterSeq`) | `not_found`, `invalid_request` |
-| `POST` | `/api/v1/jobs/{job}/stop` | `StopRequest` | `JobActionResponse` | `not_found` |
+| `POST` | `/api/v1/jobs/{job}/stop` | `StopRequest` | `JobActionResponse` | `not_found`, `conflict` (another session's job, §3.3) |
 | `GET` | `/api/v1/jobs/{job}/report` | – | `JobReport` (§3.5) | `not_found` |
 | `GET` | `/api/v1/tasks/{task}/report` | – | `TaskReport` (§3.5) | `not_found` |
 | `POST` | `/api/v1/jobs/{job}/checks/{check}/review` | `ReviewCheckRequest` (API token only) | `JobReport` | `not_found`, `invalid_request`, `conflict` |
 | `POST` | `/api/v1/jobs/{job}/release` | none (API token only) | `JobActionResponse` | `not_found` |
 | `GET` | `/api/v1/files/{sha256}` | `Range` | the file (§3.5) | `not_found` |
-| `POST` | `/api/v1/jobs/{job}/cancel` | `StopRequest` | `JobActionResponse` | `not_found`, `conflict` (the job is no longer queued) |
+| `POST` | `/api/v1/jobs/{job}/cancel` | `StopRequest` | `JobActionResponse` | `not_found`, `conflict` (the job is no longer queued, or another session's, §3.3) |
 | `GET` | `/api/v1/tasks` | query `ListTasksQuery` (`session`, `before`, `limit` ≤ 500) | `TaskList` (most recent activity first, `nextBefore`) | `invalid_request` |
 | `GET` | `/api/v1/tasks/{task}` | | `TaskView` | `not_found` |
 | `POST` | `/api/v1/jobs/{job}/messages` | `SendMessageRequest` | `MessageView` (§3.6) | `invalid_request`, `not_found`, `conflict` |
@@ -246,7 +246,8 @@ away from the job, and when no node is left the job finishes as `infra_error` wi
 `lastActivityAt` is the node time of the latest step. The hub decides quietness: `quietSince` (hub clock) is set when
 a running job has had no activity for `[hub] quiet_after_s`, counting only time while its node is online, and the hub
 sends a `job` event when it changes. `waitingFor` explains why a queued job waits (`resource`, `capacity`, `quota`,
-`node_offline`, `rejected`, `draining`, `screen_locked`, `logged_out`, `disk_low`, `setup`, `series`: the job `heldBy` works in the directory this one goes on in); for `quota`, `resetsAt` says when the node's quota resets, if known.
+`node_offline`, `rejected`, `draining`, `screen_locked`, `logged_out`, `disk_low`, `setup`, `series`: the job `heldBy` works in the directory this one goes on in,
+`machine_reserved`: the node is kept for the job `heldBy`, which has it to itself, `machine_busy`: this job wants the node to itself and others such as `heldBy` still run there); for `quota`, `resetsAt` says when the node's quota resets, if known.
 
 `targetNode` is the node the dispatch named. `workingDirectory` is where the latest attempt runs on its node, once the
 agent started, and `commit` the commit the node checked out there for a `git_worktree` workspace.
@@ -274,6 +275,10 @@ as `stopped` without running, once the node is connected and confirms it never a
 beyond `lost_after_s`, the job finishes as `lost` instead (the node may have accepted and run it meanwhile). `cancel` applies to queued jobs only and finishes them as `stopped` without running.
 Both return `changed: false` when there was nothing to do. `StopRequest.by` names who asks; the CLI and the MCP server
 fill it in like a dispatcher (§6), the board's requests are recorded as `board`.
+
+**A session ends only its own jobs** ([ADR 0043](adr/0043-sharing-a-machine.md)). When `by` names a session and another one dispatched the job
+(`JobView.dispatchedBy`), both answer `conflict` and change nothing, unless the request has `otherSession: true`. Who has no session is not
+asked: the board, a person at a terminal.
 
 ### 3.4 Wait
 
@@ -361,7 +366,7 @@ server do all of this; another client uploads first and then names the digests.
 
 ### 3.8 Commands: files in and out, going on
 
-`POST /commands` with `RunRequest {command, shell, node, workspace, in, local, subdirectory, installs, files, save, checks, hold, title, task, resources, timeoutS, clientRequestId, dispatcher}` runs a
+`POST /commands` with `RunRequest {command, shell, node, workspace, in, local, subdirectory, installs, alone, files, save, checks, hold, title, task, resources, timeoutS, clientRequestId, dispatcher}` runs a
 program without an agent ([ADR 0033](adr/0033-commands-without-an-agent.md), [ADR 0036](adr/0036-a-directory-for-a-series-of-jobs.md)).
 
 - **`shell`**: `command` is one string, a script for the shell the node's system always has: Windows PowerShell 5.1 on Windows, `sh` elsewhere
@@ -375,6 +380,7 @@ program without an agent ([ADR 0033](adr/0033-commands-without-an-agent.md), [AD
 - **`local`** as in §3.7, with a `git_worktree` without `ref`, or with `in` for the next round: the code there is kept, then replaced. The bundle is sent also when the
   remote has the commit. `subdirectory`: where in the code to run. Nothing can be pushed from there.
 - **`installs`**: it installs something; one such command runs at a time on a node, and `NodeView.installed` lists the latest that passed.
+- **`alone`**, for an agent `requires.alone`: it has the node to itself ([ADR 0043](adr/0043-sharing-a-machine.md)).
 - **`checks`**: what to find out with it (§3.5).
 - **`hold`**: `resources` stay with this command and those that go on from it with `in`, which take them and `hold` over without naming them; others wait. They are free 15 minutes after
   the last of these ended, or with `POST /jobs/{job}/release` for any of them. `JobView.hold` `{resources, until}` is on the latest one, and the node's resource has `heldBy` and `heldUntil`.
@@ -500,10 +506,10 @@ API types above, serialised as JSON text. Schemas: `schemas/mcp-*.json`.
 | `get_job` | `job` | `JobView` |
 | `get_job_steps` | `job`, `attempt?`, `after_seq?`, `tail?` (≤ 1000), `kinds?`, `limit?` (default 20, or `tail` when given) | `StepList`; text fields cut to 4 KiB (`truncated`) |
 | `dispatch_job` | `agent`, `prompt`, `title?`, `task?`, `task_title?`, `client_request_id?`, `workspace` or `repo` (with `ref?` or `no_worktree?`), `node?`, `requires?`, `timeout_s?`, `checks?`, `model?`, `effort?`, `setup?` (the steps) or `setup_of?`, `setup_timeout_s?`, `setup_repair?`, with `repo` also `local?` instead of `ref`, and `files?` | `DispatchResponse`, with `local` (`changes`, §3.7) or the `commit` tested when `local` was given |
-| `run_command` | `command`, `shell?`, `node?` with `workspace` or `repo` (with `ref?` or `local?`), or `in` (with `local?`); `apply?`, `installs?`, `files?`, `save?`, `checks?`, `resources?`, `hold?`, `timeout_s?`, `wait_s?` (default 60, ≤ 280), `title?`, `task?`, `client_request_id?` | `JobView`; still `running` when it takes longer than `wait_s` |
+| `run_command` | `command`, `shell?`, `node?` with `workspace` or `repo` (with `ref?` or `local?`), or `in` (with `local?`); `apply?`, `installs?`, `alone?`, `files?`, `save?`, `checks?`, `resources?`, `hold?`, `timeout_s?`, `wait_s?` (default 60, ≤ 280), `title?`, `task?`, `client_request_id?` | `JobView`; still `running` when it takes longer than `wait_s` |
 | `wait_jobs` | `jobs?` or `task?`, `mode?` (`any`/`all`), `cursor?`, `timeout_s` (≤ 280) | `WaitResponse`; always with `attention` (§3.4) |
-| `stop_job` | `job`, `reason?` | `JobActionResponse` |
-| `cancel_job` | `job`, `reason?` | `JobActionResponse` |
+| `stop_job` | `job`, `reason?`, `other_session?` | `JobActionResponse` |
+| `cancel_job` | `job`, `reason?`, `other_session?` | `JobActionResponse` |
 | `get_report` | `job` or `task`, `files?` (default true), `not_passed?` | `JobReport` or `TaskReport`; each fetched file has a `localPath` on this machine (`downloads/` in the data directory, kept for a week; at most 256 MiB per call; `filesLeftOut` counts those over that and those the hub did not send) |
 | `review_check` | `job`, `check`, `status`, `reason`, for a command also `untested?`, `evidence?` | `JobReport` |
 | `release_resources` | `job` | `JobActionResponse` |
@@ -550,16 +556,16 @@ parsed too: `invalid_request`, exit 2; `--help` and `--version` still print text
 | `qarig status <job>` | `get_job` | `GET /api/v1/jobs/{job}` |
 | `qarig logs <job> [--tail N] [--kinds K]` | `get_job_steps` | `GET /api/v1/jobs/{job}/steps` |
 | `qarig dispatch` (`--repo R` with `--ref R`, or `--local[=DIR]`; `--file PATH`; `--model M`, `--effort E`; `--setup FILE` or `--setup-of JOB`, `--no-setup-repair`) | `dispatch_job` | `POST /api/v1/jobs`, before it `PUT /api/v1/uploads/{sha256}` |
-| `qarig run ([--node N] (--repo R [--ref R] \| --workspace DIR \| [--repo R] --local[=DIR] [--apply]) \| --in JOB [--local[=DIR] [--apply]]) [--installs] [--file PATH] [--save PATH [--out DIR]] [--check ID=TITLE] [--resource R [--hold]] (-- <command> \| --shell -- <script>)` | `run_command` | `POST /api/v1/commands`; ends with the command's exit code |
+| `qarig run ([--node N] (--repo R [--ref R] \| --workspace DIR \| [--repo R] --local[=DIR] [--apply]) \| --in JOB [--local[=DIR] [--apply]]) [--installs] [--alone] [--file PATH] [--save PATH [--out DIR]] [--check ID=TITLE] [--resource R [--hold]] (-- <command> \| --shell -- <script>)` | `run_command` | `POST /api/v1/commands`; ends with the command's exit code |
 | `qarig apply JOB [--dir DIR]` | `run_command` with `apply` | reads the job and fetches the bundle; writes into the checkout only, exit code 4 on a conflict |
 | `qarig wait [--any \| --all] [--attention[=CURSOR]] <jobs \| --task T>` | `wait_jobs` | `POST /api/v1/wait` |
-| `qarig stop <job>` | `stop_job` | `POST /api/v1/jobs/{job}/stop` |
+| `qarig stop <job> [--other-session]` | `stop_job` | `POST /api/v1/jobs/{job}/stop` |
 | `qarig report <job>` or `--task <task>` (`--out <dir>` writes Markdown and the evidence, of a command the files it sent back) | `get_report` | `GET /api/v1/jobs/{job}/report`, `GET /api/v1/tasks/{task}/report` |
 | `qarig review <job> <check> <result> --reason <text>` (of a command also `--untested <text>`, `--evidence [JOB:]FILE`) | `review_check` | `POST /api/v1/jobs/{job}/checks/{check}/review` |
 | `qarig release <job>` | `release_resources` | `POST /api/v1/jobs/{job}/release` |
 | `qarig answer <job> <text> [--question N]`, `qarig message <job> <text>` | `send_message` | `POST /api/v1/jobs/{job}/messages`; exit code 1 when it did not arrive |
 | `qarig continue <job> --prompt <text> [--ref R \| --local[=DIR]] [--file PATH] [--setup FILE \| --setup-of JOB] [--only unfinished] [--effort E] [--fresh [--agent A] [--model M]]` | `continue_job` | `POST /api/v1/jobs/{job}/continue` |
-| `qarig cancel <job>` | `cancel_job` | `POST /api/v1/jobs/{job}/cancel` |
+| `qarig cancel <job> [--other-session]` | `cancel_job` | `POST /api/v1/jobs/{job}/cancel` |
 | `qarig node add <name> --token-file <file>` | (none: managing nodes is for the owner) | `POST /api/v1/nodes` |
 | `qarig node remove-dir <name> <directory>` | (none) | `POST /api/v1/nodes/{name}/remove-dir`, then `GET /api/v1/nodes` until it is decided |
 | `qarig node drain <name> [--wait]`, `node resume <name>`, `node forget <name>` | (none) | `POST /api/v1/nodes/{name}/drain`, `/resume`, `/forget` |

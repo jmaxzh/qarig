@@ -47,3 +47,4 @@ A decision is changed by adding a new ADR that supersedes the old one, never by 
 | [0040](0040-repairing-the-environment.md) | Repairing the environment: a failed setup step is looked into before anybody is asked | Accepted |
 | [0041](0041-heavy-work-elsewhere.md) | Heavy work elsewhere: a command on the code as it is here, round after round | Accepted |
 | [0042](0042-checks-of-commands.md) | Checks of commands: the caller says what it found, and the screen stays meanwhile | Accepted |
+| [0043](0043-sharing-a-machine.md) | Sharing a machine: a session ends only its own jobs, and a job can have a machine to itself | Accepted |

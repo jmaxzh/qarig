@@ -618,6 +618,61 @@ async fn stop_and_cancel() -> TestResult {
     hub.shutdown().await
 }
 
+/// A session that takes the wrong number does not end what another one waits for. It can when it says
+/// so; who has no session, such as a person at a terminal, is not asked.
+#[tokio::test]
+async fn only_its_own_session_ends_a_job() -> TestResult {
+    let hub = TestHub::start().await?;
+    // It can run them and is away, so they stay in the queue.
+    hub.node("win-laptop", node_info(&[]))
+        .await?
+        .close()
+        .await?;
+    let by = |session: Option<&str>| json!({"kind": "claude-code", "sessionId": session, "turnId": null});
+    let dispatch = async |title: &str| -> TestResult<serde_json::Value> {
+        let extra = json!({"title": title, "dispatcher": by(Some("s1"))});
+        let (status, body) = hub.api.dispatch("tester", "x", extra).await?;
+        assert_eq!(status, 201, "{body}");
+        Ok(body["job"].clone())
+    };
+    let end = async |job: &serde_json::Value, action: &str, body: serde_json::Value| {
+        hub.api
+            .post(&format!("/api/v1/jobs/{job}/{action}"), &body)
+            .await
+    };
+    for action in ["stop", "cancel"] {
+        let job = dispatch("Measure the login").await?;
+        let (status, body) = end(&job, action, json!({"by": by(Some("s2"))})).await?;
+        assert_eq!((status, &body["code"]), (409, &json!("conflict")), "{body}");
+        let message = body["message"].as_str().unwrap_or_default();
+        for part in ["claude-code:s1", "Measure the login", "--other-session"] {
+            assert!(message.contains(part), "{part}: {message}");
+        }
+        let id = job.as_u64().ok_or("no id")?;
+        let view = hub.api.job(id).await?;
+        assert_eq!(view["state"], "queued");
+        assert_eq!(view["stop"], json!(null));
+        assert_eq!(view["dispatchedBy"], "claude-code:s1");
+
+        let (_, body) = end(&job, action, json!({"by": by(Some("s1"))})).await?;
+        assert_eq!(body["changed"], true, "{body}");
+        // There is nothing left to protect.
+        let (status, body) = end(&job, action, json!({"by": by(Some("s2"))})).await?;
+        assert_eq!((status, &body["changed"]), (200, &json!(false)), "{body}");
+
+        for asks in [
+            json!({"by": by(Some("s2")), "otherSession": true}),
+            json!({"by": by(None)}),
+            json!({}),
+        ] {
+            let job = dispatch("another").await?;
+            let (status, body) = end(&job, action, asks).await?;
+            assert_eq!((status, &body["changed"]), (200, &json!(true)), "{body}");
+        }
+    }
+    hub.shutdown().await
+}
+
 #[tokio::test]
 async fn lists_and_pages() -> TestResult {
     let hub = TestHub::start().await?;

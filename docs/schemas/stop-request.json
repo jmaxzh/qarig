@@ -16,6 +16,10 @@
       ],
       "default": null
     },
+    "otherSession": {
+      "description": "Whether to end the job although another session dispatched it. Without it such a request\nis refused with `conflict`, when both sessions are known.",
+      "type": "boolean"
+    },
     "reason": {
       "description": "Why, for the record.",
       "type": [

@@ -265,6 +265,7 @@ pub fn finished_job(id: u64) -> JobView {
         waiting_for: None,
         last_rejection: None,
         stop: None,
+        dispatched_by: None,
         untrusted: JobUntrusted {
             final_message: Some("All tests passed.".to_owned()),
             ..JobUntrusted::default()

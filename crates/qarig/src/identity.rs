@@ -60,6 +60,11 @@ impl Environment {
             })
     }
 
+    /// The session that runs the CLI as jobs name it (`JobView.dispatchedBy`), if it is known.
+    pub fn session(&self) -> Option<String> {
+        self.claude_code_dispatcher()?.requester()
+    }
+
     fn claude_code_dispatcher(&self) -> Option<Dispatcher> {
         self.claude_code_session.as_ref().map(|session| Dispatcher {
             kind: DispatcherKind::ClaudeCode,

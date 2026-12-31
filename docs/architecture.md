@@ -15,7 +15,8 @@
   and stops jobs ([ADR 0026](adr/0026-qarig-real-device-acceptance.md)). The core stays general: any work can be dispatched.
 - Each job can use a different agent configuration: CLI, model, effort, instructions, MCP servers, skills, permissions.
 - Exclusive devices (an attached phone, a screen used for GUI automation) are never used by two jobs at once; a node's
-  owner can have a command report that a device is in use.
+  owner can have a command report that a device is in use. A job can have a whole machine to itself, for example to measure
+  ([ADR 0043](adr/0043-sharing-a-machine.md)).
 - A person sees at a glance what every job did, how long it took, whether it is quiet (possibly stuck) and the verdict.
 - Enough data, consistently keyed, for session analysis, cost analysis and A/B experiments.
 - No data loss and no double execution when the hub, a node or the network fails or restarts.

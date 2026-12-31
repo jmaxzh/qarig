@@ -230,12 +230,18 @@ pub struct Dispatcher {
 }
 
 impl Dispatcher {
+    /// The session as stop requests and `JobView.dispatchedBy` name it, `<kind>:<session id>`, or
+    /// `None` when it is unknown.
+    pub fn requester(&self) -> Option<String> {
+        self.session_id
+            .as_ref()
+            .map(|session| format!("{}:{session}", self.kind))
+    }
+
     /// The task a dispatch without an explicit task joins: `<kind>:<session id>`, or `None`
     /// when the session is unknown (the hub then creates a new task for the job).
     pub fn default_task_id(&self) -> Option<TaskId> {
-        self.session_id
-            .as_ref()
-            .map(|session| TaskId::new(format!("{}:{session}", self.kind)))
+        self.requester().map(TaskId::new)
     }
 }
 

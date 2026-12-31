@@ -4,6 +4,11 @@
   "description": "Parameters of `run_command`.",
   "type": "object",
   "properties": {
+    "alone": {
+      "description": "Whether nothing else of qarig may run on the machine meanwhile, for example because it\nmeasures time or memory. It waits for what runs there, and other jobs wait for it.",
+      "type": "boolean",
+      "default": false
+    },
     "apply": {
       "description": "With `local`: also write what the command changed into your checkout, unless you changed one\nof the files meanwhile.",
       "type": "boolean",

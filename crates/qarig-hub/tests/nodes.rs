@@ -209,6 +209,101 @@ async fn a_draining_node_gets_no_new_jobs() -> TestResult {
     hub.shutdown().await
 }
 
+async fn dispatch_with(hub: &TestHub, requires: Value) -> TestResult<u64> {
+    let (status, body) = hub
+        .api
+        .dispatch("tester", "x", json!({ "requires": requires }))
+        .await?;
+    if status != 201 {
+        return Err(format!("dispatch: {status} {body}").into());
+    }
+    body["job"].as_u64().ok_or_else(|| "no job id".into())
+}
+
+/// Takes the next job and accepts it. Without it in a heartbeat, it has ended.
+async fn accept_next(node: &mut FakeNode) -> TestResult<u64> {
+    let start = start_job(node).await?;
+    node.events(vec![KnownEvent::JobAccepted(JobAccepted {
+        job: start.job,
+        attempt: start.attempt,
+        lease_epoch: start.lease_epoch,
+    })])
+    .await?;
+    Ok(start.job.get())
+}
+
+/// A job that wants the machine to itself starts when what runs there has ended, before what was
+/// dispatched after it, and nothing starts next to it, also after a restart of the hub.
+#[tokio::test]
+async fn a_job_has_the_machine_to_itself() -> TestResult {
+    let hub = TestHub::start().await?;
+    let mut info = node_info(&[]);
+    info.max_parallel = 3;
+    let mut node = hub.node("node-a", info).await?;
+    let build = hub.api.dispatch_ok("tester", "build").await?;
+    assert_eq!(accept_next(&mut node).await?, build);
+    let measure = dispatch_with(&hub, json!({"alone": true})).await?;
+    let waiting = waits_for(&hub, measure, "machine_busy").await?;
+    assert_eq!(
+        (&waiting["node"], &waiting["heldBy"]),
+        (&json!("node-a"), &json!(build))
+    );
+    let later = hub.api.dispatch_ok("tester", "later").await?;
+    let waiting = waits_for(&hub, later, "machine_reserved").await?;
+    assert_eq!(waiting["heldBy"], measure);
+    node.no_command(QUIET).await?;
+
+    node.heartbeat(vec![]).await?;
+    assert_eq!(accept_next(&mut node).await?, measure);
+    let hub = hub.restart(DEFAULT_CONFIG).await?;
+    let mut spec = node.spec.clone();
+    // It sent two events: each job accepted.
+    spec.highest_seq = Some(2);
+    let start = hub.db()?.query_row(
+        "SELECT lease_epoch FROM attempts WHERE job = ?1",
+        [i64::try_from(measure)?],
+        |r| r.get::<_, i64>(0),
+    )?;
+    spec.running = vec![RunningAttempt {
+        job: JobId::new(measure),
+        attempt: qarig_protocol::ids::AttemptNo::FIRST,
+        lease_epoch: qarig_protocol::ids::LeaseEpoch::new(u64::try_from(start)?),
+        job_key: None,
+        phase: AttemptPhase::Running,
+        process: None,
+        session_id: None,
+        stop_requested: false,
+    }];
+    let running = spec.running.clone();
+    let mut node = connect(&hub, spec).await?;
+    node.heartbeat(running).await?;
+    let waiting = waits_for(&hub, later, "machine_reserved").await?;
+    assert_eq!(waiting["heldBy"], measure);
+    node.no_command(QUIET).await?;
+
+    node.heartbeat(vec![]).await?;
+    assert_eq!(start_job(&mut node).await?.job.get(), later);
+    hub.shutdown().await
+}
+
+/// While it waits for something else as well, here for the screen, the machine is not kept for it:
+/// other jobs start there.
+#[tokio::test]
+async fn a_machine_is_not_kept_for_a_job_that_cannot_start_soon() -> TestResult {
+    let hub = TestHub::start().await?;
+    let mut info = node_info(&["screen"]);
+    info.max_parallel = 3;
+    let mut node = hub.node("node-a", info).await?;
+    let click = dispatch_with(&hub, json!({"resources": ["screen"]})).await?;
+    assert_eq!(accept_next(&mut node).await?, click);
+    let measure = dispatch_with(&hub, json!({"resources": ["screen"], "alone": true})).await?;
+    let waiting = waits_for(&hub, measure, "resource").await?;
+    assert_eq!(waiting["heldBy"], click);
+    let build = hub.api.dispatch_ok("tester", "build").await?;
+    assert_eq!(start_job(&mut node).await?.job.get(), build);
+    hub.shutdown().await
+}
+
 /// Forgetting a node ends its connection and token, its attempts, and the queued jobs only
 /// it could run; the others go on. Its history stays.
 #[tokio::test]

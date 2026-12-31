@@ -20,4 +20,9 @@ platform: Platform | null,
 /**
  * Labels the node must carry (all of them).
  */
-labels: Array<Label>, };
+labels: Array<Label>, 
+/**
+ * Whether the job has the machine to itself: it starts when no other job runs there, and none
+ * starts there while it runs. For what measures time or memory. Its setup shares the machine.
+ */
+alone?: boolean, };
