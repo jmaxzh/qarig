@@ -39,17 +39,17 @@ use qarig_protocol::node::{
     Ack, ActiveMcpServer, ArtifactEvent, ArtifactKind, AskRemoval, AttemptPhase, Authenticate,
     Challenge, CheckEvidence, CheckResultEvent, CodeBundle, CodeChangesEvent, Collect, CollectItem,
     ContinueFrom, DroppedEvent, EventBatch, EventClass, EventEnvelope, ExitInfo, Heartbeat, Hello,
-    HubFrame, JobAccepted, JobFinished, JobKey, JobMessage, JobRejected, JobStarted, KeptDirectory,
-    KnownEvent, MessageResultEvent, NodeEvent, NodeFrame, NodeInfo, NodeSettings, NoticeEvent,
-    NoticeLevel, OsInfo, OtelEvent, OtelRecord, OtelSignal, OutboxStats, PROTOCOL_VERSION,
-    PauseReason, Probe, ProbeResult, ProcessEnd, ProcessIdentity, ProtocolVersion,
-    QuestionAnsweredEvent, QuestionEvent, RateLimitEvent, RejectCode, RejectHandling, RejectReason,
-    Rejected, RemovalAnswer, RemovalVerdict, RemoveDirectory, RepoInfo, ResourceInfo,
-    ResourceState, ResourceStatus, RunningAttempt, RuntimeCapabilities, RuntimeInfo, SavedFile,
-    SavedFilesEvent, SeriesDirectoryEvent, SessionInfoEvent, Software, StartJob, StepEvent,
-    StopJob, StopReason, StorageReport, StreamPosition, TurnEndedEvent, TurnStatus, UsageEvent,
-    UsageSummaryEvent, UsageTotalsEvent, UsedBy, Welcome, WorkDisk, decode_frame, encode_frame,
-    limits,
+    HubFrame, JobAccepted, JobFinished, JobKey, JobMessage, JobRejected, JobStarted, KeepRunning,
+    KeptDirectory, KnownEvent, LetGo, MessageResultEvent, NodeEvent, NodeFrame, NodeInfo,
+    NodeSettings, NoticeEvent, NoticeLevel, OsInfo, OtelEvent, OtelRecord, OtelSignal, OutboxStats,
+    PROTOCOL_VERSION, PauseReason, Probe, ProbeResult, ProcessEnd, ProcessIdentity,
+    ProtocolVersion, QuestionAnsweredEvent, QuestionEvent, RateLimitEvent, RejectCode,
+    RejectHandling, RejectReason, Rejected, RemovalAnswer, RemovalVerdict, RemoveDirectory,
+    RepoInfo, ResourceInfo, ResourceState, ResourceStatus, RunningAttempt, RuntimeCapabilities,
+    RuntimeInfo, SavedFile, SavedFilesEvent, SeriesDirectoryEvent, SessionInfoEvent, Software,
+    StartJob, StepEvent, StopJob, StopReason, StorageReport, StreamPosition, TurnEndedEvent,
+    TurnStatus, UsageEvent, UsageSummaryEvent, UsageTotalsEvent, UsedBy, Welcome, WorkDisk,
+    decode_frame, encode_frame, limits,
 };
 use qarig_protocol::steps::{
     FileChangeKind, PlanEntry, PlanEntryStatus, RawSpan, Step, StepKind, StepPayload, ToolKind,
@@ -822,6 +822,13 @@ fn hub_frames_round_trip() {
             places: true,
             save: vec!["{out}/result.json".into()],
             subdirectory: Some("web".into()),
+            keep: Some(KeepRunning {
+                series: JobId::new(1040),
+                for_s: 900,
+            }),
+        }),
+        HubFrame::LetGo(LetGo {
+            series: JobId::new(1040),
         }),
         HubFrame::Message(JobMessage {
             job,
@@ -871,6 +878,7 @@ fn hub_frames_round_trip() {
         "rejected",
         "ack",
         "start_job",
+        "let_go",
         "message",
         "stop_job",
         "collect",
@@ -1095,7 +1103,7 @@ fn mcp_command_entries_match_commands_and_argument_prefixes() {
 
 #[test]
 fn version_gating() {
-    assert_eq!(PROTOCOL_VERSION, ProtocolVersion::new(1, 13));
+    assert_eq!(PROTOCOL_VERSION, ProtocolVersion::new(1, 14));
     assert_eq!(
         KnownEvent::version_of("code_changes"),
         Some(ProtocolVersion::new(1, 13))

@@ -58,7 +58,7 @@ use qarig_protocol::node::blob::BlobRef;
 use qarig_protocol::node::limits::MAX_PATH_BYTES;
 use qarig_protocol::node::{
     ArtifactEvent, ArtifactKind, AttemptPhase, Collect, CollectItem, ContinueFrom, ExitInfo,
-    JobAccepted, JobFinished, JobKey, JobMessage, JobRejected, JobStarted, KnownEvent,
+    JobAccepted, JobFinished, JobKey, JobMessage, JobRejected, JobStarted, KeepRunning, KnownEvent,
     MessageResultEvent, NodeEvent, NoticeEvent, NoticeLevel, ProcessEnd, ProcessIdentity,
     QuestionAnsweredEvent, RateLimitEvent, RejectReason, RunningAttempt, SessionInfoEvent,
     StartJob, StepEvent, StopJob, StopReason, TurnEndedEvent, TurnStatus as WireTurnStatus,
@@ -70,8 +70,8 @@ use qarig_protocol::{Sha256Digest, Timestamp};
 use qarig_runtimes::io::{VerdictOutcome, limit_event_text, limit_raw_usage};
 use qarig_runtimes::{
     AgentSession, ApprovalPolicy, BillingMode, EventSink, Fork, JobDir, JobSpec, LaunchPlan,
-    RawArchive, RawHeader, Runtime, RuntimeError, SessionDetails, SessionEvent, SessionIo,
-    SessionRef, Steered, TranscriptUsage, TurnStatus,
+    LeftRunning, RawArchive, RawHeader, Runtime, RuntimeError, SessionDetails, SessionEvent,
+    SessionIo, SessionRef, Steered, TranscriptUsage, TurnStatus,
 };
 use rusqlite::params;
 use serde_json::{Map, Value};
@@ -93,6 +93,7 @@ use crate::store::{LaunchRow, NewEvent, epoch_i64, now_ms};
 use crate::worktree;
 
 mod collect;
+mod left;
 mod prepare;
 mod recover;
 mod saves;
@@ -174,6 +175,8 @@ struct Attempt {
     working_dir: Option<PathBuf>,
     finished_seq: Option<u64>,
     pending_collect: Vec<Collect>,
+    /// Whether what it leaves running stays open for the jobs that go on from it.
+    keep: Option<KeepRunning>,
     /// Messages for the agent, once it runs.
     messages: mpsc::UnboundedSender<JobMessage>,
 }
@@ -210,6 +213,10 @@ pub(crate) struct Executor {
     /// it is committed. The hub may send the `start_job` again until it knows: that must not
     /// start what it is about to hear was rejected.
     rejecting: Mutex<BTreeMap<u64, Option<u64>>>,
+    /// What commands left running, for those that go on from them. Locked after `attempts`.
+    left: Mutex<Vec<left::Left>>,
+    /// Held while such programs are ended.
+    ending_left: tokio::sync::Mutex<()>,
     /// Held while evidence is uploaded.
     uploading_evidence: tokio::sync::Mutex<()>,
 }
@@ -305,6 +312,8 @@ struct End {
     quota_end: Option<Vec<RateLimitSnapshot>>,
     /// Where the job's checks stand.
     checks: Vec<CheckOutcome>,
+    /// What the command started that still runs and is to stay open.
+    left: Option<qarig_platform::ProcessTree>,
 }
 
 impl End {
@@ -323,6 +332,7 @@ impl End {
             tree_gone: true,
             quota_end: None,
             checks: Vec::new(),
+            left: None,
         }
     }
 }
@@ -455,6 +465,8 @@ impl Executor {
             noticed: Mutex::new(HashSet::new()),
             lingering: Mutex::new(BTreeMap::new()),
             rejecting: Mutex::new(BTreeMap::new()),
+            left: Mutex::new(Vec::new()),
+            ending_left: tokio::sync::Mutex::new(()),
             uploading_evidence: tokio::sync::Mutex::new(()),
         })
     }
@@ -604,6 +616,7 @@ impl Executor {
         {
             task.abort();
         }
+        self.drop_left();
     }
 
     /// Waits for every attempt task to end (tests).
@@ -848,6 +861,7 @@ impl Executor {
             working_dir: None,
             finished_seq: None,
             pending_collect: Vec::new(),
+            keep: command.keep,
             messages,
         };
         if !self.take(attempt) {
@@ -956,7 +970,7 @@ impl Executor {
             return;
         }
         let link = telemetry.as_ref().map(Registration::session_link);
-        let end = self
+        let mut end = self
             .run_launched(ids, *prepared, link, stop, &mut messages)
             .await;
         // What came too late.
@@ -974,9 +988,12 @@ impl Executor {
             .exit
             .as_ref()
             .is_none_or(|exit| exit.end != ProcessEnd::NotStarted);
-        let tree_gone = end.tree_gone;
+        let left = end.left.take();
+        // What stays open may still write.
+        let tree_gone = end.tree_gone && left.is_none();
         // From before the hub can start a job that goes on from this one.
         let using = self.hold(ids.epoch).await;
+        self.take_left(ids, left).await;
         self.finish(ids, end).await;
         // A command used no account's quota.
         if command.agent.definition.runtime != RuntimeId::Command {
@@ -1024,6 +1041,11 @@ impl Executor {
         } = prepared;
         let stop_requested_now =
             |stop: &watch::Receiver<Option<StopRequest>>| stop.borrow().is_some();
+        let left = LeftRunning::default();
+        let keep = self
+            .attempts()
+            .get(&ids.epoch.get())
+            .is_some_and(|a| a.command && a.keep.is_some());
         let header = RawHeader::new(ids.job, ids.attempt, ids.epoch, runtime.id());
         let archive =
             match RawArchive::create(&dir.raw_archive(), &header, self.ctx.redactor().clone()) {
@@ -1071,6 +1093,7 @@ impl Executor {
             archive: archive.clone(),
             approvals: ApprovalPolicy::for_job(&spec),
             redactor: self.ctx.redactor().clone(),
+            left: keep.then(|| left.clone()),
         };
         let started = Instant::now();
         let mut session = match runtime.start(plan, io).await {
@@ -1458,6 +1481,7 @@ impl Executor {
             error: (!errors.is_empty()).then(|| errors.join("; ")),
             tree_gone,
             quota_end: self.ctx.rate_limits_of(&runtime_id),
+            left: left.take(),
         }
     }
 

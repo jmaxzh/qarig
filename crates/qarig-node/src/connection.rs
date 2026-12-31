@@ -515,6 +515,7 @@ impl Connector {
                     paused = ?settings.paused_reason, "the hub changed this node's settings");
                 *interval = heartbeat_interval(settings.heartbeat_interval_s);
             }
+            HubFrame::LetGo(series) if compatible => self.executor.let_go(series),
             HubFrame::RemovalAnswer(answer) => self.ctx.hub.answered(answer),
             HubFrame::RemoveDirectory(remove) if compatible => {
                 kept::remove_named(&self.ctx, &self.executor, &remove.path);

@@ -50,7 +50,7 @@
       }
     },
     "hold": {
-      "description": "Keep `resources` between this command and the ones that go on from it (`in`), so that nobody\nelse gets the screen while you look at the result. They are free 15 minutes after the last one\nended, or at once with `release_resources`.",
+      "description": "Keep `resources`, and open what the command leaves running, for the ones that go on from it\n(`in`), so that the window is still there and nobody else gets the screen while you look at the\nresult. It is over 15 minutes after the last one ended, or at once with `release_resources`.",
       "type": "boolean",
       "default": false
     },

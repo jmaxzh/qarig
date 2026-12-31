@@ -37,8 +37,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 pub use commands::{
-    CodeBundle, Collect, CollectItem, ContinueFrom, JobKey, JobMessage, NodeSettings, Probe,
-    StartJob, StopJob, StopReason,
+    CodeBundle, Collect, CollectItem, ContinueFrom, JobKey, JobMessage, KeepRunning, LetGo,
+    NodeSettings, Probe, StartJob, StopJob, StopReason,
 };
 pub use events::{
     Ack, ActiveMcpServer, ArtifactEvent, ArtifactKind, CheckEvidence, CheckResultEvent,
@@ -70,7 +70,7 @@ pub const NODE_WS_PATH: &str = "/v1/node";
 pub const DEFAULT_NODE_PORT: u16 = 7601;
 
 /// The protocol version this crate implements.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(1, 13);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(1, 14);
 
 /// Byte and count limits of the node protocol (`docs/protocol.md` §10).
 pub mod limits {
@@ -270,6 +270,8 @@ pub enum HubFrame {
     RemovalAnswer(RemovalAnswer),
     /// Remove a directory that stays (protocol 1.11).
     RemoveDirectory(RemoveDirectory),
+    /// End what the commands of a series left running (protocol 1.14).
+    LetGo(LetGo),
 }
 
 /// Errors when encoding or decoding a frame.

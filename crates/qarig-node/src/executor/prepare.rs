@@ -178,6 +178,7 @@ impl Executor {
                 ),
             ));
         }
+        self.make_way(command).await;
         if let Some(setup) = &command.setup {
             self.check_ended(setup)?;
         }
@@ -520,7 +521,8 @@ impl Executor {
                 from.job
             )));
         }
-        if self.may_run(&row) {
+        // What is kept open for this job is no obstacle.
+        if self.may_run(&row) && !self.keeps(from.lease_epoch) {
             return Err(later(format!(
                 "processes of job {} may still run on this node",
                 from.job

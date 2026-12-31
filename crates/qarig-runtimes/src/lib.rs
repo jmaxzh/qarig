@@ -78,7 +78,8 @@ pub use error::RuntimeError;
 pub use fingerprint::{FingerprintInput, InputFormat};
 pub use info::{BillingMode, LoginState, QuotaSnapshot, RuntimeInfo};
 pub use io::{
-    EventSink, SessionDetails, SessionEvent, SessionExit, SessionIo, StepDraft, TurnEnd, TurnStatus,
+    EventSink, LeftRunning, SessionDetails, SessionEvent, SessionExit, SessionIo, StepDraft,
+    TurnEnd, TurnStatus,
 };
 pub use job::{FILES_ENV_VAR, Fork, JobDir, JobSpec, OUT_ENV_VAR, Places, TelemetryEndpoint};
 pub use plan::{EnvValue, LaunchPlan, PlannedCopy, PlannedFile, SecretSource};

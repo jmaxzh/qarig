@@ -417,6 +417,19 @@ Version 1.13 ([ADR 0041](adr/0041-heavy-work-elsewhere.md)):
   It holds `refs/qarig/changes/sent` (the commit sent along), `refs/qarig/changes/now` (every file as the job left it, on top of the commit that was checked out
   then) and below `refs/qarig/changes/` the branches (`heads/`), tags (`tags/`) and stashes (`stash/`) made there. It builds on `code.requires`.
 
+### 5.14 What 1.14 adds
+
+Version 1.14 ([ADR 0044](adr/0044-programs-stay-with-the-screen.md)):
+
+| Where | What |
+|---|---|
+| `start_job` | `keep`: `{series, forS}`, for a command whose series (`series` is its first job) holds devices. What the command leaves running stays open instead of ending with it; the attempt ends as always, with `treeGone: true` |
+| `let_go` | Hub → node: `{series}`. The node ends what the commands of the series left running, and keeps nothing of one that still runs. Sent before the devices are given to anybody else; not repeated |
+
+- The node also ends such programs `forS` seconds after the last attempt of the series ended, before it prepares a job that needs one of the devices and is not of the series, before other code
+  comes into their directory (`code`, or `continues.ref`), and when the node program stops or starts again.
+- Nothing is kept of an attempt that was stopped or timed out.
+
 ## 6. Node → hub: the outbox
 
 ### 6.1 Streams, generations, sequence numbers
@@ -685,6 +698,7 @@ gets a `start_job` with an epoch it knows, but with another key, does not take i
 | `config` | `acceptsNewWork`, `pausedReason`, `heartbeatIntervalS` | |
 | `removal_answer` | 1.11. `question`, `verdict` (`free`, `needed`, `unknown`, `later`), `job` (the one that needs the directory, or is not known), `endedMsAgo` (since the last of the jobs finished, by the hub's clock: the directory's age is no more than that), `directories` | |
 | `remove_directory` | 1.11. `path`: one of `storage.kept` that a person named. The node looks again; its age, use, changes and repositories still keep it | `storage` |
+| `let_go` | 1.14. `series`: the first job of a series whose devices are free for others (§5.14) | — |
 
 Workspaces:
 

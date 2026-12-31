@@ -376,9 +376,9 @@ pub struct RunCommandParams {
     /// what it printed and made, then say with `review_check` what you found for each.
     #[serde(default)]
     pub checks: Vec<CheckSpec>,
-    /// Keep `resources` between this command and the ones that go on from it (`in`), so that nobody
-    /// else gets the screen while you look at the result. They are free 15 minutes after the last one
-    /// ended, or at once with `release_resources`.
+    /// Keep `resources`, and open what the command leaves running, for the ones that go on from it
+    /// (`in`), so that the window is still there and nobody else gets the screen while you look at the
+    /// result. It is over 15 minutes after the last one ended, or at once with `release_resources`.
     #[serde(default)]
     pub hold: bool,
     /// A short title for the board.

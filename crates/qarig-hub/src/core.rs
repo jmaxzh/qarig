@@ -607,6 +607,7 @@ pub(crate) fn narrow_frame(frame: HubFrame, protocol: Option<ProtocolVersion>) -
             collect.items.retain(|item| item.introduced_in() <= version);
             (!collect.items.is_empty()).then_some(HubFrame::Collect(collect))
         }
+        HubFrame::LetGo(_) if protocol? < ProtocolVersion::new(1, 14) => None,
         other => Some(other),
     }
 }
@@ -697,6 +698,13 @@ mod tests {
             Some(vec![CollectItem::RawOutput, CollectItem::Transcript])
         );
         assert_eq!(items(narrow_frame(all, None)), None);
+        let let_go = HubFrame::LetGo(qarig_protocol::node::LetGo {
+            series: JobId::new(7),
+        });
+        for (minor, sent) in [(13, false), (14, true)] {
+            let version = Some(ProtocolVersion::new(1, minor));
+            assert_eq!(narrow_frame(let_go.clone(), version).is_some(), sent);
+        }
         assert!(
             narrow_frame(
                 collect(vec![CollectItem::Otel]),

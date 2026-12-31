@@ -10,7 +10,7 @@ description: How to work on the user's other machines with qarig - run builds, t
 1. **Work goes through qarig.** It queues for the screen and the phone, keeps the output and tidies up afterwards. It does not see
    what goes around it, so two sessions end up on one machine and spoil each other's results. Connect directly only to look.
 2. **A job is the work itself.** Do not reserve a machine with a job that waits while you work there another way. Ask for what the
-   work uses: whatever opens a window needs `--resource screen`, with `--hold` when you look at the result before the next command.
+   work uses: whatever opens a window needs `--resource screen`, with `--hold` when you look at the result before the next command: without it the window closes when the command ends.
    What measures speed or memory needs `--alone`: a build next to it spoils the numbers. Others wait meanwhile, so split a long
    series into several jobs.
 3. **What a job makes stays with the job.** Send files with `--file`, fetch results with `--save`: qarig can then remove what is left.
@@ -40,7 +40,7 @@ qarig run --node NAME --repo REPO --shell -- 'git log | sort' the machine's shel
 qarig run --in JOB ... -- PROGRAM                             the next round, in the same directory with the same files
 qarig run ... --resource screen --hold --check "A1=..." --save '{out}/a.png' -- PROGRAM
 qarig review JOB A1 passed --reason "what you saw" --untested "" --evidence a.png
-qarig release JOB                                             let others use the screen as soon as you are done
+qarig release JOB                                             close what you left open and let others use the screen, as soon as you are done
 qarig dispatch --agent AGENT --repo REPO --ref REF --prompt-file FILE --check "A1=..."
 qarig wait JOB --attention                                    returns when it ended or needs you; do not look in between
 qarig report JOB --out DIR                                    results and evidence

@@ -5,11 +5,15 @@
 //! series: jobs of the series pass, others wait. It goes [`HOLD_MS`] after the last job of the
 //! series ended, or when it is released. A job that only waits in the queue does not keep it: it
 //! may wait for something else for hours.
+//!
+//! As long as the hold lasts, the node also keeps open what the commands of the series left
+//! running (ADR 0044).
 
 use std::collections::BTreeMap;
 
 use qarig_protocol::api::HoldView;
 use qarig_protocol::ids::{JobId, ResourceName};
+use qarig_protocol::node::{HubFrame, KeepRunning, LetGo};
 use rusqlite::{Connection, params};
 
 use crate::core::{Effects, Fail};
@@ -66,6 +70,22 @@ pub(crate) fn assigned(conn: &Connection, job: &JobCore, node: &str, now: i64) -
     Ok(())
 }
 
+/// What a command's node is told: what it leaves running stays open while its series has a hold.
+pub(crate) fn keep(conn: &Connection, job: &JobCore) -> Result<Option<KeepRunning>, Fail> {
+    if !job.is_command() || crate::setup::is(job) {
+        return Ok(None);
+    }
+    let held: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM holds WHERE series = ?1)",
+        [i64_of(job.series)],
+        |r| r.get(0),
+    )?;
+    Ok(held.then(|| KeepRunning {
+        series: JobId::new(job.series),
+        for_s: u32::try_from(HOLD_MS / 1000).unwrap_or(u32::MAX),
+    }))
+}
+
 /// The latest job of a series ended: the time runs from now. One that was cancelled in the queue
 /// never was the latest.
 pub(crate) fn job_ended(
@@ -86,9 +106,9 @@ pub(crate) fn job_ended(
 /// Lets go of what nobody came back for.
 pub(crate) fn expire(conn: &Connection, fx: &mut Effects, now: i64) -> Result<(), Fail> {
     let mut stmt = conn.prepare_cached(&format!(
-        "DELETE FROM holds AS h WHERE h.expires_at_ms <= ?1 AND NOT {RUNS} RETURNING node, job"
+        "DELETE FROM holds AS h WHERE h.expires_at_ms <= ?1 AND NOT {RUNS} RETURNING node, job, series"
     ))?;
-    let gone = stmt.query_map([now], |r| Ok((r.get::<_, String>(0)?, u64_of(r.get(1)?))))?;
+    let gone = stmt.query_map([now], gone)?;
     freed(fx, gone.collect::<Result<_, _>>()?);
     Ok(())
 }
@@ -104,9 +124,10 @@ pub(crate) fn release(conn: &Connection, fx: &mut Effects, job: u64) -> Result<b
         "UPDATE jobs SET hold = 0 WHERE coalesce(series, id) = ?1",
         [i64_of(series)],
     )?;
-    let mut stmt = conn.prepare("DELETE FROM holds WHERE series = ?1 RETURNING node, job")?;
-    let gone: Vec<(String, u64)> = stmt
-        .query_map([i64_of(series)], |r| Ok((r.get(0)?, u64_of(r.get(1)?))))?
+    let mut stmt =
+        conn.prepare("DELETE FROM holds WHERE series = ?1 RETURNING node, job, series")?;
+    let gone: Vec<Gone> = stmt
+        .query_map([i64_of(series)], gone)?
         .collect::<Result<_, _>>()?;
     let any = !gone.is_empty();
     freed(fx, gone);
@@ -114,8 +135,30 @@ pub(crate) fn release(conn: &Connection, fx: &mut Effects, job: u64) -> Result<b
     Ok(any)
 }
 
-fn freed(fx: &mut Effects, gone: Vec<(String, u64)>) {
-    for (node, job) in gone {
+/// A hold that is over.
+struct Gone {
+    node: String,
+    job: u64,
+    series: u64,
+}
+
+fn gone(r: &rusqlite::Row<'_>) -> rusqlite::Result<Gone> {
+    Ok(Gone {
+        node: r.get(0)?,
+        job: u64_of(r.get(1)?),
+        series: u64_of(r.get(2)?),
+    })
+}
+
+fn freed(fx: &mut Effects, gone: Vec<Gone>) {
+    for Gone { node, job, series } in gone {
+        // Before whoever gets the device now. A node that is not there ends them by itself.
+        fx.send(
+            &node,
+            HubFrame::LetGo(LetGo {
+                series: JobId::new(series),
+            }),
+        );
         fx.nodes.insert(node);
         fx.job(job);
         fx.kick = true;

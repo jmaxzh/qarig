@@ -205,8 +205,8 @@ pub struct RunRequest {
     /// ([`super::ReviewCheckRequest`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<CheckSpec>,
-    /// Whether `resources` stay with this command and those that go on from it (`in`) between two of
-    /// them, until 15 minutes after the last one ended or `POST /jobs/{job}/release`. With `in` they
+    /// Whether `resources`, and the programs the commands leave open, stay with this command and those
+    /// that go on from it (`in`) between two of them, until 15 minutes after the last one ended or `POST /jobs/{job}/release`. With `in` they
     /// and this are taken over from a job that has it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hold: bool,

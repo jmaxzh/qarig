@@ -101,6 +101,32 @@ pub struct StartJob {
     /// `code`; a job that goes on without `code` runs where the earlier one ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subdirectory: Option<String>,
+    /// What the command leaves running stays open for the commands that go on from it (protocol
+    /// 1.14): its devices are kept for them. `None`: nothing of a job outlives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep: Option<KeepRunning>,
+}
+
+/// How long the programs a command leaves running stay open (protocol 1.14). They end with
+/// `let_go`, with the time, before a job of another series that needs one of the command's devices
+/// starts, and with the node program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct KeepRunning {
+    /// The first job of the series: the jobs that go on from each other.
+    pub series: JobId,
+    /// How long after the last job of the series they stay, in seconds, when the node hears
+    /// nothing from the hub.
+    pub for_s: u32,
+}
+
+/// The devices of a series are free for others (protocol 1.14): the node ends the programs its
+/// commands left running, and keeps none of a command of it that still runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LetGo {
+    /// The first job of the series.
+    pub series: JobId,
 }
 
 /// A commit that is not on the repository's remote (protocol 1.5).

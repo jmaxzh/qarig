@@ -491,6 +491,7 @@ fn start_job_in(work: &Path, job: u64, epoch: u64, permissions: Permissions) -> 
         continues: None,
         code: None,
         subdirectory: None,
+        keep: None,
         files: vec![],
         setup: None,
         places: false,
@@ -627,6 +628,7 @@ fn stop(job: u64, epoch: u64) -> StopJob {
     }
 }
 
+mod left;
 mod places;
 mod worktrees;
 
