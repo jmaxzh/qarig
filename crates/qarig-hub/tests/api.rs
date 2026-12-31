@@ -623,6 +623,11 @@ async fn stop_and_cancel() -> TestResult {
 #[tokio::test]
 async fn only_its_own_session_ends_a_job() -> TestResult {
     let hub = TestHub::start().await?;
+    // It can run them and is away, so they stay in the queue.
+    hub.node("win-laptop", node_info(&[]))
+        .await?
+        .close()
+        .await?;
     let by = |session: Option<&str>| json!({"kind": "claude-code", "sessionId": session, "turnId": null});
     let dispatch = async |title: &str| -> TestResult<serde_json::Value> {
         let extra = json!({"title": title, "dispatcher": by(Some("s1"))});

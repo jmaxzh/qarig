@@ -257,6 +257,8 @@ async fn a_job_has_the_machine_to_itself() -> TestResult {
     assert_eq!(accept_next(&mut node).await?, measure);
     let hub = hub.restart(DEFAULT_CONFIG).await?;
     let mut spec = node.spec.clone();
+    // It sent two events: each job accepted.
+    spec.highest_seq = Some(2);
     let start = hub.db()?.query_row(
         "SELECT lease_epoch FROM attempts WHERE job = ?1",
         [i64::try_from(measure)?],
