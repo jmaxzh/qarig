@@ -34,7 +34,7 @@ The machine the work is dispatched from ran full again, a day after heavy work c
 
 - No new version of the protocol or of a database. A hub before 1.13 does not understand `code_changes`: the copy is on the node only.
 - After 30 days changes nobody fetched are gone. Before, they stayed until somebody looked at the machine, which nobody did.
-- A person who names a directory (`node remove-dir`) no longer hears that changes keep it: they are kept elsewhere.
+- A person who names a directory (`node remove-dir`) hears that changes keep it only when the hub does not know the jobs that worked there: nobody would find the copy.
 - What only `.git/info/exclude` or the user's own ignore file hides is kept as well.
 - A first copy compares every file with the commit, about as long as the check before a removal took already.
 

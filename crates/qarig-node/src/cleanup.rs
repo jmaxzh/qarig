@@ -335,8 +335,19 @@ async fn examine(
     if executor.uses(&row.path) {
         return Err(Stays::InTime);
     }
-    asking::check_hub(ctx, &[&row.path], &uses, age, doubt).await?;
+    if kept.is_none() {
+        asking::check_hub(ctx, &[&row.path], &uses, age, doubt).await?;
+    }
     if let Some((from, changes)) = kept {
+        // Whoever looks for them asks the hub, so it has to know the jobs, also when a person named the directory.
+        asking::check_hub(ctx, &[&row.path], &uses, age, Doubt::KeepsIfAsked)
+            .await
+            .map_err(|stays| match stays {
+                Stays::Because(why) => keep(format!(
+                    "it has changes, and nobody would find them again: {why}"
+                )),
+                other => other,
+            })?;
         let told: Vec<AttemptIds> = uses
             .iter()
             .filter(|used| !used.is_foreign())

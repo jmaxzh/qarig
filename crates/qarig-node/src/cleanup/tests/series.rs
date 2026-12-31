@@ -319,16 +319,10 @@ async fn a_person_can_remove_what_the_hub_does_not_know() {
         let reason = f.reason(path).unwrap_or_default();
         assert!(reason.contains("earlier registration"), "{reason}");
     }
-    assert_eq!(f.named(&changed).await, None);
-    assert!(!changed.exists());
-    let kept: i64 = check(f.ctx.store.with_conn(|conn| {
-        conn.query_row(
-            "SELECT count(*) FROM kept_code WHERE worktree = 2 AND path IS NOT NULL",
-            [],
-            |r| r.get(0),
-        )
-    }));
-    assert_eq!(kept, 1);
+    // Its changes would be on this machine only, where nobody looks.
+    let refused = f.named(&changed).await.unwrap_or_default();
+    assert!(refused.contains("it has changes"), "{refused}");
+    assert!(changed.join("new.txt").is_file());
     // Used again since the list was made.
     f.sql(&format!(
         "UPDATE launches SET ended_at_ms = {} WHERE lease_epoch = 10",
