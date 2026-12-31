@@ -100,6 +100,8 @@ pub(crate) struct Needs {
     pub installs: bool,
     /// Whether it is a command, not an agent.
     pub command: bool,
+    /// The series it belongs to, which may hold devices; `None` for a job that is not made yet.
+    pub of_series: Option<u64>,
     /// Whether steps run before the agent starts, on the same node.
     pub setup: bool,
     /// Whether only those steps are to start now: they need none of the devices, nor a place
@@ -172,6 +174,7 @@ impl Needs {
             code_changes: false,
             installs: false,
             command: def.runtime == RuntimeId::Command,
+            of_series: None,
             setup: false,
             setup_only: false,
             model: def.model.clone(),
@@ -464,6 +467,8 @@ pub(crate) struct NodeState {
     pub commands: u32,
     /// Resources with an unreleased lease, and the job holding each.
     pub leased: HashMap<String, u64>,
+    /// Resources that stay with a series of commands.
+    pub held: HashMap<String, crate::holds::Holder>,
     /// Resource states from its latest heartbeat and the probe results since
     /// ([`crate::core::NodeLive::take_heartbeat_resources`]).
     pub resources: HashMap<String, (ResourceState, Option<u64>)>,
@@ -762,6 +767,11 @@ pub(crate) fn availability(
         if let Some(job) = state.leased.get(resource.as_str()) {
             return Err(Block::Resource(resource.to_string(), Some(*job)));
         }
+        if let Some(holder) = state.held.get(resource.as_str())
+            && needs.of_series != Some(holder.series)
+        {
+            return Err(Block::Resource(resource.to_string(), Some(holder.job)));
+        }
         if state.locked.contains(resource.as_str()) {
             return Err(Block::Locked(resource.to_string()));
         }
@@ -957,7 +967,8 @@ fn own_needs(conn: &Connection, job: &JobCore) -> Result<Option<Needs>, Fail> {
         return Ok(None);
     };
     let mut needs = Needs::new(&def, job.requires(), &workspace, job.target_node.as_deref());
-    needs.checks = !crate::reports::specs(conn, job.id)?.is_empty();
+    needs.checks = !job.is_command() && !crate::reports::specs(conn, job.id)?.is_empty();
+    needs.of_series = Some(job.series);
     needs.continues = job.continues.is_some();
     needs.files = crate::files::any(conn, job.id)?;
     needs.code_changes =
@@ -1091,6 +1102,11 @@ pub(crate) fn node_states(
         let (node, resource, job) = row?;
         if let Some(state) = states.get_mut(&node) {
             state.leased.insert(resource, u64_of(job));
+        }
+    }
+    for (node, resource, holder) in crate::holds::all(conn)? {
+        if let Some(state) = states.get_mut(&node) {
+            state.held.insert(resource, holder);
         }
     }
     let now = now_ms();
@@ -1407,6 +1423,7 @@ pub(crate) fn assign_to(
             ],
         )?;
     }
+    crate::holds::assigned(tx, job, node, now)?;
     tx.execute(
         "UPDATE jobs SET attempts = ?2 WHERE id = ?1",
         params![i64_of(job.id), attempt],
@@ -1544,6 +1561,7 @@ pub(crate) fn tick(core: &Core, at: Instant) -> Result<(), Fail> {
         crate::messages::note_offline(core, tx, fx, now)?;
         quiet(core, tx, fx, now)?;
         timeouts(core, tx, fx, now)?;
+        crate::holds::expire(tx, fx, now)?;
         Ok(())
     })?;
     if let Ok(mut logins) = core.logins.lock() {

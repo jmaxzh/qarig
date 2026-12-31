@@ -9,6 +9,14 @@
       "type": "boolean",
       "default": false
     },
+    "checks": {
+      "description": "What you want to find out with it, as for `dispatch_job`. The exit code decides nothing: look at\nwhat it printed and made, then say with `review_check` what you found for each.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/CheckSpec"
+      }
+    },
     "client_request_id": {
       "description": "Idempotency key for a retried call: use a UUID.",
       "anyOf": [
@@ -35,6 +43,11 @@
       "items": {
         "type": "string"
       }
+    },
+    "hold": {
+      "description": "Keep `resources` between this command and the ones that go on from it (`in`), so that nobody\nelse gets the screen while you look at the result. They are free 15 minutes after the last one\nended, or at once with `release_resources`.",
+      "type": "boolean",
+      "default": false
     },
     "in": {
       "description": "An ended job to go on from, instead of `node`, `workspace` and `repo`: on its machine, in\nits directory as it is, with the files it got. For the next round of the same work.",
@@ -172,6 +185,30 @@
     "command"
   ],
   "$defs": {
+    "CheckId": {
+      "description": "The id of a check in its job, for example `A1`: `[A-Za-z0-9._-]{1,32}`.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{1,32}$"
+    },
+    "CheckSpec": {
+      "description": "One thing a job has to find out, for example \"close the tab and open it again: still\nsigned in\".",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The check's id, unique in the job, for example `A1`.",
+          "$ref": "#/$defs/CheckId"
+        },
+        "title": {
+          "description": "What has to hold, in one sentence (at most 500 bytes).",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title"
+      ]
+    },
     "ClientRequestId": {
       "description": "An idempotency key chosen by the client for a dispatch. Dispatching twice with the\nsame key returns the first job.",
       "type": "string"

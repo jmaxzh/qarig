@@ -4,6 +4,13 @@
   "description": "`POST /api/v1/commands`: run a command on a node, without an agent. The answer is a\n[`DispatchResponse`]: the command is a job like any other, with the agent `command`.",
   "type": "object",
   "properties": {
+    "checks": {
+      "description": "What to find out with it, as for a dispatch. Nobody but the caller can tell: the exit code decides\nnothing, and each check counts as not tested until the caller says what it found\n([`super::ReviewCheckRequest`]).",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/CheckSpec"
+      }
+    },
     "clientRequestId": {
       "description": "Idempotency key, as for a dispatch.",
       "anyOf": [
@@ -33,6 +40,10 @@
       "items": {
         "$ref": "#/$defs/JobFile"
       }
+    },
+    "hold": {
+      "description": "Whether `resources` stay with this command and those that go on from it (`in`) between two of\nthem, until 15 minutes after the last one ended or `POST /jobs/{job}/release`. With `in` they\nand this are taken over from a job that has it.",
+      "type": "boolean"
     },
     "in": {
       "description": "An ended job to go on from: on its node, in its directory as it is, with its files.\nInstead of `node` and `workspace`.",
@@ -145,6 +156,30 @@
     "dispatcher"
   ],
   "$defs": {
+    "CheckId": {
+      "description": "The id of a check in its job, for example `A1`: `[A-Za-z0-9._-]{1,32}`.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{1,32}$"
+    },
+    "CheckSpec": {
+      "description": "One thing a job has to find out, for example \"close the tab and open it again: still\nsigned in\".",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The check's id, unique in the job, for example `A1`.",
+          "$ref": "#/$defs/CheckId"
+        },
+        "title": {
+          "description": "What has to hold, in one sentence (at most 500 bytes).",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title"
+      ]
+    },
     "ClientRequestId": {
       "description": "An idempotency key chosen by the client for a dispatch. Dispatching twice with the\nsame key returns the first job.",
       "type": "string"

@@ -49,6 +49,8 @@ agent's built-in sub-agents are simpler. If you need a hosted service or multi-u
   directory there. After the next edit `qarig run --in 57 --local -- pnpm test` goes on where the dependencies are installed. What the command changed in
   the code is listed, and `qarig apply 57` writes it into your checkout, or nothing if you changed the same file. Nothing can be pushed from there,
   and whatever is replaced is kept for 30 days.
+- **Work there yourself, and still have a report.** `qarig run --check "A1=..."` lists what you want to find out with a command, and `qarig review 57 A1 passed --reason "..."
+  --untested "" --evidence shot.png` says what you found. With `--resource screen --hold` the screen stays yours between two commands, for 15 minutes.
 - **Never two jobs on one screen.** Jobs say what they need (`screen`, `phone`, `platform = "macos"`), and qarig queues
   them until it is free. A command of yours can tell the node that a device is in use by you
   ([how](#screens-and-phones)).

@@ -86,6 +86,10 @@ pub async fn run(cli: Cli, env: Environment) -> Result<u8, Failure> {
             let client = Home::locate()?.api_client()?;
             jobs::review(&client, &env, args, out).await
         }
+        Command::Release(args) => {
+            let client = Home::locate()?.api_client()?;
+            jobs::release(&client, args, out).await
+        }
         Command::Answer(args) => {
             let client = Home::locate()?.api_client()?;
             jobs::answer(&client, &env, args, out).await

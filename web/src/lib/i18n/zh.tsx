@@ -253,7 +253,7 @@ export const zh: Messages = {
     priority: (n) => `优先级 ${n}`,
     resourceLocked: '锁着，需要有人解锁',
     resourceState: { free: '空闲', held: '占用中', busy: '有人在用', missing: '没找到', unknown: '状态未知' },
-    heldBy: (job) => <>{job} 在用</>,
+    heldBy: (job, until) => (until === null ? <>{job} 在用</> : <>留给 {job} 的下一条命令，到 {until}</>),
     quotaWindow: (runtime, minutes) => {
       if (minutes === null) return `${before(runtime)}额度`;
       if (minutes === 1_440) return `${before(runtime)}每日额度`;

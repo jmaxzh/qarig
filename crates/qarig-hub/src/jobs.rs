@@ -12,7 +12,7 @@ use qarig_protocol::domain::{
     SetupPlan, SetupStep, SnapshotRequirements, VerdictMode, WorkspaceSpec, model_name_problem,
 };
 use qarig_protocol::ids::{
-    AgentName, AttemptNo, ClientRequestId, JobId, LeaseEpoch, NodeName, TaskId,
+    AgentName, AttemptNo, ClientRequestId, JobId, LeaseEpoch, NodeName, ResourceName, TaskId,
 };
 use qarig_protocol::node::blob::BlobRef;
 use qarig_protocol::node::limits::{MAX_FRAME_BYTES, MAX_PROMPT_BYTES};
@@ -26,6 +26,7 @@ use crate::agents::{self, Built, Bundle};
 use crate::blobs;
 use crate::core::{Core, Effects, Fail};
 use crate::files;
+use crate::holds;
 use crate::reports;
 use crate::saved;
 use crate::sched::{self, Needs, NodeCaps};
@@ -215,6 +216,7 @@ pub(crate) fn dispatch(core: &Core, request: DispatchRequest) -> Result<Dispatch
             files: &request.files,
             save: &[],
             before: before.as_ref(),
+            hold: false,
         },
     )
 }
@@ -253,6 +255,7 @@ pub(crate) fn run(core: &Core, request: &RunRequest) -> Result<Dispatched, Fail>
         return refuse("timeoutS", "timeoutS must be at least 1");
     }
     saved::check(&request.save)?;
+    reports::check_specs(&request.checks)?;
     if let Some(why) = request
         .subdirectory
         .as_deref()
@@ -270,6 +273,7 @@ pub(crate) fn run(core: &Core, request: &RunRequest) -> Result<Dispatched, Fail>
             workspace: workspace.clone(),
             task: None,
             continues: None,
+            held: None,
         },
         (Some(job), None, None) => core.read(|conn| run_in(conn, job.get()))?,
         (Some(_), ..) => {
@@ -281,7 +285,8 @@ pub(crate) fn run(core: &Core, request: &RunRequest) -> Result<Dispatched, Fail>
             );
         }
         (None, None, Some(workspace)) => {
-            let mut needs = run_needs(request, workspace, false, None)?;
+            let mut needs =
+                run_needs(request, run_requires(request, None), workspace, false, None)?;
             needs.node = None;
             let (node, why) = core
                 .read(|conn| sched::choose(core, conn, &needs))?
@@ -297,6 +302,7 @@ pub(crate) fn run(core: &Core, request: &RunRequest) -> Result<Dispatched, Fail>
                 workspace: workspace.clone(),
                 task: None,
                 continues: None,
+                held: None,
             }
         }
         (None, _, None) => {
@@ -346,9 +352,17 @@ pub(crate) fn run(core: &Core, request: &RunRequest) -> Result<Dispatched, Fail>
         given => given.to_vec(),
     };
     let snapshot = command_snapshot()?;
-    let requires = run_requires(request);
+    let requires = run_requires(request, place.held.as_deref());
+    let hold = request.hold || place.held.is_some();
+    if hold && requires.resources.is_empty() {
+        return refuse(
+            "hold",
+            "`hold` keeps `resources` for the commands that go on from this one: say which",
+        );
+    }
     let needs = run_needs(
         request,
+        requires.clone(),
         &place.workspace,
         place.continues.is_some(),
         Some(&place.node),
@@ -371,7 +385,7 @@ pub(crate) fn run(core: &Core, request: &RunRequest) -> Result<Dispatched, Fail>
             workspace: &place.workspace,
             requires: &requires,
             timeout_s: request.timeout_s.or(core.config.hub.default_timeout_s),
-            checks: &[],
+            checks: &request.checks,
             needs,
             client_request_id: request.client_request_id.as_ref(),
             hash: &hash,
@@ -381,6 +395,7 @@ pub(crate) fn run(core: &Core, request: &RunRequest) -> Result<Dispatched, Fail>
             files: &request.files,
             save: &request.save,
             before: None,
+            hold,
         },
     )
     .map(|mut made| {
@@ -389,9 +404,16 @@ pub(crate) fn run(core: &Core, request: &RunRequest) -> Result<Dispatched, Fail>
     })
 }
 
-fn run_requires(request: &RunRequest) -> Requirements {
+/// `held`: what the series holds. A command that does not name the screen again may use it still.
+fn run_requires(request: &RunRequest, held: Option<&[ResourceName]>) -> Requirements {
+    let mut resources = request.resources.clone();
+    for resource in held.into_iter().flatten() {
+        if !resources.contains(resource) {
+            resources.push(resource.clone());
+        }
+    }
     Requirements {
-        resources: request.resources.clone(),
+        resources,
         ..Requirements::default()
     }
 }
@@ -399,12 +421,13 @@ fn run_requires(request: &RunRequest) -> Requirements {
 /// What a command needs of the node that runs it.
 fn run_needs(
     request: &RunRequest,
+    requires: Requirements,
     workspace: &WorkspaceSpec,
     continues: bool,
     node: Option<&str>,
 ) -> Result<Needs, Fail> {
     let snapshot = command_snapshot()?;
-    let mut needs = Needs::new(&snapshot.definition, run_requires(request), workspace, node);
+    let mut needs = Needs::new(&snapshot.definition, requires, workspace, node);
     needs.files = request.local.is_some() || !request.files.is_empty();
     needs.code_changes = request.local.is_some();
     needs.installs = request.installs;
@@ -424,6 +447,8 @@ struct RunPlace {
     /// The task it joins when it names none.
     task: Option<TaskId>,
     continues: Option<Continues>,
+    /// The resources that stay with its series, if they do.
+    held: Option<Vec<ResourceName>>,
 }
 
 /// The place of a command that goes on from an earlier job, of whatever kind and however it
@@ -463,6 +488,7 @@ fn run_in(conn: &Connection, job: u64) -> Result<RunPlace, Fail> {
         .workspace()
         .ok_or_else(|| Fail::Other(format!("job {job} has a malformed workspace")))?;
     Ok(RunPlace {
+        held: earlier.hold.then(|| earlier.requires().resources),
         node: attempt.node,
         workspace,
         task: Some(TaskId::new(earlier.task)),
@@ -551,6 +577,8 @@ struct NewJob<'a> {
     save: &'a [String],
     /// What has to be done in its directory first.
     before: Option<&'a Before>,
+    /// Whether its resources stay with the commands that go on from it.
+    hold: bool,
 }
 
 /// The setup of a new job.
@@ -608,6 +636,7 @@ fn create(core: &Core, new: &NewJob<'_>) -> Result<Dispatched, Fail> {
         files: &made.files,
         save: &[],
         before: None,
+        hold: false,
     });
     if let Some(setup) = &setup {
         check_frame_size(core, setup)?;
@@ -766,8 +795,8 @@ fn insert(
         "INSERT INTO jobs (id, task, title, agent, agent_def, runtime, model, prompt, workspace_json, requires_json,
                            timeout_s, dispatcher_kind, dispatcher_session, dispatcher_turn, state, queued_at_ms, target_node, job_key,
                            continues_job, continues_attempt, continues_new_session, continues_ref, setup_job, series, save_json,
-                           subdirectory, installs)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 'queued', ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
+                           subdirectory, installs, hold)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 'queued', ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
         params![
             i64_of(job_id),
             task.as_str(),
@@ -794,7 +823,8 @@ fn insert(
             i64_of(series),
             save,
             new.subdirectory,
-            new.needs.installs
+            new.needs.installs,
+            new.hold
         ],
     )?;
     if let Some(Before::New(made)) = new.before {
@@ -1240,6 +1270,7 @@ pub(crate) fn continue_job(
             files: &files,
             save: &[],
             before: before.as_ref(),
+            hold: false,
         },
     )
 }
@@ -1520,6 +1551,12 @@ pub(crate) fn cancel(
             )),
         }
     })?;
+    action_response(core, job, changed)
+}
+
+/// `POST /api/v1/jobs/{job}/release`.
+pub(crate) fn release(core: &Core, job: u64) -> Result<JobActionResponse, Fail> {
+    let changed = core.write(|tx, fx: &mut Effects| holds::release(tx, fx, job))?;
     action_response(core, job, changed)
 }
 
