@@ -63,7 +63,7 @@ const OLDEST_GIT: (u32, u32) = (2, 31);
 
 /// Commands that run no hooks. Before every other one the hooks defined in the
 /// configuration are looked up and switched off.
-const WITHOUT_HOOKS: [&str; 15] = [
+const WITHOUT_HOOKS: [&str; 16] = [
     "--version",
     "bundle",
     "check-ref-format",
@@ -77,6 +77,8 @@ const WITHOUT_HOOKS: [&str; 15] = [
     "rev-list",
     "rev-parse",
     "show-ref",
+    // Without `GIT_OPTIONAL_LOCKS` it writes no index.
+    "status",
     "symbolic-ref",
     "write-tree",
 ];
@@ -127,7 +129,12 @@ pub(crate) struct GitCommand<'a> {
     timeout: Option<Duration>,
     marker: Option<&'a AttemptMarker>,
     on_spawn: Option<&'a (dyn Fn(ProcessIdentity) + Send + Sync)>,
+    hooks: Option<&'a Hooks>,
 }
+
+/// The hooks the configuration defines, looked up once for several commands on a repository only the
+/// node writes to.
+pub(crate) type Hooks = tokio::sync::OnceCell<Vec<String>>;
 
 impl<'a> GitCommand<'a> {
     /// `git <args>` in `dir`.
@@ -144,7 +151,14 @@ impl<'a> GitCommand<'a> {
             timeout: None,
             marker: None,
             on_spawn: None,
+            hooks: None,
         }
+    }
+
+    /// Looks up the hooks to switch off only if `hooks` does not hold them yet.
+    pub fn hooks(mut self, hooks: &'a Hooks) -> Self {
+        self.hooks = Some(hooks);
+        self
     }
 
     /// Another argument.
@@ -237,10 +251,13 @@ impl Git {
             .args
             .first()
             .is_some_and(|name| WITHOUT_HOOKS.iter().any(|known| name == known));
-        let hooks = if quiet {
-            Vec::new()
-        } else {
-            self.hook_names(&command).await?
+        let hooks = match command.hooks {
+            _ if quiet => Vec::new(),
+            Some(known) => {
+                let known = known.get_or_try_init(|| self.hook_names(&command));
+                known.await?.clone()
+            }
+            None => self.hook_names(&command).await?,
         };
         self.start(command, &hooks).await
     }
@@ -296,6 +313,8 @@ impl Git {
             // Never a question on a terminal or in a window; a login that needs one fails.
             // An empty GIT_ASKPASS also switches off `core.askPass` and SSH_ASKPASS.
             .env("GIT_TERMINAL_PROMPT", "0")
+            // Commands that only look write nothing, also no index.
+            .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_ASKPASS", "")
             .env("SSH_ASKPASS_REQUIRE", "never")
             .env("GCM_INTERACTIVE", "never")
@@ -326,16 +345,10 @@ impl Git {
         let stdout = tokio::spawn(read_capped(tree.take_stdout(), command.limit));
         let stderr = tokio::spawn(read_capped(tree.take_stderr(), MAX_STDERR_BYTES));
         let wait = async {
-            let mut pause = Duration::from_millis(2);
-            loop {
-                match tree.root_try_wait() {
-                    Ok(Some(status)) => return Ok(status.success()),
-                    Ok(None) => {}
-                    Err(e) => return Err(GitError::Wait(e.to_string())),
-                }
-                tokio::time::sleep(pause).await;
-                pause = (pause * 2).min(Duration::from_millis(50));
-            }
+            let status = tree.root_wait().await;
+            status
+                .map(|status| status.success())
+                .map_err(|e| GitError::Wait(e.to_string()))
         };
         let success = match command.timeout {
             Some(limit) => tokio::time::timeout(limit, wait)
@@ -815,9 +828,12 @@ pub(crate) async fn fetch_local(
     let spec = &code.spec;
     let refs = format!("{refs}/{}", attempt.get());
     let failed = |e: &GitError| unavailable(name, "cannot take over the code sent along", e);
-    git.version(repo)
-        .await
-        .map_err(|e| lasting(format!("repository `{name}`: {e}")))?;
+    // Otherwise `fetch` looks.
+    if spec.requires.is_empty() {
+        git.version(repo)
+            .await
+            .map_err(|e| lasting(format!("repository `{name}`: {e}")))?;
+    }
     for (index, id) in spec.requires.iter().enumerate() {
         let Some(id) = object_id(id) else {
             return Err(lasting(format!(

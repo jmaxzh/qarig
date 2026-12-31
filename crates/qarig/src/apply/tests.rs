@@ -194,6 +194,29 @@ fn files_are_written_and_nothing_else_changes() -> TestResult {
     Ok(())
 }
 
+/// Line ends are as a checkout here would write them, also when the file that says so is not in the
+/// working directory: a sparse checkout leaves files out.
+#[test]
+fn files_are_written_as_a_checkout_would() -> TestResult {
+    let mut f = Fixture::new();
+    put(f.top.join(".gitattributes"), "*.bat text eol=crlf\n");
+    put(f.top.join("x.bat"), "one\n");
+    git(&f.top, &["add", ".gitattributes", "x.bat"]);
+    git(&f.top, &["commit", "-q", "-m", "two"]);
+    git(&f.top, &["push", "-q", "origin", "HEAD:main"]);
+    git(&f.top, &["fetch", "-q"]);
+    f.sent.base = git(&f.top, &["rev-parse", "HEAD"]);
+    git(
+        &f.top,
+        &["update-index", "--skip-worktree", ".gitattributes"],
+    );
+    std::fs::remove_file(f.top.join(".gitattributes"))?;
+    let bundle = f.bundle(|there| put(there.join("x.bat"), "two\n"));
+    assert_eq!(f.apply(&bundle)?.written, ["x.bat"]);
+    assert_eq!(f.read("x.bat").as_deref(), Some("two\r\n"));
+    Ok(())
+}
+
 /// One conflict, whatever it is, and no file is written.
 #[test]
 fn one_conflict_and_nothing_is_written() {

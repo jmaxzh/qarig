@@ -385,6 +385,22 @@ impl ProcessTree {
         Ok(status)
     }
 
+    /// Waits for the root itself to exit, whether or not other processes of the tree still run
+    /// (see [`ProcessTree::root_try_wait`]).
+    pub async fn root_wait(&mut self) -> Result<ExitStatus, PlatformError> {
+        if let Some(status) = self.root_status {
+            return Ok(status);
+        }
+        let status = self
+            .child
+            .inner_mut()
+            .wait()
+            .await
+            .map_err(|e| PlatformError::os("wait", e))?;
+        self.root_status = Some(status);
+        Ok(status)
+    }
+
     /// Whether processes of the tree other than the root may still run, after the root
     /// exited (Windows: the Job Object is not empty; Unix: the root's process group still
     /// has members).

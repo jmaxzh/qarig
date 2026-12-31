@@ -57,7 +57,7 @@ pub async fn arrived(
             return Ok(view);
         }
         tokio::time::sleep(pause).await;
-        pause = (pause * 2).min(Duration::from_secs(1));
+        pause = (pause * 2).min(Duration::from_millis(250));
     }
 }
 

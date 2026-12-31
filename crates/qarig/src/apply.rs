@@ -8,7 +8,7 @@
 //! replaced comes back when a later file cannot be written. A file that has the content already
 //! counts as written, so that an interrupted run can be done again.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -60,20 +60,36 @@ fn conflict(job: JobId, why: impl Into<String>) -> Failure {
     )
 }
 
-/// The files of a commit by path.
-fn files_of(git: &Git<'_>, commit: &str) -> Result<HashMap<String, Entry>, Failure> {
-    let list = git
-        .output(&["ls-tree", "-r", "-z", commit], &[], None)
-        .map_err(Failure::internal)?;
-    Ok(parts(&list)
-        .filter_map(|entry| {
-            let entry = String::from_utf8_lossy(entry);
-            let (facts, path) = entry.split_once('\t')?;
-            let mut facts = facts.split(' ');
-            let (mode, _, id) = (facts.next()?, facts.next()?, facts.next()?);
-            Some((path.to_owned(), (mode.to_owned(), id.to_owned())))
-        })
-        .collect())
+/// The files that differ between two commits by path: how they are in the first and in the second.
+fn differences(
+    git: &Git<'_>,
+    from: &str,
+    to: &str,
+) -> Result<BTreeMap<String, [Option<Entry>; 2]>, Failure> {
+    let list = [
+        "diff-tree",
+        "-r",
+        "-z",
+        "--raw",
+        "--no-abbrev",
+        "--no-renames",
+    ];
+    let list = [&list[..], &[from, to]].concat();
+    let list = git.output(&list, &[], None).map_err(Failure::internal)?;
+    let mut parts = parts(&list).map(String::from_utf8_lossy);
+    let mut found = BTreeMap::new();
+    // `:MODE MODE ID ID STATUS`, then the path.
+    while let (Some(facts), Some(path)) = (parts.next(), parts.next()) {
+        let facts: Vec<&str> = facts.trim_start_matches(':').split(' ').collect();
+        let [old_mode, new_mode, old_id, new_id, _] = facts[..] else {
+            return Err(Failure::internal("git did not say how files differ"));
+        };
+        let entry =
+            |mode: &str, id: &str| (mode != "000000").then(|| (mode.to_owned(), id.to_owned()));
+        let both = [entry(old_mode, old_id), entry(new_mode, new_id)];
+        found.insert(path.into_owned(), both);
+    }
+    Ok(found)
 }
 
 /// What tells that a file was not touched since: its length and time.
@@ -137,53 +153,41 @@ pub fn apply(
     let stage = PathBuf::from(&git_dir).join(format!("qarig-apply-{}", std::process::id()));
     let own_temp = temp.join("own");
     std::fs::create_dir_all(&own_temp).map_err(internal(&own_temp))?;
-    let own = received(&real, bundle, &own_temp)?;
+    let own = received(&real, bundle, &head, &own_temp)?;
     let own_git = Git {
         dir: &own,
         instead: None,
     };
-    let names = own_git
-        .output(
-            &[
-                "diff-tree",
-                "-r",
-                "-z",
-                "--name-only",
-                "--no-renames",
-                CHANGES_SENT_REF,
-                CHANGES_NOW_REF,
-            ],
-            &[],
-            None,
-        )
-        .map_err(Failure::internal)?;
-    let names: Vec<String> = parts(&names)
-        .map(|name| String::from_utf8_lossy(name).into_owned())
-        .collect();
-    let stamps: HashMap<String, _> = names
-        .iter()
+    let theirs = differences(&own_git, CHANGES_SENT_REF, CHANGES_NOW_REF)?;
+    let stamps: HashMap<String, _> = theirs
+        .keys()
         .map(|name| (name.clone(), stamp(&top.join(name))))
         .collect();
     let now_temp = temp.join("now");
     std::fs::create_dir_all(&now_temp).map_err(internal(&now_temp))?;
     let now = snapshot::take(&top, &now_temp, false)?;
 
-    let (was, wanted) = (
-        files_of(&own_git, CHANGES_SENT_REF)?,
-        files_of(&own_git, CHANGES_NOW_REF)?,
-    );
-    let base = files_of(&real, &sent.base)?;
-    let here = Git {
+    // How the files were before the code was sent, and how they are now: as sent, unless they differ.
+    let base = differences(&own_git, CHANGES_SENT_REF, &sent.base)?;
+    let now_git = Git {
         dir: &now_temp.join("repository.git"),
         instead: None,
     };
-    let here = files_of(&here, &now.commit)?;
+    let here = differences(&now_git, &sent.base, &now.commit)?;
 
     let mut applied = Applied::default();
     let mut changes = Vec::new();
     let mut conflicts = Vec::new();
-    for path in names {
-        let (before, after, mine) = (was.get(&path), wanted.get(&path), here.get(&path));
+    for (path, [before, after]) in &theirs {
+        let (path, before, after) = (path.clone(), before.as_ref(), after.as_ref());
+        let first = match base.get(&path) {
+            Some([_, first]) => first.as_ref(),
+            None => before,
+        };
+        let mine = match here.get(&path) {
+            Some([_, mine]) => mine.as_ref(),
+            None => first,
+        };
         let there = top.join(&path).symlink_metadata().is_ok();
         let id = |entry: Option<&Entry>| entry.map(|(_, id)| id.clone());
         let why = if let Some(why) = relative_path_problem(&path) {
@@ -197,7 +201,7 @@ pub fn apply(
                 applied.left_out.push(path);
             }
             continue;
-        } else if id(before) != id(base.get(&path)) && id(after) == id(base.get(&path)) {
+        } else if id(before) != id(first) && id(after) == id(first) {
             Some("the job undid a change of yours that is not committed".to_owned())
         } else if id(mine) != id(before) {
             Some("you changed it meanwhile".to_owned())
@@ -244,8 +248,15 @@ pub fn apply(
     }
     applied.before = keep(&now, job, home)?;
     let new = stage.join("new");
-    let written = contents(&top, &own, &own_temp, &changes, &new)
-        .and_then(|()| replace(&top, &stage, &changes, &stamps, job));
+    let written = contents(
+        &top,
+        &own,
+        &own_temp,
+        &now_temp.join("index"),
+        &changes,
+        &new,
+    )
+    .and_then(|()| replace(&top, &stage, &changes, &stamps, job));
     // What could not be put back is there and nowhere else.
     if written.is_ok() || !holds_files(&stage.join("old")) {
         let _ = std::fs::remove_dir_all(&stage);
@@ -256,9 +267,11 @@ pub fn apply(
 }
 
 /// The bundle in a repository of its own that borrows the objects of the checkout's.
-fn received(real: &Git<'_>, bundle: &Path, temp: &Path) -> Result<PathBuf, Failure> {
+fn received(real: &Git<'_>, bundle: &Path, head: &str, temp: &Path) -> Result<PathBuf, Failure> {
     let own = temp.join("repository.git");
-    let format = real.run(&["rev-parse", "--show-object-format"])?;
+    let facts = ["rev-parse", "--show-object-format", "--git-path", "objects"];
+    let facts = real.run(&facts)?;
+    let (format, objects) = facts.split_once('\n').unwrap_or_default();
     Git {
         dir: temp,
         instead: None,
@@ -271,7 +284,6 @@ fn received(real: &Git<'_>, bundle: &Path, temp: &Path) -> Result<PathBuf, Failu
         format!("--object-format={format}").as_ref(),
         own.as_os_str(),
     ])?;
-    let objects = real.run(&["rev-parse", "--git-path", "objects"])?;
     let objects = real.dir.join(objects);
     let objects = std::fs::canonicalize(&objects).map_err(internal(&objects))?;
     let info = own.join("objects").join("info");
@@ -282,6 +294,8 @@ fn received(real: &Git<'_>, bundle: &Path, temp: &Path) -> Result<PathBuf, Failu
         dir: &own,
         instead: None,
     };
+    // Otherwise git looks through the whole history for what the bundle builds on.
+    git.run(&["update-ref", "refs/qarig/head", head])?;
     let bundle = bundle.to_string_lossy();
     git.output(
         &[
@@ -305,11 +319,13 @@ fn received(real: &Git<'_>, bundle: &Path, temp: &Path) -> Result<PathBuf, Failu
     Ok(own)
 }
 
-/// Writes the new contents below `to`, as git would check them out here.
+/// Writes the new contents below `to`, as git would check them out here. `here` is an index of the
+/// checkout as it is.
 fn contents(
     top: &Path,
     own: &Path,
     temp: &Path,
+    here: &Path,
     changes: &[Change],
     to: &Path,
 ) -> Result<(), Failure> {
@@ -319,12 +335,38 @@ fn contents(
         dir: top,
         instead: Some((&index, &objects)),
     };
-    let own_git = Git {
-        dir: own,
-        instead: None,
+    // Only these files are in the index, and those that say how files are written: git looks for them
+    // there when a sparse checkout left them out.
+    let attributes = Git {
+        dir: top,
+        instead: Some((here, &objects)),
     };
-    let commit = own_git.run(&["rev-parse", CHANGES_NOW_REF])?;
-    git.run(&["read-tree", &commit])?;
+    let which = [
+        "ls-files",
+        "--stage",
+        "-z",
+        "--",
+        ":(glob)**/.gitattributes",
+    ];
+    let attributes = attributes
+        .output(&which, &[], None)
+        .map_err(Failure::internal)?;
+    let attributes = parts(&attributes).filter(|entry| {
+        let path = entry.splitn(2, |b| *b == b'\t').nth(1);
+        !changes
+            .iter()
+            .any(|change| Some(change.path.as_bytes()) == path)
+    });
+    let mut entries: Vec<u8> = attributes
+        .flat_map(|entry| [entry, &[0]].concat())
+        .collect();
+    let new = changes
+        .iter()
+        .filter_map(|change| change.to.as_ref().map(|to| (to, &change.path)))
+        .flat_map(|((mode, id), path)| format!("{mode} {id}\t{path}\0").into_bytes());
+    entries.extend(new);
+    git.output(&["update-index", "-z", "--index-info"], &[], Some(&entries))
+        .map_err(|e| Failure::internal(format!("the new files cannot be made: {e}")))?;
     std::fs::create_dir_all(to).map_err(internal(to))?;
     let names: Vec<u8> = changes
         .iter()

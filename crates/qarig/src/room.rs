@@ -1,8 +1,6 @@
 //! Whether this machine runs out of space, which nobody would be told otherwise: jobs do not run
 //! here, so none waits for room.
 
-use std::path::{Path, PathBuf};
-
 use qarig_client::room::low_places;
 use qarig_protocol::api::NodeView;
 
@@ -12,12 +10,12 @@ use crate::home::Home;
 /// One line for whoever is about to do something here, when a disk that work on this machine fills
 /// is nearly full: which, and which machine has room. `None` while there is enough, or when that
 /// cannot be told.
-pub async fn note(client: &ApiClient, home: &Home, dir: Option<&Path>) -> Option<String> {
+pub async fn note(client: &ApiClient, home: &Home) -> Option<String> {
     let room = home.hub_config().ok()?.hub.room_bytes;
     let mut places = vec![("qarig's data", home.dir.clone())];
     places.push(("temporary files", std::env::temp_dir()));
-    let here = dir.map(Path::to_path_buf).or(std::env::current_dir().ok());
-    places.extend(here.map(|dir: PathBuf| ("the current directory", dir)));
+    let here = std::env::current_dir().ok();
+    places.extend(here.map(|dir| ("the current directory", dir)));
     let low = low_places(&places, room);
     let (what, free) = low.first()?;
     let mut line = format!(

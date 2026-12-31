@@ -391,6 +391,32 @@ async fn what_is_there_is_kept_before_other_code_replaces_it() {
     assert_eq!(f.kept(), Vec::<PathBuf>::new());
 }
 
+/// A lock that a git left which was ended does not keep code out for good, and no setting hides what a job
+/// changed.
+#[tokio::test]
+async fn neither_a_lock_nor_a_setting_gets_in_the_way() {
+    let f = fixture(Script::Complete);
+    let mine = f.mine();
+    let row = f.given(7, &f.sent(&mine, "one")).await;
+    let home = f.h.ctx.data_dir.join("code").join("7");
+    put(home.join("index.lock"), "");
+    put(home.join(".git/index.lock"), "");
+    let config = home.join(".git/config");
+    let settings = text(&config) + "[core]\n\tignoreStat = true\n";
+    put(&config, &settings);
+    put(mine.dir.join("a.txt"), "second\n");
+    let second = f.sent(&mine, "two");
+    assert_eq!(
+        f.switch(&row, 8, &second).await,
+        Ok(second.spec.commit.clone())
+    );
+    put(row.path.join("a.txt"), "by job\n");
+    let row = f.row(7);
+    let changes = f.keep(&row).await.unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(changes.count, 1);
+    assert_eq!(changes.files[0].path, "a.txt");
+}
+
 /// Nothing is replaced when something could be lost, and the directory is as it was.
 #[tokio::test]
 async fn code_that_would_overwrite_what_cannot_be_kept_is_refused() {

@@ -196,7 +196,7 @@ warning in `node_info`, and `qarig doctor` shows it.
 
 `RunRequest {command, shell, node, workspace, title, task, resources, timeoutS, clientRequestId, dispatcher}` runs `command`, a program and its
 arguments, on `node`, without an agent ([ADR 0033](adr/0033-commands-without-an-agent.md)). It is a job with the agent `command`:
-`untrusted.finalMessage` starts with the exit code, followed by the end of the output (at most 32 KiB), and `verdict` is `passed` for exit
+`untrusted.finalMessage` starts with the exit code, followed by the end of the output (16 KiB with it; `finalMessageTruncated` when there is more), and `verdict` is `passed` for exit
 code 0. The node's owner must allow it (`[policy] allow_commands`, on the hub's own machine `allow_commands_on_hub` too), otherwise it
 fails with `unsatisfiable_requirements` (`commands`). It cannot be continued. With
 `checks`, `verdict` is what its caller says (§3.5), not how it ended.
@@ -233,7 +233,8 @@ may already have acted on it).
 
 `verdict` (`passed`, `failed`, `blocked`) is the agent's own structured report and is independent of the outcome: a
 failed test is `completed` + `failed`; a crashed agent is `agent_error` with no verdict. `untrusted.finalMessage` is
-the latest attempt's last message step (at most 16 KiB, `finalMessageTruncated` when cut): usually the agent's report.
+the latest attempt's last message step (at most 16 KiB, `finalMessageTruncated` when cut): usually the agent's report, of which the beginning stays; of a
+command's output the end stays.
 
 A job whose node rejected it goes back to `queued` (`lastRejection` says which node, why and when). Temporary reasons
 (`resource_busy`, `capacity`, `draining`, `disk_full`) wait for that node's next heartbeat (`waitingFor.reason =
